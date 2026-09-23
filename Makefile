@@ -9,10 +9,10 @@ BUILD     := build
 IMAGE     := $(BUILD)/heartos.img
 
 CFLAGS    := -ffreestanding -fno-stack-protector -fno-pic -fno-pie -mno-red-zone -m64 -O2 -Wall -Wextra
-CXXFLAGS  := $(CFLAGS) -fno-exceptions -fno-rtti
+CXXFLAGS  := $(CFLAGS) -fno-exceptions -fno-rtti -fno-use-cxa-atexit
 LDFLAGS   := -nostdlib -z max-page-size=0x1000 -T kernel/linker.ld
 
-.PHONY: all clean run check
+.PHONY: all clean run run-vga check
 
 all: $(IMAGE)
 
@@ -29,11 +29,20 @@ $(BUILD)/stage2.bin: boot/HeartBoot/stage2/stage2.asm boot/HeartBoot/stage2/gdt.
 $(BUILD)/kernel_entry.o: kernel/core/kernel_entry.asm | $(BUILD)
 	$(NASM) -f elf64 $< -o $@
 
-$(BUILD)/kernel_main.o: kernel/core/kernel_main.cpp | $(BUILD)
+$(BUILD)/kernel_main.o: kernel/core/kernel_main.cpp kernel/core/logger.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/kernel.elf: $(BUILD)/kernel_entry.o $(BUILD)/kernel_main.o kernel/linker.ld | $(BUILD)
-	$(LD) $(LDFLAGS) -o $@ $(BUILD)/kernel_entry.o $(BUILD)/kernel_main.o
+$(BUILD)/logger.o: kernel/core/logger.cpp kernel/core/logger.hpp kernel/drivers/vga.hpp kernel/drivers/serial.hpp | $(BUILD)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(BUILD)/vga.o: kernel/drivers/vga.cpp kernel/drivers/vga.hpp | $(BUILD)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(BUILD)/serial.o: kernel/drivers/serial.cpp kernel/drivers/serial.hpp kernel/drivers/io.hpp | $(BUILD)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(BUILD)/kernel.elf: $(BUILD)/kernel_entry.o $(BUILD)/kernel_main.o $(BUILD)/logger.o $(BUILD)/vga.o $(BUILD)/serial.o kernel/linker.ld | $(BUILD)
+	$(LD) $(LDFLAGS) -o $@ $(BUILD)/kernel_entry.o $(BUILD)/kernel_main.o $(BUILD)/logger.o $(BUILD)/vga.o $(BUILD)/serial.o
 
 $(BUILD)/kernel.bin: $(BUILD)/kernel.elf | $(BUILD)
 	$(OBJCOPY) -O binary $< $@
@@ -63,7 +72,10 @@ check: $(IMAGE)
 	@echo "Image  : $$(stat -c%s $(IMAGE) ) bytes"
 
 run: $(IMAGE)
-	$(QEMU) -drive format=raw,file=$(IMAGE)
+	$(QEMU) -drive format=raw,file=$(IMAGE) -serial stdio -monitor none
+
+run-vga: $(IMAGE)
+	$(QEMU) -drive format=raw,file=$(IMAGE) -serial null
 
 clean:
 	rm -rf $(BUILD)
