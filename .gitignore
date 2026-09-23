@@ -1,0 +1,45 @@
+# Docs
+docs/
+scratch/
+*.docx
+*.pptx
+*.pdf
+
+# Build output & binaries
+build/
+bin/
+out/
+target/
+*.o
+*.obj
+*.bin
+*.img
+*.iso
+*.elf
+*.a
+*.lib
+*.so
+*.dylib
+*.dll
+*.exe
+
+# CMake & Toolchain artifacts
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+Makefile.in
+compile_commands.json
+
+# Logs & Dumps
+*.log
+logs/
+*.dmp
+
+# IDE & Editor Files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
