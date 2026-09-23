@@ -30,6 +30,6 @@ setup_paging:
     mov dword [0x3000], 0x4003
 
     ; PD[0] -> first 2 MiB, present + writable + PS
-    mov dword [0x4000], 0x00800083
+    mov dword [0x4000], 0x00000083
 
     ret

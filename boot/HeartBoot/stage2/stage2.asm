@@ -11,15 +11,14 @@
 ;   6. build 4-level paging
 ;   7. enable Long Mode
 ;   8. jump to long_mode_entry
-;
 ; ============================================================
 
 BITS 16
 ORG 0x8000
 
 KERNEL_SEG      EQU 0x1000
-KERNEL_SECTORS  EQU 32
-KERNEL_LBA      EQU 33          ; zero-based LBA; BIOS sector 34
+KERNEL_LBA      EQU 33          ; first kernel sector (zero-based LBA)
+BOOT_DRIVE_ADDR EQU 0x0500
 
 stage2_start:
     cli
@@ -29,6 +28,10 @@ stage2_start:
     mov es, ax
     mov ss, ax
     mov sp, 0x7C00
+
+    ; Stage 1 saved the original BIOS drive here.
+    mov dl, [BOOT_DRIVE_ADDR]
+    mov [boot_drive], dl
 
     sti
 
@@ -41,23 +44,25 @@ stage2_start:
     ; Long Mode requires CPUID.
     call check_long_mode
 
-    ; The boot drive was preserved by Stage 1 in DL only until
-    ; this stage starts. Stage 1 stores it nowhere accessible here,
-    ; so this first implementation uses the BIOS hard disk default
-    ; only if DL survived. In normal BIOS chains it does.
-    mov [boot_drive], dl
+    ; Load 16 KiB kernel as two 16-sector BIOS extended reads.
+    ; This is deliberately split for broader BIOS compatibility.
 
-    ; Load the kernel to physical 0x10000.
-    mov word [kernel_dap.count], KERNEL_SECTORS
+    ; First 8 KiB: LBA 33..48 -> physical 0x10000.
+    mov word [kernel_dap.count], 16
     mov word [kernel_dap.offset], 0
     mov word [kernel_dap.segment], KERNEL_SEG
     mov dword [kernel_dap.lba_low], KERNEL_LBA
     mov dword [kernel_dap.lba_high], 0
+    call read_kernel_chunk
+    jc kernel_disk_error
 
-    mov dl, [boot_drive]
-    mov si, kernel_dap
-    mov ah, 0x42
-    int 0x13
+    ; Second 8 KiB: LBA 49..64 -> physical 0x12000.
+    mov word [kernel_dap.count], 16
+    mov word [kernel_dap.offset], 0x2000
+    mov word [kernel_dap.segment], KERNEL_SEG
+    mov dword [kernel_dap.lba_low], KERNEL_LBA + 16
+    mov dword [kernel_dap.lba_high], 0
+    call read_kernel_chunk
     jc kernel_disk_error
 
     mov si, kernel_ok_msg
@@ -73,11 +78,19 @@ stage2_start:
 
     jmp 0x08:protected_mode_entry
 
+; ------------------------------------------------------------
+; BIOS kernel read helper
+; ------------------------------------------------------------
+read_kernel_chunk:
+    mov dl, [boot_drive]
+    mov si, kernel_dap
+    mov ah, 0x42
+    int 0x13
+    ret
 
 ; ------------------------------------------------------------
 ; A20
 ; ------------------------------------------------------------
-
 enable_a20:
     in al, 0x92
     or al, 00000010b
@@ -85,11 +98,9 @@ enable_a20:
     out 0x92, al
     ret
 
-
 ; ------------------------------------------------------------
 ; CPUID / Long Mode detection
 ; ------------------------------------------------------------
-
 check_long_mode:
     pushfd
     pop eax
@@ -125,11 +136,9 @@ no_long_mode:
     call print_string
     jmp $
 
-
 ; ------------------------------------------------------------
 ; 16-bit text output
 ; ------------------------------------------------------------
-
 print_string:
     cld
 .next:
@@ -143,7 +152,6 @@ print_string:
 .done:
     ret
 
-
 kernel_disk_error:
     mov si, kernel_error_msg
     call print_string
@@ -151,7 +159,6 @@ kernel_disk_error:
 .hang:
     hlt
     jmp .hang
-
 
 boot_drive db 0
 
@@ -175,8 +182,6 @@ kernel_dap:
 .lba_high:
     dd 0
 
-
-; Included implementation blocks follow the stage2 entry/data so entry is at ORG 0x8000.
 %include "gdt.asm"
 %include "paging.asm"
 %include "long_mode.asm"

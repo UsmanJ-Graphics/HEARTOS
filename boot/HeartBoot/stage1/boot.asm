@@ -9,11 +9,15 @@ ORG 0x7C00
 
 STAGE2_SEG       EQU 0x0800
 STAGE2_SECTORS   EQU 32
+BOOT_DRIVE_ADDR  EQU 0x0500
 
 start:
     cli
 
+    ; Preserve the BIOS boot drive in low conventional memory so
+    ; Stage 2 can retrieve it after BIOS calls / mode setup.
     mov [boot_drive], dl
+    mov [BOOT_DRIVE_ADDR], dl
 
     xor ax, ax
     mov ds, ax
@@ -40,6 +44,7 @@ start:
     int 0x13
     jc disk_error
 
+    ; Jump to Stage 2 at physical 0x8000.
     jmp STAGE2_SEG:0x0000
 
 print_string:
@@ -66,7 +71,7 @@ disk_error:
 boot_drive db 0
 
 msg db 13,10, 'HeartBoot Stage 1', 13,10, 'Loading Stage 2...', 13,10, 0
-error_msg db 13,10, 'HeartBoot: disk read failed.', 13,10, 0
+error_msg db 13,10, 'HeartBoot: Stage 2 disk read failed.', 13,10, 0
 
 ; Disk Address Packet: 16 bytes
 dap:
