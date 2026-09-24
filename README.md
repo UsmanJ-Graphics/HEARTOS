@@ -6,6 +6,10 @@ HeartOS is a from-scratch x86-64 operating-system project.
 
 BIOS -> Stage 1 (512-byte boot sector) -> Stage 2 -> A20 -> Protected Mode -> PAE -> 4-level paging -> Long Mode -> 64-bit kernel
 
+The x86_64 UEFI path is being integrated alongside BIOS: UEFI firmware loads
+`EFI/BOOT/BOOTX64.EFI`, which loads the same `build/kernel.elf` and enters the
+shared kernel entry point with the `HeartOSBootInfo` handoff.
+
 The first milestone deliberately keeps the system small and testable:
 
 - Stage 1 is exactly 512 bytes.
@@ -28,11 +32,20 @@ The Makefile pads Stage 2 and the kernel to fixed sector ranges.
 
 ## Build environment
 
-Run all build commands **inside your Ubuntu VirtualBox VM**, where NASM, GCC/G++, binutils and QEMU are installed.
+Run the BIOS build inside Ubuntu with NASM, GCC/G++, binutils and QEMU:
 
 ```bash
-make
+make bios
 make run
+```
+
+For UEFI, install GNU-EFI and OVMF as described in
+[`docs/UEFI_ARCHITECTURE.md`](docs/UEFI_ARCHITECTURE.md), then use:
+
+```bash
+make uefi         # build BOOTX64.EFI, kernel ELF, and build/esp/
+make run-uefi     # boot the ESP directory with OVMF in QEMU
+make usb-image    # create a GPT + FAT32 image under build/
 ```
 
 If you are using the VirtualBox shared folder, keep the project in `/media/sf_HEART_OS` and run the commands from Ubuntu.

@@ -1,41 +1,54 @@
-NASM      := nasm
-CC        := gcc
-CXX       := g++
-LD        := ld
-OBJCOPY   := objcopy
-QEMU      := qemu-system-x86_64
+NASM:=nasm
+CC:=gcc
+CXX:=g++
+LD:=ld
+OBJCOPY:=objcopy
+QEMU:=qemu-system-x86_64
+BUILD:=build
+IMAGE:=$(BUILD)/heartos.img
 
-BUILD     := build
-IMAGE     := $(BUILD)/heartos.img
+CFLAGS := -Iinclude -ffreestanding -fno-stack-protector -fno-pic -fno-pie -mno-red-zone -m64 -O2 -Wall -Wextra -mno-sse -mno-sse2 -mno-mmx -mno-80387 -mgeneral-regs-only
+CXXFLAGS:=$(CFLAGS) -fno-exceptions -fno-rtti -fno-use-cxa-atexit
+LDFLAGS:=-nostdlib -z max-page-size=0x1000 -T kernel/linker.ld
 
-CFLAGS    := -ffreestanding -fno-stack-protector -fno-pic -fno-pie -mno-red-zone -m64 -O2 -Wall -Wextra
-CXXFLAGS  := $(CFLAGS) -fno-exceptions -fno-rtti -fno-use-cxa-atexit
-LDFLAGS   := -nostdlib -z max-page-size=0x1000 -T kernel/linker.ld
+OVMF_CODE?=/usr/share/OVMF/OVMF_CODE_4M.fd
+OVMF_VARS?=/usr/share/OVMF/OVMF_VARS_4M.fd
+UEFI_DIR:=$(BUILD)/esp
+UEFI_APP:=$(UEFI_DIR)/EFI/BOOT/BOOTX64.EFI
+UEFI_KERNEL:=$(UEFI_DIR)/EFI/HEARTOS/kernel.elf
+UEFI_USB_IMAGE:=$(BUILD)/heartos-uefi-usb.img
 
-.PHONY: all clean run run-vga check
+.PHONY: all bios uefi usb-image run run-vga run-uefi clean check
 
-all: $(IMAGE)
+all: bios uefi
+
+bios: $(IMAGE)
+
+uefi: $(UEFI_APP) $(UEFI_KERNEL)
+
+usb-image: uefi
+	bash scripts/create-uefi-image.sh $(UEFI_USB_IMAGE) $(UEFI_DIR)
 
 $(BUILD):
-	mkdir -p $(BUILD)
+	mkdir -p $@
 
 $(BUILD)/stage1.bin: boot/HeartBoot/stage1/boot.asm | $(BUILD)
 	$(NASM) -f bin $< -o $@
-	@test "$$(stat -c%s $@)" -eq 512
+	test "$$(stat -c%s $@)" -eq 512
 
 $(BUILD)/stage2.bin: boot/HeartBoot/stage2/stage2.asm boot/HeartBoot/stage2/gdt.asm boot/HeartBoot/stage2/paging.asm boot/HeartBoot/stage2/long_mode.asm | $(BUILD)
-	$(NASM) -Iboot/HeartBoot/stage2/ -f bin boot/HeartBoot/stage2/stage2.asm -o $@
+	$(NASM) -Iboot/HeartBoot/stage2/ -f bin $< -o $@
 
 $(BUILD)/kernel_entry.o: kernel/core/kernel_entry.asm | $(BUILD)
 	$(NASM) -f elf64 $< -o $@
 
-$(BUILD)/kernel_main.o: kernel/core/kernel_main.cpp kernel/core/logger.hpp | $(BUILD)
+$(BUILD)/kernel_main.o: kernel/core/kernel_main.cpp kernel/core/logger.hpp include/heartos_boot.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/logger.o: kernel/core/logger.cpp kernel/core/logger.hpp kernel/drivers/vga.hpp kernel/drivers/serial.hpp | $(BUILD)
+$(BUILD)/logger.o: kernel/core/logger.cpp kernel/core/logger.hpp kernel/drivers/vga.hpp kernel/drivers/serial.hpp include/heartos_boot.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/vga.o: kernel/drivers/vga.cpp kernel/drivers/vga.hpp | $(BUILD)
+$(BUILD)/vga.o: kernel/drivers/vga.cpp kernel/drivers/vga.hpp include/heartos_boot.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/serial.o: kernel/drivers/serial.cpp kernel/drivers/serial.hpp kernel/drivers/io.hpp | $(BUILD)
@@ -46,36 +59,49 @@ $(BUILD)/kernel.elf: $(BUILD)/kernel_entry.o $(BUILD)/kernel_main.o $(BUILD)/log
 
 $(BUILD)/kernel.bin: $(BUILD)/kernel.elf | $(BUILD)
 	$(OBJCOPY) -O binary $< $@
-	@test "$$(stat -c%s $@)" -le 16384
 
 $(BUILD)/stage2.padded: $(BUILD)/stage2.bin | $(BUILD)
-	@size=$$(stat -c%s $<); \
-	if [ $$size -gt 16384 ]; then echo "Stage 2 is larger than 32 sectors (16 KiB)"; exit 1; fi; \
-	cp $< $@; \
-	dd if=/dev/zero bs=1 count=$$((16384-$$size)) >> $@ 2>/dev/null
+	size=$$(stat -c%s $<); test $$size -le 16384; cp $< $@; dd if=/dev/zero bs=1 count=$$((16384-size)) >> $@ 2>/dev/null
 
 $(BUILD)/kernel.padded: $(BUILD)/kernel.bin | $(BUILD)
-	@size=$$(stat -c%s $<); \
-	if [ $$size -gt 16384 ]; then echo "Kernel is larger than 32 sectors (16 KiB)"; exit 1; fi; \
-	cp $< $@; \
-	dd if=/dev/zero bs=1 count=$$((16384-$$size)) >> $@ 2>/dev/null
+	size=$$(stat -c%s $<); test $$size -le 16384; cp $< $@; dd if=/dev/zero bs=1 count=$$((16384-size)) >> $@ 2>/dev/null
 
 $(IMAGE): $(BUILD)/stage1.bin $(BUILD)/stage2.padded $(BUILD)/kernel.padded | $(BUILD)
-	cat $(BUILD)/stage1.bin $(BUILD)/stage2.padded $(BUILD)/kernel.padded > $@
-	@echo "Built $(IMAGE)"
-	@ls -lh $(IMAGE)
+	cat $^ > $@
+	echo "Built $@"
+	ls -lh $@
+
+$(BUILD)/uefi/BOOTX64.EFI: boot/HeartBoot/uefi/x86_64/loader.c include/heartos_boot.h
+	$(MAKE) -C boot/HeartBoot/uefi/x86_64 ROOT=../../../../ OUT=../../../../$(BUILD)/uefi
+
+$(UEFI_APP): $(BUILD)/uefi/BOOTX64.EFI
+	mkdir -p $(@D)
+	cp $< $@
+
+$(UEFI_KERNEL): $(BUILD)/kernel.elf
+	mkdir -p $(@D)
+	cp $< $@
 
 check: $(IMAGE)
-	@echo "Stage 1: $$(stat -c%s $(BUILD)/stage1.bin) bytes"
-	@echo "Stage 2: $$(stat -c%s $(BUILD)/stage2.bin) bytes"
-	@echo "Kernel : $$(stat -c%s $(BUILD)/kernel.bin) bytes"
-	@echo "Image  : $$(stat -c%s $(IMAGE) ) bytes"
+	echo "Stage1=$$(stat -c%s $(BUILD)/stage1.bin) Stage2=$$(stat -c%s $(BUILD)/stage2.bin) Kernel=$$(stat -c%s $(BUILD)/kernel.bin) Image=$$(stat -c%s $(IMAGE))"
 
 run: $(IMAGE)
-	$(QEMU) -drive format=raw,file=$(IMAGE) -serial stdio -monitor none
+	$(QEMU) -machine pc -drive if=ide,index=0,media=disk,format=raw,file=$(IMAGE) -boot order=c -serial stdio -monitor none
 
 run-vga: $(IMAGE)
-	$(QEMU) -drive format=raw,file=$(IMAGE) -serial null
+	$(QEMU) -machine pc -drive if=ide,index=0,media=disk,format=raw,file=$(IMAGE) -serial null -monitor none
+
+run-uefi: uefi
+	@test -f "$(OVMF_CODE)" || { echo "OVMF firmware not found: $(OVMF_CODE)"; exit 1; }
+	@test -f "$(OVMF_VARS)" || { echo "OVMF VARS not found: $(OVMF_VARS)"; exit 1; }
+	@mkdir -p $(BUILD)
+	@test -f $(BUILD)/OVMF_VARS_4M.fd || cp $(OVMF_VARS) $(BUILD)/OVMF_VARS_4M.fd
+	$(QEMU) -machine q35 -m 512M \
+		-drive if=pflash,format=raw,readonly=on,file=$(OVMF_CODE) \
+		-drive if=pflash,format=raw,file=$(BUILD)/OVMF_VARS_4M.fd \
+		-drive if=none,id=uefiusb,format=raw,file=fat:rw:$(UEFI_DIR) \
+		-device qemu-xhci -device usb-storage,drive=uefiusb \
+		-serial stdio -monitor none
 
 clean:
 	rm -rf $(BUILD)

@@ -1,8 +1,2 @@
 #pragma once
-
-namespace Serial
-{
-    void init();
-    void putc(char c);
-    void write(const char* text);
-}
+namespace Serial{void init();void putc(char);void write(const char*);}

@@ -1,10 +1,3 @@
 #pragma once
-
-namespace Log
-{
-    void init();
-    void info(const char* text);
-    void warn(const char* text);
-    void error(const char* text);
-    void hex(const char* label, unsigned long long value);
-}
+#include "../../include/heartos_boot.h"
+namespace Log{void init(const HeartOSBootInfo* boot=nullptr);void info(const char*);void warn(const char*);void error(const char*);void hex(const char*,unsigned long long);}

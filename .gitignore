@@ -4,4 +4,6 @@ build/
 *.elf
 *.o
 docs
-
+!docs/
+docs/*
+!docs/UEFI_ARCHITECTURE.md

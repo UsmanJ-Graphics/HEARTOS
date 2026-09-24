@@ -4,41 +4,42 @@
 
 namespace
 {
-    static void write_both(const char* text)
+    static void both(const char* s)
     {
-        VGA::write(text);
-        Serial::write(text);
+        VGA::write(s);
+        Serial::write(s);
     }
 }
 
 namespace Log
 {
-    void init()
+    void init(const HeartOSBootInfo* boot)
     {
-        VGA::init();
         Serial::init();
-        write_both("[INFO] HeartKernel logging initialized.\n");
+        Serial::write("[BOOT] HeartKernel reached logger init.\n");
+        VGA::init(boot);
+        both("[INFO] HeartKernel logging initialized.\n");
     }
 
-    void info(const char* text)
+    void info(const char* s)
     {
-        write_both("[INFO] ");
-        write_both(text);
-        write_both("\n");
+        both("[INFO] ");
+        both(s);
+        both("\n");
     }
 
-    void warn(const char* text)
+    void warn(const char* s)
     {
-        write_both("[WARN] ");
-        write_both(text);
-        write_both("\n");
+        both("[WARN] ");
+        both(s);
+        both("\n");
     }
 
-    void error(const char* text)
+    void error(const char* s)
     {
-        write_both("[ERROR] ");
-        write_both(text);
-        write_both("\n");
+        both("[ERROR] ");
+        both(s);
+        both("\n");
     }
 
     void hex(const char* label, unsigned long long value)
@@ -51,17 +52,17 @@ namespace Log
 
         Serial::write("[INFO] ");
         Serial::write(label);
-        Serial::write(" = 0x");
+        Serial::write(" = ");
+        Serial::write("0x");
 
         static const char digits[] = "0123456789ABCDEF";
         bool started = false;
         for (int shift = 60; shift >= 0; shift -= 4)
         {
-            const unsigned char digit =
-                static_cast<unsigned char>((value >> shift) & 0xF);
-            if (digit != 0 || started || shift == 0)
+            const unsigned x = (unsigned)((value >> shift) & 0xF);
+            if (x || started || shift == 0)
             {
-                Serial::putc(digits[digit]);
+                Serial::putc(digits[x]);
                 started = true;
             }
         }
