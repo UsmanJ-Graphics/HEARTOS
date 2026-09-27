@@ -1,4 +1,8 @@
 #include "logger.hpp"
+#include "../drivers/serial.hpp"
+#include "../interrupts/interrupts.hpp"
+#include "../memory/physical.hpp"
+#include "../memory/heap.hpp"
 #include <stddef.h>
 
 static_assert(sizeof(HeartOSBootInfo) == 192,
@@ -53,7 +57,17 @@ extern "C" void kmain(HeartOSBootInfo* boot)
     if (!valid)
         boot = nullptr;
 
+    /* Make serial available, then replace firmware interrupt state early. */
+    Serial::init();
+    Interrupts::init();
+
+#if defined(HEARTOS_IDT_SELF_TEST)
+    /* Test builds must stop here with vector 6 handled by HeartOS's IDT. */
+    __asm__ __volatile__("ud2");
+#endif
+
     Log::init(boot);
+    Log::info("Kernel exception IDT installed.");
 
     Log::info("HeartKernel entered.");
     Log::info("64-bit execution is active.");
@@ -77,6 +91,117 @@ extern "C" void kmain(HeartOSBootInfo* boot)
              boot && boot->stack_size
                  ? boot->stack_base + boot->stack_size
                  : 0x1F0000);
+
+    if (boot && boot->boot_protocol == HEARTOS_BOOT_PROTOCOL_UEFI)
+    {
+        if (!Memory::Physical::initialize(boot))
+        {
+            Log::error("UEFI physical page allocator initialization failed.");
+        }
+        else
+        {
+            const uint64_t initial_pages = Memory::Physical::available_pages();
+            Log::hex("Free physical pages below 4 GiB", initial_pages);
+
+            const uint64_t test_page = Memory::Physical::allocate_page();
+            bool self_test_passed = test_page != 0;
+            if (self_test_passed)
+            {
+                volatile uint64_t* const words =
+                    reinterpret_cast<volatile uint64_t*>(
+                        static_cast<uintptr_t>(test_page));
+                words[0] = 0x48454152544F5350ULL;
+                self_test_passed = Memory::Physical::free_page(test_page);
+            }
+
+            if (self_test_passed)
+            {
+                const uint64_t reused_page = Memory::Physical::allocate_page();
+                self_test_passed = reused_page == test_page && reused_page != 0;
+                if (self_test_passed)
+                {
+                    const volatile uint64_t* const words =
+                        reinterpret_cast<volatile const uint64_t*>(
+                            static_cast<uintptr_t>(reused_page));
+                    const bool page_was_zeroed = words[0] == 0;
+                    const bool page_was_freed =
+                        Memory::Physical::free_page(reused_page);
+                    self_test_passed = page_was_zeroed && page_was_freed;
+                }
+                else if (reused_page != 0)
+                {
+                    Memory::Physical::free_page(reused_page);
+                }
+            }
+
+            self_test_passed = self_test_passed &&
+                Memory::Physical::available_pages() == initial_pages;
+            if (self_test_passed)
+                Log::info("Physical page allocate/free self-test passed.");
+            else
+                Log::error("Physical page allocate/free self-test failed.");
+
+            if (self_test_passed)
+            {
+                const uint64_t heap_initial_pages =
+                    Memory::Physical::available_pages();
+                bool heap_test_passed = Memory::Heap::initialize();
+                void* const first = Memory::Heap::allocate(24);
+                void* const second = Memory::Heap::allocate(80);
+                void* const third = Memory::Heap::allocate(192);
+
+                heap_test_passed = heap_test_passed && first && second && third;
+                if (first && second && third)
+                {
+                    heap_test_passed = heap_test_passed &&
+                        (reinterpret_cast<uintptr_t>(first) & 0xF) == 0 &&
+                        (reinterpret_cast<uintptr_t>(second) & 0xF) == 0 &&
+                        (reinterpret_cast<uintptr_t>(third) & 0xF) == 0;
+
+                    volatile uint8_t* first_bytes =
+                        static_cast<volatile uint8_t*>(first);
+                    volatile uint8_t* second_bytes =
+                        static_cast<volatile uint8_t*>(second);
+                    volatile uint8_t* third_bytes =
+                        static_cast<volatile uint8_t*>(third);
+                    for (size_t index = 0; index < 24; ++index)
+                        first_bytes[index] = static_cast<uint8_t>(index ^ 0x31);
+                    for (size_t index = 0; index < 80; ++index)
+                        second_bytes[index] = static_cast<uint8_t>(index ^ 0x52);
+                    for (size_t index = 0; index < 192; ++index)
+                        third_bytes[index] = static_cast<uint8_t>(index ^ 0x73);
+                    for (size_t index = 0; index < 24; ++index)
+                        heap_test_passed = heap_test_passed &&
+                            first_bytes[index] == static_cast<uint8_t>(index ^ 0x31);
+                    for (size_t index = 0; index < 80; ++index)
+                        heap_test_passed = heap_test_passed &&
+                            second_bytes[index] == static_cast<uint8_t>(index ^ 0x52);
+                    for (size_t index = 0; index < 192; ++index)
+                        heap_test_passed = heap_test_passed &&
+                            third_bytes[index] == static_cast<uint8_t>(index ^ 0x73);
+                    heap_test_passed = heap_test_passed &&
+                        Memory::Physical::available_pages() + 1 == heap_initial_pages;
+                }
+
+                const bool second_freed = !second || Memory::Heap::free(second);
+                const bool first_freed = !first || Memory::Heap::free(first);
+                const bool third_freed = !third || Memory::Heap::free(third);
+                heap_test_passed = heap_test_passed && second_freed &&
+                    first_freed && third_freed &&
+                    Memory::Heap::live_allocations() == 0 &&
+                    Memory::Physical::available_pages() == heap_initial_pages;
+
+                if (heap_test_passed)
+                    Log::info("Kernel heap allocate/free self-test passed.");
+                else
+                    Log::error("Kernel heap allocate/free self-test failed.");
+            }
+        }
+    }
+    else
+    {
+        Log::warn("Physical page allocator requires a UEFI memory map.");
+    }
 
     Log::info("Kernel initialization complete.");
     Log::info("Entering idle loop.");

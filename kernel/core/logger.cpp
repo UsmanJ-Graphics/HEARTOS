@@ -15,7 +15,6 @@ namespace Log
 {
     void init(const HeartOSBootInfo* boot)
     {
-        Serial::init();
         Serial::write("[BOOT] HeartKernel reached logger init.\n");
         VGA::init(boot);
         both("[INFO] HeartKernel logging initialized.\n");
