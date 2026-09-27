@@ -41,6 +41,20 @@ namespace
         return true;
     }
 
+    static uint32_t text_length(const char* text)
+    {
+        uint32_t length = 0;
+        while (text[length] != '\0')
+            ++length;
+        return length;
+    }
+
+    static void write_n(const char* text, uint32_t length)
+    {
+        for (uint32_t index = 0; index < length; ++index)
+            Serial::putc(text[index]);
+    }
+
     static void execute(const char* command)
     {
         if (command[0] == '\0')
@@ -48,7 +62,7 @@ namespace
 
         if (equals(command, "help"))
         {
-            Serial::write("Commands: help, ticks, mem, echo <text>\n");
+            Serial::write("Commands: help, ticks, mem, echo text, echo<text>\n");
         }
         else if (equals(command, "ticks"))
         {
@@ -77,7 +91,24 @@ namespace
         }
         else if (starts_with(command, "echo "))
         {
-            Serial::write(command + 5);
+            const char* const text = command + 5;
+            const uint32_t length = text_length(text);
+            if (length >= 2 && text[0] == '<' && text[length - 1] == '>')
+                write_n(text + 1, length - 2);
+            else
+                Serial::write(text);
+            Serial::write("\n");
+        }
+        else if (starts_with(command, "echo<"))
+        {
+            const char* const text = command + 5;
+            const uint32_t length = text_length(text);
+            if (length == 0 || text[length - 1] != '>')
+            {
+                Serial::write("Syntax: echo text or echo<text>\n");
+                return;
+            }
+            write_n(text, length - 1);
             Serial::write("\n");
         }
         else
