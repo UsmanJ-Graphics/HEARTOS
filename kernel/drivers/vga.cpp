@@ -15,6 +15,7 @@ namespace
     uint32_t fb_width = 0;
     uint32_t fb_height = 0;
     uint32_t fb_pitch = 0;
+    uint32_t foreground_pixel = 0x00FFFFFF;
 
     static uint16_t text_cell(char c)
     {
@@ -45,6 +46,16 @@ namespace
     {
         if (c == '\r')
             return;
+
+        if (c == '\b')
+        {
+            if (col > 0)
+            {
+                --col;
+                VGA_TEXT[row * TEXT_W + col] = text_cell(' ');
+            }
+            return;
+        }
 
         if (c == '\n')
         {
@@ -146,6 +157,10 @@ namespace
             {0x14,0x08,0x3E,0x08,0x14}, // *
             {0x00,0x00,0x5F,0x00,0x00}, // !
             {0x02,0x01,0x51,0x09,0x06}, // ?
+            {0x08,0x14,0x22,0x41,0x00}, // <
+            {0x00,0x41,0x22,0x14,0x08}, // >
+            {0x00,0x1C,0x22,0x41,0x00}, // (
+            {0x00,0x41,0x22,0x1C,0x00}, // )
             {0x00,0x00,0x00,0x00,0x00}  // space / default
         };
 
@@ -160,6 +175,17 @@ namespace
             if ((uint32_t)(row * 8) >= fb_height) row = 0;
             return;
         }
+        if (c == '\b')
+        {
+            if (col > 0)
+                --col;
+            const uint32_t x0 = static_cast<uint32_t>(col) * 6;
+            const uint32_t y0 = static_cast<uint32_t>(row) * 8;
+            for (uint32_t y = 0; y < 8 && y0 + y < fb_height; ++y)
+                for (uint32_t x = 0; x < 6 && x0 + x < fb_width; ++x)
+                    framebuffer[static_cast<uint64_t>(y0 + y) * fb_pitch + x0 + x] = 0;
+            return;
+        }
         if (c == '\t')
         {
             col = (col + 4) & ~3;
@@ -169,7 +195,7 @@ namespace
         if (c >= 'a' && c <= 'z')
             c = (char)(c - 'a' + 'A');
 
-        const char* alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789[]:.=,-_/+*!? ";
+        const char* alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789[]:.=,-_/+*!?<>() ";
         const int num_glyphs = sizeof(glyphs) / sizeof(glyphs[0]);
         int index = num_glyphs - 1;
         for (int i = 0; i < num_glyphs - 1; ++i)
@@ -191,7 +217,8 @@ namespace
         for (uint32_t x = 0; x < 5 && x0 + x < fb_width; ++x)
             for (uint32_t y = 0; y < 7 && y0 + y < fb_height; ++y)
                 if (glyphs[index][x] & (1u << y))
-                    framebuffer[(uint64_t)(y0 + y) * fb_pitch + x0 + x] = 0x00FFFFFF;
+                    framebuffer[(uint64_t)(y0 + y) * fb_pitch + x0 + x] =
+                        foreground_pixel;
 
         ++col;
         if ((uint32_t)((col + 1) * 6) >= fb_width)
@@ -214,6 +241,7 @@ namespace VGA
         fb_width = 0;
         fb_height = 0;
         fb_pitch = 0;
+        foreground_pixel = 0x00FFFFFF;
 
         const bool uefi =
             boot &&
@@ -223,6 +251,11 @@ namespace VGA
         if (uefi && boot->framebuffer.base &&
             boot->framebuffer.width && boot->framebuffer.height &&
             boot->framebuffer.pixels_per_scanline >= boot->framebuffer.width &&
+            boot->framebuffer.height <= UINT64_MAX /
+                (static_cast<uint64_t>(boot->framebuffer.pixels_per_scanline) * 4) &&
+            boot->framebuffer.size >=
+                static_cast<uint64_t>(boot->framebuffer.pixels_per_scanline) *
+                    boot->framebuffer.height * 4 &&
             (boot->framebuffer.format == HEARTOS_PIXEL_RGB_RESERVED8 ||
              boot->framebuffer.format == HEARTOS_PIXEL_BGR_RESERVED8 ||
              boot->framebuffer.format == HEARTOS_PIXEL_BIT_MASK))
@@ -231,8 +264,21 @@ namespace VGA
             fb_width = boot->framebuffer.width;
             fb_height = boot->framebuffer.height;
             fb_pitch = boot->framebuffer.pixels_per_scanline;
+            if (boot->framebuffer.format == HEARTOS_PIXEL_BIT_MASK)
+            {
+                foreground_pixel = boot->pixel_mask.red |
+                                   boot->pixel_mask.green |
+                                   boot->pixel_mask.blue;
+            }
             clear_gop();
             enabled = true;
+            return;
+        }
+
+        if (uefi)
+        {
+            /* UEFI text memory is not guaranteed to exist after handoff. */
+            enabled = false;
             return;
         }
 

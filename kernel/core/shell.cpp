@@ -2,6 +2,7 @@
 
 #include "../drivers/keyboard.hpp"
 #include "../drivers/serial.hpp"
+#include "../drivers/vga.hpp"
 #include "../interrupts/interrupts.hpp"
 #include "../memory/physical.hpp"
 
@@ -11,12 +12,24 @@ namespace
 {
     constexpr uint32_t LINE_CAPACITY = 128;
 
+    static void output(const char* text)
+    {
+        VGA::write(text);
+        Serial::write(text);
+    }
+
+    static void output_char(char character)
+    {
+        VGA::putc(character);
+        Serial::putc(character);
+    }
+
     static void write_hex(uint64_t value)
     {
         static const char digits[] = "0123456789ABCDEF";
-        Serial::write("0x");
+        output("0x");
         for (int shift = 60; shift >= 0; shift -= 4)
-            Serial::putc(digits[(value >> shift) & 0xF]);
+            output_char(digits[(value >> shift) & 0xF]);
     }
 
     static bool equals(const char* left, const char* right)
@@ -52,7 +65,7 @@ namespace
     static void write_n(const char* text, uint32_t length)
     {
         for (uint32_t index = 0; index < length; ++index)
-            Serial::putc(text[index]);
+            output_char(text[index]);
     }
 
     static void execute(const char* command)
@@ -62,32 +75,32 @@ namespace
 
         if (equals(command, "help"))
         {
-            Serial::write("Commands: help, ticks, mem, echo text, echo<text>\n");
+            output("Commands: help, ticks, mem, echo text, echo<text>\n");
         }
         else if (equals(command, "ticks"))
         {
-            Serial::write("PIT ticks: ");
+            output("PIT ticks: ");
             write_hex(Interrupts::timer_ticks());
-            Serial::write("\n");
+            output("\n");
         }
         else if (equals(command, "mem"))
         {
             const uint64_t pages = Memory::Physical::available_pages();
             if (pages == 0)
             {
-                Serial::write("Physical memory information is unavailable.\n");
+                output("Physical memory information is unavailable.\n");
                 return;
             }
 
-            Serial::write("Free pages below 4 GiB: ");
+            output("Free pages below 4 GiB: ");
             write_hex(pages);
-            Serial::write(" (bytes: ");
+            output(" (bytes: ");
             write_hex(pages * Memory::Physical::PAGE_SIZE);
-            Serial::write(")\n");
+            output(")\n");
         }
         else if (equals(command, "echo"))
         {
-            Serial::write("\n");
+            output("\n");
         }
         else if (starts_with(command, "echo "))
         {
@@ -96,8 +109,8 @@ namespace
             if (length >= 2 && text[0] == '<' && text[length - 1] == '>')
                 write_n(text + 1, length - 2);
             else
-                Serial::write(text);
-            Serial::write("\n");
+                output(text);
+            output("\n");
         }
         else if (starts_with(command, "echo<"))
         {
@@ -105,21 +118,21 @@ namespace
             const uint32_t length = text_length(text);
             if (length == 0 || text[length - 1] != '>')
             {
-                Serial::write("Syntax: echo text or echo<text>\n");
+                output("Syntax: echo text or echo<text>\n");
                 return;
             }
             write_n(text, length - 1);
-            Serial::write("\n");
+            output("\n");
         }
         else
         {
-            Serial::write("Unknown command. Type 'help' for commands.\n");
+            output("Unknown command. Type help for commands.\n");
         }
     }
 
     static void prompt()
     {
-        Serial::write("HeartOS> ");
+        output("HeartOS> ");
     }
 }
 
@@ -142,7 +155,7 @@ namespace Shell
 
             if (character == '\n')
             {
-                Serial::write("\n");
+                output("\n");
                 line[length] = '\0';
                 execute(line);
                 length = 0;
@@ -154,7 +167,7 @@ namespace Shell
                 {
                     --length;
                     line[length] = '\0';
-                    Serial::write("\b \b");
+                    output("\b \b");
                 }
             }
             else if (character >= 0x20 && character <= 0x7E &&
@@ -162,7 +175,7 @@ namespace Shell
             {
                 line[length++] = character;
                 line[length] = '\0';
-                Serial::putc(character);
+                output_char(character);
             }
         }
     }

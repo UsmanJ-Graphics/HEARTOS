@@ -81,6 +81,8 @@ extern "C" void kmain(HeartOSBootInfo* boot)
         Log::hex("Kernel physical base", boot->kernel_base);
         Log::hex("Boot memory map", boot->memory_map);
         Log::hex("GOP framebuffer", boot->framebuffer.base);
+        Log::hex("GOP framebuffer bytes", boot->framebuffer.size);
+        Log::hex("GOP pixel format", boot->framebuffer.format);
         Log::hex("ACPI RSDP", boot->rsdp);
     }
     else
