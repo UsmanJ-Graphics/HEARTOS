@@ -3,6 +3,7 @@
 #include "../interrupts/interrupts.hpp"
 #include "../memory/physical.hpp"
 #include "../memory/heap.hpp"
+#include "../memory/virtual.hpp"
 #include <stddef.h>
 
 static_assert(sizeof(HeartOSBootInfo) == 192,
@@ -195,6 +196,64 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                     Log::info("Kernel heap allocate/free self-test passed.");
                 else
                     Log::error("Kernel heap allocate/free self-test failed.");
+
+                if (heap_test_passed)
+                {
+                    constexpr uint64_t test_virtual_address = 0x100000000ULL;
+                    const uint64_t virtual_initial_pages =
+                        Memory::Physical::available_pages();
+                    bool virtual_test_passed = Memory::Virtual::initialize();
+                    uint64_t previous_mapping = 0;
+                    const bool test_address_was_unmapped =
+                        !Memory::Virtual::translate(test_virtual_address,
+                                                    &previous_mapping);
+                    const uint64_t virtual_test_page =
+                        Memory::Physical::allocate_page();
+                    bool mapping_installed = virtual_test_passed &&
+                        test_address_was_unmapped && virtual_test_page != 0 &&
+                        Memory::Virtual::map_page(test_virtual_address,
+                                                  virtual_test_page, true);
+                    virtual_test_passed = virtual_test_passed &&
+                        test_address_was_unmapped && virtual_test_page != 0 &&
+                        mapping_installed;
+
+                    if (mapping_installed)
+                    {
+                        uint64_t translated = 0;
+                        const bool translation_matches =
+                            Memory::Virtual::translate(test_virtual_address,
+                                                       &translated) &&
+                            translated == virtual_test_page;
+                        volatile uint64_t* const virtual_words =
+                            reinterpret_cast<volatile uint64_t*>(
+                                static_cast<uintptr_t>(test_virtual_address));
+                        volatile uint64_t* const physical_words =
+                            reinterpret_cast<volatile uint64_t*>(
+                                static_cast<uintptr_t>(virtual_test_page));
+                        virtual_words[0] = 0x4845415254564D31ULL;
+                        const bool alias_matches =
+                            physical_words[0] == 0x4845415254564D31ULL;
+                        const bool mapping_removed =
+                            Memory::Virtual::unmap_page(test_virtual_address);
+                        const bool address_is_unmapped =
+                            !Memory::Virtual::translate(test_virtual_address,
+                                                        &translated);
+                        virtual_test_passed = virtual_test_passed &&
+                            translation_matches && alias_matches &&
+                            mapping_removed && address_is_unmapped;
+                    }
+
+                    const bool test_page_freed = virtual_test_page != 0 &&
+                        Memory::Physical::free_page(virtual_test_page);
+                    virtual_test_passed = virtual_test_passed && test_page_freed &&
+                        Memory::Physical::available_pages() ==
+                            virtual_initial_pages;
+
+                    if (virtual_test_passed)
+                        Log::info("Virtual page map/unmap self-test passed.");
+                    else
+                        Log::error("Virtual page map/unmap self-test failed.");
+                }
             }
         }
     }

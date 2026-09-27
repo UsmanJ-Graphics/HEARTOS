@@ -8,4 +8,7 @@ uses one physical page for each 4 KiB arena, splits and coalesces blocks, and
 returns empty arenas to the physical allocator. Its current maximum request is
 4032 bytes. The allocator and heap currently assume a single CPU and are not
 thread-safe. BIOS memory-map support and general virtual memory management
-remain future work.
+remain future work. The initial x86_64 virtual-memory layer walks the active
+UEFI page tables, translates addresses, and maps or unmaps 4 KiB pages in
+previously unused virtual ranges. It preserves existing 2 MiB and 1 GiB mappings
+and reclaims its own empty page-table pages.
