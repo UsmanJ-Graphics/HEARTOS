@@ -7,21 +7,6 @@ extern heartos_bios_boot_info
 section .text
 
 _start:
-    ; ---- TEMPORARY diagnostic breadcrumb --------------------------------
-    ; Confirms (via -serial stdio) that execution actually reached the
-    ; kernel's physical entry point at all. Only touches dx/al, so it's
-    ; safe to run before rdi (the boot-info pointer) is examined below.
-    ; Remove once the UEFI handoff is confirmed working.
-    mov dx, 0x3FD
-.wait_thre_entry:
-    in al, dx
-    test al, 0x20
-    jz .wait_thre_entry
-    mov dx, 0x3F8
-    mov al, 'Z'
-    out dx, al
-    ; ----------------------------------------------------------------------
-
     cli
     ; Establish HeartOS-owned flat long-mode descriptors for either loader.
     lea rax, [rel gdt64]

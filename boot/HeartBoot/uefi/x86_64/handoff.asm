@@ -21,24 +21,5 @@ handoff_to_kernel:
     cli
     mov cr3, rdi
 
-    ; ---- TEMPORARY diagnostic breadcrumb --------------------------------
-    ; Confirms (via -serial stdio) that the CR3 switch completed and we are
-    ; about to jump into the kernel. Writes 'H' to COM1 without depending on
-    ; anything but raw I/O ports. Remove this block once the handoff is
-    ; confirmed working.
-    push rdx
-    push rsi
-    mov dx, 0x3FD
-.wait_thre:
-    in al, dx
-    test al, 0x20
-    jz .wait_thre
-    mov dx, 0x3F8
-    mov al, 'H'
-    out dx, al
-    pop rsi
-    pop rdx
-    ; ----------------------------------------------------------------------
-
     mov rdi, rdx        ; kernel_entry.asm expects the boot-info pointer in rdi
     jmp rsi
