@@ -262,6 +262,32 @@ extern "C" void kmain(HeartOSBootInfo* boot)
         Log::warn("Physical page allocator requires a UEFI memory map.");
     }
 
+    if (Interrupts::start_timer(100))
+    {
+        const uint64_t start_ticks = Interrupts::timer_ticks();
+        uint64_t spin_count = 0;
+        while (Interrupts::timer_ticks() - start_ticks < 5 &&
+               spin_count < 500000000ULL)
+        {
+            __asm__ __volatile__("pause");
+            ++spin_count;
+        }
+
+        if (Interrupts::timer_ticks() - start_ticks >= 5)
+        {
+            Log::info("PIT timer interrupt self-test passed.");
+            Log::hex("PIT timer ticks", Interrupts::timer_ticks());
+        }
+        else
+        {
+            Log::error("PIT timer interrupt self-test timed out.");
+        }
+    }
+    else
+    {
+        Log::error("PIT timer initialization failed.");
+    }
+
     Log::info("Kernel initialization complete.");
     Log::info("Entering idle loop.");
 

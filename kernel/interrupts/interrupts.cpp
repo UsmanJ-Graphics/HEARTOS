@@ -1,5 +1,6 @@
 #include "interrupts.hpp"
 
+#include "../drivers/io.hpp"
 #include "../drivers/serial.hpp"
 
 #include <stddef.h>
@@ -15,15 +16,27 @@ struct ExceptionFrame
 };
 
 extern "C" void (*isr_stub_table[32])();
+extern "C" void (*irq_stub_table[16])();
 extern "C" void isr_255();
 extern "C" [[noreturn]] void __attribute__((sysv_abi))
     exception_dispatch(const ExceptionFrame* frame);
+extern "C" void __attribute__((sysv_abi))
+    irq_dispatch(const ExceptionFrame* frame);
 
 namespace
 {
     constexpr uint16_t KERNEL_CODE_SELECTOR = 0x08;
     constexpr uint8_t INTERRUPT_GATE_ATTRIBUTES = 0x8E;
     constexpr size_t EXCEPTION_VECTOR_COUNT = 32;
+    constexpr size_t IRQ_VECTOR_BASE = 32;
+    constexpr size_t IRQ_VECTOR_COUNT = 16;
+    constexpr uint16_t PIC_MASTER_COMMAND = 0x20;
+    constexpr uint16_t PIC_MASTER_DATA = 0x21;
+    constexpr uint16_t PIC_SLAVE_COMMAND = 0xA0;
+    constexpr uint16_t PIC_SLAVE_DATA = 0xA1;
+    constexpr uint16_t PIT_CHANNEL_0 = 0x40;
+    constexpr uint16_t PIT_COMMAND = 0x43;
+    constexpr uint32_t PIT_INPUT_HZ = 1193182;
 
     struct __attribute__((packed)) IdtGate
     {
@@ -46,6 +59,8 @@ namespace
     static_assert(sizeof(IdtRegister) == 10, "x86_64 IDTR must be 10 bytes");
 
     IdtGate idt[256];
+    volatile uint64_t pit_tick_count = 0;
+    bool pit_started = false;
 
     static void set_gate(size_t vector, void (*handler)())
     {
@@ -69,6 +84,38 @@ namespace
         for (int shift = 60; shift >= 0; shift -= 4)
             Serial::putc(digits[(value >> shift) & 0xF]);
     }
+
+    static void pic_io_wait()
+    {
+        outb(0x80, 0);
+    }
+
+    static void remap_pic_and_enable_timer()
+    {
+        outb(PIC_MASTER_DATA, 0xFF);
+        outb(PIC_SLAVE_DATA, 0xFF);
+
+        outb(PIC_MASTER_COMMAND, 0x11);
+        pic_io_wait();
+        outb(PIC_SLAVE_COMMAND, 0x11);
+        pic_io_wait();
+        outb(PIC_MASTER_DATA, static_cast<uint8_t>(IRQ_VECTOR_BASE));
+        pic_io_wait();
+        outb(PIC_SLAVE_DATA, static_cast<uint8_t>(IRQ_VECTOR_BASE + 8));
+        pic_io_wait();
+        outb(PIC_MASTER_DATA, 0x04);
+        pic_io_wait();
+        outb(PIC_SLAVE_DATA, 0x02);
+        pic_io_wait();
+        outb(PIC_MASTER_DATA, 0x01);
+        pic_io_wait();
+        outb(PIC_SLAVE_DATA, 0x01);
+        pic_io_wait();
+
+        /* Only IRQ0 (PIT channel 0) is enabled in this first timer step. */
+        outb(PIC_MASTER_DATA, 0xFE);
+        outb(PIC_SLAVE_DATA, 0xFF);
+    }
 }
 
 namespace Interrupts
@@ -82,11 +129,57 @@ namespace Interrupts
         for (size_t vector = 0; vector < EXCEPTION_VECTOR_COUNT; ++vector)
             set_gate(vector, isr_stub_table[vector]);
 
+        for (size_t irq = 0; irq < IRQ_VECTOR_COUNT; ++irq)
+            set_gate(IRQ_VECTOR_BASE + irq, irq_stub_table[irq]);
+
         const IdtRegister idtr = {
             static_cast<uint16_t>(sizeof(idt) - 1),
             reinterpret_cast<uint64_t>(idt)
         };
         __asm__ __volatile__("lidt %0" : : "m"(idtr) : "memory");
+    }
+
+    bool start_timer(uint32_t frequency_hz)
+    {
+        if (pit_started)
+            return true;
+        if (frequency_hz == 0 || frequency_hz > PIT_INPUT_HZ)
+            return false;
+
+        __asm__ __volatile__("cli" : : : "memory");
+        remap_pic_and_enable_timer();
+
+        uint16_t divisor = static_cast<uint16_t>(PIT_INPUT_HZ / frequency_hz);
+        if (divisor == 0)
+            divisor = 1;
+        outb(PIT_COMMAND, 0x36); /* Channel 0, low/high bytes, mode 3. */
+        outb(PIT_CHANNEL_0, static_cast<uint8_t>(divisor & 0xFF));
+        outb(PIT_CHANNEL_0, static_cast<uint8_t>(divisor >> 8));
+
+        pit_tick_count = 0;
+        pit_started = true;
+        __asm__ __volatile__("sti" : : : "memory");
+        return true;
+    }
+
+    uint64_t timer_ticks()
+    {
+        return pit_tick_count;
+    }
+}
+
+extern "C" void __attribute__((sysv_abi))
+    irq_dispatch(const ExceptionFrame* frame)
+{
+    if (frame->vector >= 32 && frame->vector < 48)
+    {
+        const uint64_t irq = frame->vector - 32;
+        if (irq == 0)
+            pit_tick_count = pit_tick_count + 1;
+
+        if (irq >= 8)
+            outb(PIC_SLAVE_COMMAND, 0x20);
+        outb(PIC_MASTER_COMMAND, 0x20);
     }
 }
 

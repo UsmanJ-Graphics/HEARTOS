@@ -1,8 +1,10 @@
 BITS 64
 
 extern exception_dispatch
+extern irq_dispatch
 global isr_stub_table
 global isr_255
+global irq_stub_table
 
 section .text
 
@@ -58,6 +60,74 @@ ISR_NO_ERROR 31
 ; Used for vectors without a dedicated handler, including unexpected IRQs.
 ISR_NO_ERROR 255
 
+%macro IRQ_NO_ERROR 1
+global irq_%1
+irq_%1:
+    push qword 0
+    push qword (32 + %1)
+    jmp irq_common
+%endmacro
+
+IRQ_NO_ERROR 0
+IRQ_NO_ERROR 1
+IRQ_NO_ERROR 2
+IRQ_NO_ERROR 3
+IRQ_NO_ERROR 4
+IRQ_NO_ERROR 5
+IRQ_NO_ERROR 6
+IRQ_NO_ERROR 7
+IRQ_NO_ERROR 8
+IRQ_NO_ERROR 9
+IRQ_NO_ERROR 10
+IRQ_NO_ERROR 11
+IRQ_NO_ERROR 12
+IRQ_NO_ERROR 13
+IRQ_NO_ERROR 14
+IRQ_NO_ERROR 15
+
+irq_common:
+    cld
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rbp
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    push r13
+    push r14
+    push r15
+
+    ; Preserve the saved-register stack while aligning the C call stack.
+    mov r12, rsp
+    lea rdi, [rsp + 15 * 8]
+    and rsp, -16
+    call irq_dispatch
+    mov rsp, r12
+
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rbp
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
+    add rsp, 16
+    iretq
+
 isr_common:
     cld
     push rax
@@ -93,3 +163,7 @@ isr_stub_table:
     dq isr_8,  isr_9,  isr_10, isr_11, isr_12, isr_13, isr_14, isr_15
     dq isr_16, isr_17, isr_18, isr_19, isr_20, isr_21, isr_22, isr_23
     dq isr_24, isr_25, isr_26, isr_27, isr_28, isr_29, isr_30, isr_31
+align 8
+irq_stub_table:
+    dq irq_0,  irq_1,  irq_2,  irq_3,  irq_4,  irq_5,  irq_6,  irq_7
+    dq irq_8,  irq_9,  irq_10, irq_11, irq_12, irq_13, irq_14, irq_15
