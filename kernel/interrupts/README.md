@@ -6,7 +6,9 @@ the vector, error code, RIP, CS, and RFLAGS over serial. Page faults also report
 CR2. The 8259 PIC is remapped to vectors 32-47, and PIT channel 0 can deliver a
 100 Hz timer interrupt on vector 32. Its initial handler only increments a
 tick counter and acknowledges the PIC; task scheduling and APIC routing remain
-future work.
+future work. IRQ1 can deliver PS/2 keyboard scancodes into a small ring buffer;
+the kernel's main loop translates and echoes basic US-layout characters over
+serial rather than printing from interrupt context.
 
 To verify the exception path in QEMU, run a clean build with
 `make clean && make IDT_SELF_TEST=1 run-uefi`. It deliberately executes `ud2`

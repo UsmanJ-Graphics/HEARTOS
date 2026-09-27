@@ -2,6 +2,7 @@
 
 #include "../drivers/io.hpp"
 #include "../drivers/serial.hpp"
+#include "../drivers/keyboard.hpp"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -166,6 +167,38 @@ namespace Interrupts
     {
         return pit_tick_count;
     }
+
+    bool enable_irq(uint8_t irq)
+    {
+        if (!pit_started || irq >= IRQ_VECTOR_COUNT)
+            return false;
+
+        uint64_t saved_flags = 0;
+        __asm__ __volatile__("pushfq; pop %0; cli"
+                             : "=r"(saved_flags)
+                             :
+                             : "memory");
+
+        if (irq < 8)
+        {
+            const uint8_t mask = inb(PIC_MASTER_DATA);
+            outb(PIC_MASTER_DATA,
+                 static_cast<uint8_t>(mask & ~(1U << irq)));
+        }
+        else
+        {
+            const uint8_t slave_mask = inb(PIC_SLAVE_DATA);
+            const uint8_t master_mask = inb(PIC_MASTER_DATA);
+            outb(PIC_SLAVE_DATA,
+                 static_cast<uint8_t>(slave_mask & ~(1U << (irq - 8))));
+            outb(PIC_MASTER_DATA,
+                 static_cast<uint8_t>(master_mask & ~(1U << 2)));
+        }
+
+        if (saved_flags & (1ULL << 9))
+            __asm__ __volatile__("sti" : : : "memory");
+        return true;
+    }
 }
 
 extern "C" void __attribute__((sysv_abi))
@@ -176,6 +209,8 @@ extern "C" void __attribute__((sysv_abi))
         const uint64_t irq = frame->vector - 32;
         if (irq == 0)
             pit_tick_count = pit_tick_count + 1;
+        else if (irq == 1)
+            Keyboard::handle_interrupt();
 
         if (irq >= 8)
             outb(PIC_SLAVE_COMMAND, 0x20);

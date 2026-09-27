@@ -45,7 +45,10 @@ $(BUILD)/stage2.bin: boot/HeartBoot/stage2/stage2.asm boot/HeartBoot/stage2/gdt.
 $(BUILD)/kernel_entry.o: kernel/core/kernel_entry.asm | $(BUILD)
 	$(NASM) -f elf64 $< -o $@
 
-$(BUILD)/kernel_main.o: kernel/core/kernel_main.cpp kernel/core/logger.hpp kernel/interrupts/interrupts.hpp kernel/memory/physical.hpp kernel/memory/heap.hpp kernel/memory/virtual.hpp include/heartos_boot.h | $(BUILD)
+$(BUILD)/kernel_main.o: kernel/core/kernel_main.cpp kernel/core/logger.hpp kernel/core/shell.hpp kernel/interrupts/interrupts.hpp kernel/drivers/keyboard.hpp kernel/memory/physical.hpp kernel/memory/heap.hpp kernel/memory/virtual.hpp include/heartos_boot.h | $(BUILD)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(BUILD)/shell.o: kernel/core/shell.cpp kernel/core/shell.hpp kernel/drivers/keyboard.hpp kernel/drivers/serial.hpp kernel/interrupts/interrupts.hpp kernel/memory/physical.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/interrupts.o: kernel/interrupts/interrupts.cpp kernel/interrupts/interrupts.hpp kernel/drivers/serial.hpp | $(BUILD)
@@ -72,8 +75,11 @@ $(BUILD)/vga.o: kernel/drivers/vga.cpp kernel/drivers/vga.hpp include/heartos_bo
 $(BUILD)/serial.o: kernel/drivers/serial.cpp kernel/drivers/serial.hpp kernel/drivers/io.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/kernel.elf: $(BUILD)/kernel_entry.o $(BUILD)/kernel_main.o $(BUILD)/interrupts.o $(BUILD)/isr.o $(BUILD)/physical.o $(BUILD)/heap.o $(BUILD)/virtual.o $(BUILD)/logger.o $(BUILD)/vga.o $(BUILD)/serial.o kernel/linker.ld | $(BUILD)
-	$(LD) $(LDFLAGS) -o $@ $(BUILD)/kernel_entry.o $(BUILD)/kernel_main.o $(BUILD)/interrupts.o $(BUILD)/isr.o $(BUILD)/physical.o $(BUILD)/heap.o $(BUILD)/virtual.o $(BUILD)/logger.o $(BUILD)/vga.o $(BUILD)/serial.o
+$(BUILD)/keyboard.o: kernel/drivers/keyboard.cpp kernel/drivers/keyboard.hpp kernel/drivers/io.hpp kernel/interrupts/interrupts.hpp | $(BUILD)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(BUILD)/kernel.elf: $(BUILD)/kernel_entry.o $(BUILD)/kernel_main.o $(BUILD)/shell.o $(BUILD)/interrupts.o $(BUILD)/isr.o $(BUILD)/physical.o $(BUILD)/heap.o $(BUILD)/virtual.o $(BUILD)/logger.o $(BUILD)/vga.o $(BUILD)/serial.o $(BUILD)/keyboard.o kernel/linker.ld | $(BUILD)
+	$(LD) $(LDFLAGS) -o $@ $(BUILD)/kernel_entry.o $(BUILD)/kernel_main.o $(BUILD)/shell.o $(BUILD)/interrupts.o $(BUILD)/isr.o $(BUILD)/physical.o $(BUILD)/heap.o $(BUILD)/virtual.o $(BUILD)/logger.o $(BUILD)/vga.o $(BUILD)/serial.o $(BUILD)/keyboard.o
 
 $(BUILD)/kernel.bin: $(BUILD)/kernel.elf | $(BUILD)
 	$(OBJCOPY) -O binary $< $@

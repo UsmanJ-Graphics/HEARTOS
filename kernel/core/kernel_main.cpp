@@ -1,5 +1,7 @@
 #include "logger.hpp"
+#include "shell.hpp"
 #include "../drivers/serial.hpp"
+#include "../drivers/keyboard.hpp"
 #include "../interrupts/interrupts.hpp"
 #include "../memory/physical.hpp"
 #include "../memory/heap.hpp"
@@ -288,9 +290,12 @@ extern "C" void kmain(HeartOSBootInfo* boot)
         Log::error("PIT timer initialization failed.");
     }
 
-    Log::info("Kernel initialization complete.");
-    Log::info("Entering idle loop.");
+    if (Keyboard::initialize())
+        Log::info("PS/2 keyboard ready; type to echo input over serial.");
+    else
+        Log::warn("PS/2 keyboard unavailable; serial echo is disabled.");
 
-    for (;;)
-        asm volatile("hlt");
+    Log::info("Kernel initialization complete.");
+    Log::info("Entering HeartOS command shell.");
+    Shell::run();
 }
