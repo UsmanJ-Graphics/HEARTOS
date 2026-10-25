@@ -5,6 +5,8 @@
 namespace Syscall
 {
     constexpr uint64_t GET_TICKS = 0;
+    constexpr uint64_t WRITE = 1;
+    constexpr uint64_t TEST_COMPLETE = 0xFFFFFFFFFFFFFFFEULL;
 
     void reset_user_round_trip_test();
     bool user_round_trip_test_passed();

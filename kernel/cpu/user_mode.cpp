@@ -13,16 +13,23 @@ namespace
 {
     constexpr uint64_t USER_CODE_ADDRESS = 0x4000000000ULL;
     constexpr uint64_t USER_STACK_ADDRESS = 0x4000002000ULL;
-    /* get_ticks; pass its result to the private test-complete call; ud2. */
+    /* get_ticks; write the embedded message; complete with the saved ticks. */
     const uint8_t user_test_code[] = {
         0x48, 0xB8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0xCD, 0x80,                         /* int 0x80: GET_TICKS */
-        0x48, 0x89, 0xC7,                   /* mov rdi, rax */
+        0x49, 0x89, 0xC4,                   /* mov r12, rax */
+        0x48, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x48, 0xBF, 0x80, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00,
+        0x48, 0xBE, 0x12, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0xCD, 0x80,                         /* int 0x80: WRITE */
+        0x49, 0x89, 0xC5,                   /* mov r13, rax */
+        0x4C, 0x89, 0xE7,                   /* mov rdi, r12 */
         0x48, 0xB8, 0xFE, 0xFF, 0xFF, 0xFF,
         0xFF, 0xFF, 0xFF, 0xFF,             /* private test completion */
         0xCD, 0x80,
         0x0F, 0x0B
     };
+    const char user_test_message[] = "HeartOS says hi!\r\n";
 
     static void copy_test_code(uint64_t physical_page)
     {
@@ -31,6 +38,12 @@ namespace
                 static_cast<uintptr_t>(physical_page));
         for (size_t index = 0; index < sizeof(user_test_code); ++index)
             destination[index] = user_test_code[index];
+        volatile uint8_t* const message_destination =
+            reinterpret_cast<volatile uint8_t*>(
+                static_cast<uintptr_t>(physical_page + 0x80));
+        for (size_t index = 0; index < sizeof(user_test_message); ++index)
+            message_destination[index] =
+                static_cast<uint8_t>(user_test_message[index]);
     }
 }
 

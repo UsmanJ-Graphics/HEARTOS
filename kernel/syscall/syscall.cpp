@@ -1,15 +1,22 @@
 #include "syscall.hpp"
 
 #include "../interrupts/interrupts.hpp"
+#include "../memory/virtual.hpp"
+#include "../drivers/serial.hpp"
 
 namespace
 {
-    constexpr uint64_t TEST_COMPLETE = 0xFFFFFFFFFFFFFFFEULL;
     constexpr uint64_t ENOSYS_VALUE = static_cast<uint64_t>(-38);
+    constexpr uint64_t EFAULT_VALUE = static_cast<uint64_t>(-14);
+    constexpr uint64_t EINVAL_VALUE = static_cast<uint64_t>(-22);
+    constexpr size_t MAX_WRITE_LENGTH = 256;
+    constexpr uint64_t TEST_WRITE_LENGTH = 18;
 
     volatile bool user_test_saw_ticks = false;
+    volatile bool user_test_write_passed = false;
     volatile bool user_test_completed = false;
     volatile bool user_test_valid = false;
+    volatile uint64_t user_test_tick_value = 0;
 }
 
 namespace Syscall
@@ -17,8 +24,10 @@ namespace Syscall
     void reset_user_round_trip_test()
     {
         user_test_saw_ticks = false;
+        user_test_write_passed = false;
         user_test_completed = false;
         user_test_valid = false;
+        user_test_tick_value = 0;
     }
 
     bool user_round_trip_test_passed()
@@ -36,19 +45,46 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
        immediately precede it in the order documented by isr.asm. */
     uint64_t& number = interrupt_frame[-1]; /* saved RAX */
     const uint64_t argument1 = interrupt_frame[-7]; /* saved RDI */
+    const uint64_t argument2 = interrupt_frame[-6]; /* saved RSI */
 
     if (number == Syscall::GET_TICKS)
     {
         number = Interrupts::timer_ticks();
+        user_test_tick_value = number;
         user_test_saw_ticks = true;
         return 0;
     }
 
-    if (number == TEST_COMPLETE)
+    if (number == Syscall::WRITE)
+    {
+        if (argument2 > MAX_WRITE_LENGTH)
+        {
+            number = EINVAL_VALUE;
+            return 0;
+        }
+
+        char buffer[MAX_WRITE_LENGTH];
+        if (!Memory::Virtual::copy_from_user(buffer, argument1,
+                                             static_cast<size_t>(argument2)))
+        {
+            number = EFAULT_VALUE;
+            return 0;
+        }
+
+        for (uint64_t index = 0; index < argument2; ++index)
+            Serial::putc(buffer[index]);
+        user_test_write_passed = argument2 != 0;
+        number = argument2;
+        return 0;
+    }
+
+    if (number == Syscall::TEST_COMPLETE)
     {
         user_test_completed = true;
-        user_test_valid = user_test_saw_ticks &&
-                          argument1 <= Interrupts::timer_ticks();
+        user_test_valid = user_test_saw_ticks && user_test_write_passed &&
+                          argument1 == user_test_tick_value &&
+                          interrupt_frame[-13] == TEST_WRITE_LENGTH &&
+                          user_test_tick_value <= Interrupts::timer_ticks();
         return 1;
     }
 

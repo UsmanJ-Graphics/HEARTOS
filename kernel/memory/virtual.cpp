@@ -110,6 +110,79 @@ namespace
         return true;
     }
 
+    static bool translate_user_root(uint64_t root_table,
+                                    uint64_t virtual_address,
+                                    uint64_t* physical_address)
+    {
+        if (!root_table || !physical_address || !canonical(virtual_address) ||
+            virtual_address < USER_MIN_ADDRESS ||
+            virtual_address >= USER_MAX_ADDRESS)
+        {
+            return false;
+        }
+
+        const unsigned int pml4_index =
+            static_cast<unsigned int>((virtual_address >> 39) & 0x1FF);
+        const unsigned int pdpt_index =
+            static_cast<unsigned int>((virtual_address >> 30) & 0x1FF);
+        const unsigned int pd_index =
+            static_cast<unsigned int>((virtual_address >> 21) & 0x1FF);
+        const unsigned int pt_index =
+            static_cast<unsigned int>((virtual_address >> 12) & 0x1FF);
+
+        volatile uint64_t* const pml4 = table_at(root_table);
+        const uint64_t pml4_entry = pml4[pml4_index];
+        if ((pml4_entry & (PRESENT | USER_ACCESSIBLE)) !=
+                (PRESENT | USER_ACCESSIBLE) || (pml4_entry & LARGE_PAGE))
+        {
+            return false;
+        }
+        volatile uint64_t* const pdpt = table_at(pml4_entry);
+
+        const uint64_t pdpt_entry = pdpt[pdpt_index];
+        if ((pdpt_entry & (PRESENT | USER_ACCESSIBLE)) !=
+            (PRESENT | USER_ACCESSIBLE))
+        {
+            return false;
+        }
+        if (pdpt_entry & LARGE_PAGE)
+        {
+            constexpr uint64_t page_1g_mask = (1ULL << 30) - 1;
+            *physical_address =
+                (pdpt_entry & ADDRESS_MASK & ~page_1g_mask) |
+                (virtual_address & page_1g_mask);
+            return true;
+        }
+        volatile uint64_t* const pd = table_at(pdpt_entry);
+
+        const uint64_t pd_entry = pd[pd_index];
+        if ((pd_entry & (PRESENT | USER_ACCESSIBLE)) !=
+            (PRESENT | USER_ACCESSIBLE))
+        {
+            return false;
+        }
+        if (pd_entry & LARGE_PAGE)
+        {
+            constexpr uint64_t page_2m_mask = (1ULL << 21) - 1;
+            *physical_address = (pd_entry & ADDRESS_MASK & ~page_2m_mask) |
+                                (virtual_address & page_2m_mask);
+            return true;
+        }
+        volatile uint64_t* const pt = table_at(pd_entry);
+
+        const uint64_t pt_entry = pt[pt_index];
+        if ((pt_entry & (PRESENT | USER_ACCESSIBLE)) !=
+            (PRESENT | USER_ACCESSIBLE))
+        {
+            return false;
+        }
+
+        *physical_address = (pt_entry & ADDRESS_MASK) |
+                            (virtual_address &
+                             (Memory::Virtual::PAGE_SIZE - 1));
+        return true;
+    }
+
     static bool valid_address_space(const Memory::Virtual::AddressSpace* space)
     {
         if (!space || !space->root_physical_address ||
@@ -346,6 +419,44 @@ namespace Memory
             return paging_initialized &&
                    translate_root(root_table_address, virtual_address,
                                   physical_address);
+        }
+
+        bool copy_from_user(void* destination, uint64_t source,
+                            size_t length)
+        {
+            if (length == 0)
+                return true;
+            if (!paging_initialized || !destination ||
+                source > UINT64_MAX - (length - 1))
+            {
+                return false;
+            }
+
+            const uint64_t final_address = source + length - 1;
+            uint64_t page_address = source & ~(PAGE_SIZE - 1);
+            const uint64_t final_page = final_address & ~(PAGE_SIZE - 1);
+            for (;;)
+            {
+                uint64_t translated = 0;
+                if (!translate_user_root(current_cr3(), page_address,
+                                         &translated))
+                {
+                    return false;
+                }
+                if (page_address == final_page)
+                    break;
+                if (page_address > UINT64_MAX - PAGE_SIZE)
+                    return false;
+                page_address += PAGE_SIZE;
+            }
+
+            const volatile uint8_t* const user_bytes =
+                reinterpret_cast<const volatile uint8_t*>(
+                    static_cast<uintptr_t>(source));
+            uint8_t* const kernel_bytes = static_cast<uint8_t*>(destination);
+            for (size_t index = 0; index < length; ++index)
+                kernel_bytes[index] = user_bytes[index];
+            return true;
         }
 
         bool create_address_space(AddressSpace* address_space)

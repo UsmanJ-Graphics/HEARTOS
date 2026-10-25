@@ -1,5 +1,6 @@
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 namespace Memory
@@ -21,6 +22,8 @@ namespace Memory
         bool unmap_page(uint64_t virtual_address);
         bool translate(uint64_t virtual_address,
                        uint64_t* physical_address);
+        bool copy_from_user(void* destination, uint64_t source,
+                            size_t length);
 
         /* Clone the kernel mappings into a private page-table root. */
         bool create_address_space(AddressSpace* address_space);
