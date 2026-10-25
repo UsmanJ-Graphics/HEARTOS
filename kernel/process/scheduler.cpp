@@ -2,6 +2,7 @@
 
 #include "../memory/heap.hpp"
 #include "../memory/virtual.hpp"
+#include "../cpu/segments.hpp"
 #include "../interrupts/interrupts.hpp"
 
 extern "C" void __attribute__((sysv_abi)) heartos_context_switch(
@@ -13,6 +14,8 @@ extern "C" [[noreturn]] void __attribute__((sysv_abi))
 namespace
 {
     constexpr size_t KERNEL_THREAD_STACK_SIZE = 3072;
+    /* The current single-page heap caps one allocation at 4032 bytes. */
+    constexpr size_t THREAD_PRIVILEGE_STACK_SIZE = 4000;
 
     struct ReadyQueue
     {
@@ -64,6 +67,8 @@ namespace
         thread->exit_code = 0;
         thread->stack_base = 0;
         thread->stack_size = 0;
+        thread->privilege_stack_base = 0;
+        thread->privilege_stack_size = 0;
         thread->saved_stack_pointer = 0;
         thread->address_space_root = 0;
         thread->entry = nullptr;
@@ -173,6 +178,35 @@ namespace
         return true;
     }
 
+    static bool release_thread_stacks(
+        Scheduler::ThreadControlBlock* thread)
+    {
+        if (!thread)
+            return false;
+        if (thread->stack_base)
+        {
+            if (!Memory::Heap::free(
+                    reinterpret_cast<void*>(thread->stack_base)))
+            {
+                return false;
+            }
+            thread->stack_base = 0;
+            thread->stack_size = 0;
+            thread->saved_stack_pointer = 0;
+        }
+        if (thread->privilege_stack_base)
+        {
+            if (!Memory::Heap::free(reinterpret_cast<void*>(
+                    thread->privilege_stack_base)))
+            {
+                return false;
+            }
+            thread->privilege_stack_base = 0;
+            thread->privilege_stack_size = 0;
+        }
+        return true;
+    }
+
     static bool cleanup_thread_pool()
     {
         while (dequeue(ready_queue))
@@ -197,9 +231,7 @@ namespace
                 succeeded = false;
                 continue;
             }
-            if (thread->stack_base &&
-                !Memory::Heap::free(
-                    reinterpret_cast<void*>(thread->stack_base)))
+            if (!release_thread_stacks(thread))
             {
                 succeeded = false;
                 continue;
@@ -213,6 +245,21 @@ namespace
                                Scheduler::ThreadControlBlock* next)
     {
         if (!previous || !next || !next->address_space_root)
+        {
+            for (;;)
+                __asm__ __volatile__("cli; hlt");
+        }
+
+        uint64_t next_privilege_stack_top = 0;
+        if (next->privilege_stack_base && next->privilege_stack_size &&
+            next->privilege_stack_base <=
+                UINTPTR_MAX - next->privilege_stack_size)
+        {
+            next_privilege_stack_top =
+                (next->privilege_stack_base + next->privilege_stack_size) &
+                ~static_cast<uintptr_t>(0xFULL);
+        }
+        if (!Cpu::set_kernel_stack_top(next_privilege_stack_top))
         {
             for (;;)
                 __asm__ __volatile__("cli; hlt");
@@ -249,8 +296,7 @@ namespace
                 continue;
             }
 
-            if (!thread->stack_base || Memory::Heap::free(
-                    reinterpret_cast<void*>(thread->stack_base)))
+            if (release_thread_stacks(thread))
             {
                 clear_thread(thread);
             }
@@ -445,6 +491,9 @@ namespace
         {
             if (!context || Memory::Virtual::active_root() != context->root)
                 address_space_switch_test_valid = false;
+            else if (Cpu::kernel_stack_top() !=
+                     Scheduler::current_privilege_stack_top())
+                address_space_switch_test_valid = false;
             else
                 ++context->switches;
             Scheduler::yield();
@@ -515,6 +564,20 @@ namespace Scheduler
 
         restore_interrupts(saved_flags);
         return false;
+    }
+
+    uintptr_t current_privilege_stack_top()
+    {
+        if (!current_thread || !current_thread->privilege_stack_base ||
+            !current_thread->privilege_stack_size ||
+            current_thread->privilege_stack_base >
+                UINTPTR_MAX - current_thread->privilege_stack_size)
+        {
+            return 0;
+        }
+        return (current_thread->privilege_stack_base +
+                current_thread->privilege_stack_size) &
+               ~static_cast<uintptr_t>(0xFULL);
     }
 
     bool self_test()
@@ -626,8 +689,14 @@ namespace Scheduler
         }
 
         void* const stack = Memory::Heap::allocate(KERNEL_THREAD_STACK_SIZE);
-        if (!stack)
+        void* const privilege_stack = Memory::Heap::allocate(
+            THREAD_PRIVILEGE_STACK_SIZE);
+        if (!stack || !privilege_stack)
         {
+            if (stack)
+                Memory::Heap::free(stack);
+            if (privilege_stack)
+                Memory::Heap::free(privilege_stack);
             restore_interrupts(saved_flags);
             return false;
         }
@@ -638,6 +707,9 @@ namespace Scheduler
         thread->state = ThreadState::Ready;
         thread->stack_base = reinterpret_cast<uintptr_t>(stack);
         thread->stack_size = KERNEL_THREAD_STACK_SIZE;
+        thread->privilege_stack_base =
+            reinterpret_cast<uintptr_t>(privilege_stack);
+        thread->privilege_stack_size = THREAD_PRIVILEGE_STACK_SIZE;
         thread->address_space_root = address_space_root;
         thread->entry = entry;
         thread->argument = argument;
@@ -645,7 +717,7 @@ namespace Scheduler
 
         if (!initialize_thread_stack(thread) || !enqueue(ready_queue, thread))
         {
-            Memory::Heap::free(stack);
+            release_thread_stacks(thread);
             clear_thread(thread);
             restore_interrupts(saved_flags);
             return false;
@@ -721,10 +793,14 @@ namespace Scheduler
             *exit_code = target->exit_code;
         target->join_claimed = false;
         target->joinable = false;
-        if (!target->stack_base || Memory::Heap::free(
-                reinterpret_cast<void*>(target->stack_base)))
+        if (release_thread_stacks(target))
         {
             clear_thread(target);
+        }
+        else
+        {
+            restore_interrupts(saved_flags);
+            return false;
         }
         restore_interrupts(saved_flags);
         return true;

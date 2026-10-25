@@ -43,6 +43,8 @@ namespace Scheduler
         int32_t exit_code;
         uintptr_t stack_base;
         size_t stack_size;
+        uintptr_t privilege_stack_base;
+        size_t privilege_stack_size;
         uintptr_t saved_stack_pointer;
         /* Physical CR3 root; each context switch activates its thread's root. */
         uint64_t address_space_root;
@@ -76,6 +78,8 @@ namespace Scheduler
     uint64_t current_process_id();
     bool get_thread_state(uint64_t thread_id, ThreadState* state,
                           uint64_t* process_id = nullptr);
+    /* Returns zero for the bootstrap scheduler context. */
+    uintptr_t current_privilege_stack_top();
     /* Joinable threads must be joined once to release their TCB and stack. */
     bool join_kernel_thread(uint64_t thread_id, int32_t* exit_code = nullptr);
     [[noreturn]] void exit_current_thread(int32_t exit_code);

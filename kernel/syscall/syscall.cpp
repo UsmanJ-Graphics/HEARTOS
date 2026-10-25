@@ -17,6 +17,7 @@ namespace
     volatile bool user_test_completed = false;
     volatile bool user_test_valid = false;
     volatile uint64_t user_test_tick_value = 0;
+    volatile uint64_t user_test_failure_mask = 0;
 }
 
 namespace Syscall
@@ -28,11 +29,17 @@ namespace Syscall
         user_test_completed = false;
         user_test_valid = false;
         user_test_tick_value = 0;
+        user_test_failure_mask = 0;
     }
 
     bool user_round_trip_test_passed()
     {
         return user_test_completed && user_test_valid;
+    }
+
+    uint64_t user_round_trip_test_failures()
+    {
+        return user_test_failure_mask;
     }
 }
 
@@ -81,13 +88,26 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
     if (number == Syscall::TEST_COMPLETE)
     {
         user_test_completed = true;
-        user_test_valid = user_test_saw_ticks && user_test_write_passed &&
-                          argument1 == user_test_tick_value &&
-                          interrupt_frame[-13] == TEST_WRITE_LENGTH &&
-                          interrupt_frame[-14] == EFAULT_VALUE &&
-                          interrupt_frame[-15] == EINVAL_VALUE &&
-                          interrupt_frame[-2] == ENOSYS_VALUE &&
-                          user_test_tick_value <= Interrupts::timer_ticks();
+        uint64_t failures = 0;
+        if (!user_test_saw_ticks)
+            failures |= 1ULL << 0;
+        if (!user_test_write_passed)
+            failures |= 1ULL << 1;
+        if (argument1 != user_test_tick_value)
+            failures |= 1ULL << 2;
+        if (interrupt_frame[-13] != TEST_WRITE_LENGTH)
+            failures |= 1ULL << 3;
+        if (interrupt_frame[-14] != EFAULT_VALUE)
+            failures |= 1ULL << 4;
+        if (interrupt_frame[-15] != EINVAL_VALUE)
+            failures |= 1ULL << 5;
+        if (interrupt_frame[-2] != ENOSYS_VALUE)
+            failures |= 1ULL << 6;
+        if (user_test_tick_value > Interrupts::timer_ticks())
+            failures |= 1ULL << 7;
+        user_test_failure_mask = failures;
+        user_test_valid = failures == 0;
+        /* Always leave ring 3 cleanly; report failed assertions to the caller. */
         return 1;
     }
 

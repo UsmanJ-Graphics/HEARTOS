@@ -309,12 +309,12 @@ extern "C" void kmain(HeartOSBootInfo* boot)
         else
             Log::error("User-page mapping isolation self-test failed.");
 
-        const bool ring3_test_passed =
-            user_mapping_test_passed && Cpu::ring3_syscall_self_test();
+        const bool ring3_test_passed = user_mapping_test_passed &&
+            Cpu::scheduled_ring3_syscall_self_test();
         if (ring3_test_passed)
-            Log::info("Ring-3 syscall round-trip self-test passed.");
+            Log::info("Scheduled ring-3 syscall task self-test passed.");
         else
-            Log::error("Ring-3 syscall round-trip self-test failed.");
+            Log::error("Scheduled ring-3 syscall task self-test failed.");
 
         const uint64_t pages_before_context_test =
             Memory::Physical::available_pages();
@@ -338,9 +338,9 @@ extern "C" void kmain(HeartOSBootInfo* boot)
             Memory::Physical::available_pages() ==
                 pages_before_address_space_switch_test;
         if (address_space_switch_test_passed)
-            Log::info("Scheduler address-space switch self-test passed.");
+            Log::info("Scheduler address-space/TSS stack self-test passed.");
         else
-            Log::error("Scheduler address-space switch self-test failed.");
+            Log::error("Scheduler address-space/TSS stack self-test failed.");
 
         const uint64_t pages_before_blocking_test =
             Memory::Physical::available_pages();

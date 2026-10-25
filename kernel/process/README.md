@@ -24,13 +24,18 @@ are reclaimed automatically. A keyboard interrupt only wakes general-purpose
 waiters, not a thread blocked on a join. Threads can block and be woken by an
 interrupt; the shell uses this to sleep while its keyboard queue is empty.
 Threads can also be created with an existing address-space root; the scheduler
-activates the next thread's root before switching stacks. A startup test
-switches between two cloned roots and checks that kernel mappings and thread
-state remain usable. This is groundwork for user processes; ring-3 threads and
-per-thread privilege stacks are not part of this change. Startup tests cover
-context switching, address-space switching, blocking, runtime creation/reaping,
+activates the next thread's root and points TSS.RSP0 at its separate privilege
+stack before switching contexts. Each thread keeps a normal kernel execution
+stack as well, so a ring-3 interrupt cannot overwrite suspended kernel frames.
+A startup test switches between two cloned roots and checks both the active
+root and TSS stack. This is groundwork for user processes;
+scheduled ring-3 execution is still a follow-up. Startup tests cover context
+switching, address-space/TSS switching, blocking, runtime creation/reaping,
 join, and timer preemption on the UEFI path, which provides the heap for thread
-stacks. SMP scheduling and ISR mutex use remain unsupported. The mutex waits by
+stacks. The UEFI startup checks also run the ring-3 syscall test as a scheduled
+kernel thread in its own cloned address space. This verifies scheduled user-mode
+entry and return, but does not yet provide a general user-process API or ELF
+loader. SMP scheduling and ISR mutex use remain unsupported. The mutex waits by
 yielding, so its owner must remain runnable and eventually unlock.
 
 `process.hpp` and `process.cpp` add a fixed process table. Each process has one

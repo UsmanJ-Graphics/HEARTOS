@@ -48,6 +48,12 @@ namespace
     alignas(16) uint8_t privilege_stack[PRIVILEGE_STACK_SIZE];
     bool segments_initialized = false;
 
+    static uint64_t bootstrap_stack_top()
+    {
+        return reinterpret_cast<uint64_t>(privilege_stack +
+                                           sizeof(privilege_stack));
+    }
+
     static uint64_t make_tss_descriptor(uint64_t base, uint32_t limit)
     {
         return (static_cast<uint64_t>(limit & 0xFFFFU)) |
@@ -91,8 +97,7 @@ namespace Cpu
         for (size_t index = 0; index < sizeof(tss); ++index)
             reinterpret_cast<uint8_t*>(&tss)[index] = 0;
 
-        tss.rsp0 = reinterpret_cast<uint64_t>(privilege_stack +
-                                              sizeof(privilege_stack));
+        tss.rsp0 = bootstrap_stack_top();
         tss.io_map_base = sizeof(tss);
 
         gdt[0] = 0;
@@ -123,6 +128,19 @@ namespace Cpu
         return segments_initialized && current_cs == KERNEL_CODE_SELECTOR &&
                current_tr == TSS_SELECTOR && tss.rsp0 != 0 &&
                (tss.rsp0 & 0xFULL) == 0 && tss.io_map_base == sizeof(tss);
+    }
+
+    bool set_kernel_stack_top(uint64_t stack_top)
+    {
+        if (!segments_initialized || (stack_top & 0xFULL) != 0)
+            return false;
+        tss.rsp0 = stack_top ? stack_top : bootstrap_stack_top();
+        return true;
+    }
+
+    uint64_t kernel_stack_top()
+    {
+        return segments_initialized ? tss.rsp0 : 0;
     }
 
     void enter_user_mode_test(uint64_t entry, uint64_t stack_top)

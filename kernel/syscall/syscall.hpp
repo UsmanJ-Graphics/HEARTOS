@@ -10,6 +10,7 @@ namespace Syscall
 
     void reset_user_round_trip_test();
     bool user_round_trip_test_passed();
+    uint64_t user_round_trip_test_failures();
 }
 
 /* Returns nonzero only for the private test-completion call. */

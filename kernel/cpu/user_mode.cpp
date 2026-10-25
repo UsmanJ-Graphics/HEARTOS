@@ -2,8 +2,10 @@
 
 #include "segments.hpp"
 #include "../interrupts/interrupts.hpp"
+#include "../core/logger.hpp"
 #include "../memory/physical.hpp"
 #include "../memory/virtual.hpp"
+#include "../process/scheduler.hpp"
 #include "../syscall/syscall.hpp"
 
 #include <stddef.h>
@@ -44,6 +46,12 @@ namespace
     };
     const char user_test_message[] = "HeartOS says hi!\r\n";
 
+    struct ScheduledUserTest
+    {
+        uint64_t entry;
+        uint64_t stack_top;
+    };
+
     static void copy_test_code(uint64_t physical_page)
     {
         volatile uint8_t* const destination =
@@ -58,11 +66,19 @@ namespace
             message_destination[index] =
                 static_cast<uint8_t>(user_test_message[index]);
     }
+
+    static void scheduled_user_test_thread(void* argument)
+    {
+        const ScheduledUserTest* const test =
+            static_cast<const ScheduledUserTest*>(argument);
+        if (test)
+            Cpu::enter_user_mode_test(test->entry, test->stack_top);
+    }
 }
 
 namespace Cpu
 {
-    bool ring3_syscall_self_test()
+    bool scheduled_ring3_syscall_self_test()
     {
         if (!segment_self_test())
             return false;
@@ -100,15 +116,23 @@ namespace Cpu
         bool returned_to_kernel = false;
         const bool gate_ready = Interrupts::install_user_test_gate();
         Syscall::reset_user_round_trip_test();
-        if (code_mapped && stack_mapped && gate_ready &&
-            Memory::Virtual::activate_address_space(&test_space))
+        ScheduledUserTest user_test = {
+            USER_CODE_ADDRESS,
+            USER_STACK_ADDRESS + Memory::Virtual::PAGE_SIZE
+        };
+        const bool thread_created = code_mapped && stack_mapped && gate_ready &&
+            Scheduler::create_kernel_thread_in_address_space(
+                scheduled_user_test_thread, &user_test, 0,
+                test_space.root_physical_address);
+        const bool scheduler_ran = thread_created && Scheduler::run_until_idle();
+        if (scheduler_ran)
         {
-            Cpu::enter_user_mode_test(
-                USER_CODE_ADDRESS, USER_STACK_ADDRESS +
-                                       Memory::Virtual::PAGE_SIZE);
             trap_valid = Syscall::user_round_trip_test_passed();
+            if (!trap_valid)
+                Log::hex("Ring-3 syscall test failure mask",
+                         Syscall::user_round_trip_test_failures());
             returned_to_kernel = Memory::Virtual::active_root() ==
-                                 test_space.root_physical_address;
+                                 original_root;
         }
 
         const Memory::Virtual::AddressSpace kernel_space{original_root};
@@ -128,7 +152,8 @@ namespace Cpu
             Memory::Physical::free_page(code_page);
 
         return space_created && code_page && stack_page && initially_isolated &&
-               code_mapped && stack_mapped && gate_ready && trap_valid &&
+               code_mapped && stack_mapped && gate_ready && scheduler_ran &&
+               trap_valid &&
                returned_to_kernel && kernel_restored && stack_unmapped &&
                code_unmapped && space_destroyed && stack_freed && code_freed &&
                Memory::Physical::available_pages() == original_free_pages;

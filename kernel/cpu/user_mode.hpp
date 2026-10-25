@@ -2,5 +2,5 @@
 
 namespace Cpu
 {
-    bool ring3_syscall_self_test();
+    bool scheduled_ring3_syscall_self_test();
 }
