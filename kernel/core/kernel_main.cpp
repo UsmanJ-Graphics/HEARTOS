@@ -294,6 +294,16 @@ extern "C" void kmain(HeartOSBootInfo* boot)
             Log::info("Cooperative context-switch and mutex self-test passed.");
         else
             Log::error("Cooperative context-switch and mutex self-test failed.");
+
+        const uint64_t pages_before_blocking_test =
+            Memory::Physical::available_pages();
+        bool blocking_test_passed = Scheduler::blocking_self_test();
+        blocking_test_passed = blocking_test_passed &&
+            Memory::Physical::available_pages() == pages_before_blocking_test;
+        if (blocking_test_passed)
+            Log::info("Kernel thread block/wakeup self-test passed.");
+        else
+            Log::error("Kernel thread block/wakeup self-test failed.");
     }
 
     if (Interrupts::start_timer(100))
@@ -345,8 +355,7 @@ extern "C" void kmain(HeartOSBootInfo* boot)
         if (Scheduler::create_kernel_thread(shell_thread_entry, nullptr))
         {
             Log::info("Starting HeartOS shell under round-robin scheduling.");
-            if (!Scheduler::run_until_idle())
-                Log::error("HeartOS scheduler stopped unexpectedly.");
+            Scheduler::run_forever();
         }
         else
         {

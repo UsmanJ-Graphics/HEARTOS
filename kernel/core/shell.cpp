@@ -5,6 +5,7 @@
 #include "../drivers/vga.hpp"
 #include "../interrupts/interrupts.hpp"
 #include "../memory/physical.hpp"
+#include "../process/scheduler.hpp"
 
 #include <stdint.h>
 
@@ -149,8 +150,13 @@ namespace Shell
             char character = 0;
             if (!Keyboard::read_char(&character))
             {
-                __asm__ __volatile__("hlt");
-                continue;
+                if (Scheduler::block_current_if(Keyboard::has_char))
+                    continue;
+                if (!Keyboard::read_char(&character))
+                {
+                    __asm__ __volatile__("hlt");
+                    continue;
+                }
             }
 
             if (character == '\n')

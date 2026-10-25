@@ -151,6 +151,12 @@ namespace
                 succeeded = false;
                 continue;
             }
+            if (thread->state == Scheduler::ThreadState::Blocked ||
+                thread->next_waiting)
+            {
+                succeeded = false;
+                continue;
+            }
             if (thread->stack_base &&
                 !Memory::Heap::free(
                     reinterpret_cast<void*>(thread->stack_base)))
@@ -280,7 +286,8 @@ namespace Scheduler
     {
         if (ready_queue.initialized)
             return ready_queue.head == nullptr &&
-                   ready_queue.tail == nullptr && ready_queue.count == 0;
+                   ready_queue.tail == nullptr && ready_queue.count == 0 &&
+                   blocked_head == nullptr && blocked_tail == nullptr;
 
         ready_queue.head = nullptr;
         ready_queue.tail = nullptr;
@@ -443,10 +450,22 @@ namespace Scheduler
 
     bool block_current()
     {
+        return block_current_if(nullptr);
+    }
+
+    bool block_current_if(bool (*should_block)())
+    {
         const uint64_t saved_flags = save_and_disable_interrupts();
         ThreadControlBlock* const previous = current_thread;
+        if (!previous || previous->state != ThreadState::Running ||
+            (should_block && !should_block()))
+        {
+            restore_interrupts(saved_flags);
+            return false;
+        }
+
         ThreadControlBlock* const next = dequeue(ready_queue);
-        if (!previous || previous->state != ThreadState::Running || !next)
+        if (!next)
         {
             restore_interrupts(saved_flags);
             return false;
@@ -530,6 +549,8 @@ namespace Scheduler
 
         current_thread = nullptr;
         boot_thread.state = ThreadState::Unused;
+        if (blocked_head || blocked_tail)
+            return false;
         return ready_queue.head == nullptr && ready_queue.tail == nullptr &&
                cleanup_thread_pool();
     }
@@ -549,8 +570,10 @@ namespace Scheduler
 
         for (;;)
         {
+            const uint64_t saved_flags = save_and_disable_interrupts();
             if (ready_queue.head)
             {
+                restore_interrupts(saved_flags);
                 yield();
                 continue;
             }
@@ -622,7 +645,8 @@ namespace Scheduler
     bool context_switch_self_test()
     {
         if (!ready_queue.initialized || ready_queue.head || ready_queue.tail ||
-            ready_queue.count != 0 || current_thread)
+            ready_queue.count != 0 || blocked_head || blocked_tail ||
+            current_thread)
         {
             return false;
         }
@@ -685,7 +709,8 @@ namespace Scheduler
     bool timer_preemption_self_test()
     {
         if (!ready_queue.initialized || ready_queue.head || ready_queue.tail ||
-            ready_queue.count != 0 || current_thread)
+            ready_queue.count != 0 || blocked_head || blocked_tail ||
+            current_thread)
         {
             return false;
         }

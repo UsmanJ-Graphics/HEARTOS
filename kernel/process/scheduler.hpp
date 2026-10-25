@@ -48,6 +48,7 @@ namespace Scheduler
     bool create_kernel_thread(ThreadEntry entry, void* argument);
     void yield();
     bool block_current();
+    bool block_current_if(bool (*should_block)());
     bool wake_one_blocked();
     void on_timer_tick();
     bool run_until_idle();

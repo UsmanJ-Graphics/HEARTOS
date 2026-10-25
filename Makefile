@@ -48,7 +48,7 @@ $(BUILD)/kernel_entry.o: kernel/core/kernel_entry.asm | $(BUILD)
 $(BUILD)/kernel_main.o: kernel/core/kernel_main.cpp kernel/core/logger.hpp kernel/core/shell.hpp kernel/interrupts/interrupts.hpp kernel/drivers/keyboard.hpp kernel/memory/physical.hpp kernel/memory/heap.hpp kernel/memory/virtual.hpp kernel/process/scheduler.hpp include/heartos_boot.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/shell.o: kernel/core/shell.cpp kernel/core/shell.hpp kernel/drivers/keyboard.hpp kernel/drivers/serial.hpp kernel/drivers/vga.hpp kernel/interrupts/interrupts.hpp kernel/memory/physical.hpp | $(BUILD)
+$(BUILD)/shell.o: kernel/core/shell.cpp kernel/core/shell.hpp kernel/drivers/keyboard.hpp kernel/drivers/serial.hpp kernel/drivers/vga.hpp kernel/interrupts/interrupts.hpp kernel/memory/physical.hpp kernel/process/scheduler.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/interrupts.o: kernel/interrupts/interrupts.cpp kernel/interrupts/interrupts.hpp kernel/drivers/serial.hpp kernel/process/scheduler.hpp | $(BUILD)

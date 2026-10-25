@@ -214,4 +214,9 @@ namespace Keyboard
         queue_tail = (tail + 1) & QUEUE_MASK;
         return true;
     }
+
+    bool has_char()
+    {
+        return queue_tail != queue_head;
+    }
 }

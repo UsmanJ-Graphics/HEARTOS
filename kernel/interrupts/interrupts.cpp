@@ -220,6 +220,8 @@ extern "C" void __attribute__((sysv_abi))
         /* Acknowledge IRQ0 before a context switch suspends this handler. */
         if (irq == 0)
             Scheduler::on_timer_tick();
+        else if (irq == 1)
+            Scheduler::wake_one_blocked();
     }
 }
 
