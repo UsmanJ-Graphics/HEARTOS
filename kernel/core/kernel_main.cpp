@@ -288,6 +288,13 @@ extern "C" void kmain(HeartOSBootInfo* boot)
 
     if (boot && boot->boot_protocol == HEARTOS_BOOT_PROTOCOL_UEFI)
     {
+        const bool address_space_test_passed =
+            Memory::Virtual::address_space_self_test();
+        if (address_space_test_passed)
+            Log::info("Kernel address-space clone/switch self-test passed.");
+        else
+            Log::error("Kernel address-space clone/switch self-test failed.");
+
         const uint64_t pages_before_context_test =
             Memory::Physical::available_pages();
         bool context_switch_test_passed =

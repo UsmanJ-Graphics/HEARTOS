@@ -8,6 +8,11 @@ namespace Memory
     {
         constexpr uint64_t PAGE_SIZE = 0x1000;
 
+        struct AddressSpace
+        {
+            uint64_t root_physical_address;
+        };
+
         /* Operates on the active x86_64 page tables; maps 4 KiB pages only. */
         bool initialize();
         bool map_page(uint64_t virtual_address,
@@ -16,5 +21,15 @@ namespace Memory
         bool unmap_page(uint64_t virtual_address);
         bool translate(uint64_t virtual_address,
                        uint64_t* physical_address);
+
+        /* Clone the kernel mappings into a private page-table root. */
+        bool create_address_space(AddressSpace* address_space);
+        bool activate_address_space(const AddressSpace* address_space);
+        bool destroy_address_space(AddressSpace* address_space);
+        bool translate_in_address_space(const AddressSpace* address_space,
+                                       uint64_t virtual_address,
+                                       uint64_t* physical_address);
+        uint64_t active_root();
+        bool address_space_self_test();
     }
 }

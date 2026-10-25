@@ -11,4 +11,10 @@ thread-safe. BIOS memory-map support and general virtual memory management
 remain future work. The initial x86_64 virtual-memory layer walks the active
 UEFI page tables, translates addresses, and maps or unmaps 4 KiB pages in
 previously unused virtual ranges. It preserves existing 2 MiB and 1 GiB mappings
-and reclaims its own empty page-table pages.
+and reclaims its own empty page-table pages. It can also create a private page-
+table root by copying the kernel PML4 and cloning its low-address PDPT, switch
+CR3 to that root, and destroy the clone. Existing lower-level kernel mappings
+remain shared; this is only the address-space foundation and does not yet map
+user pages, enforce ring-3 permissions, or connect address spaces to process
+switching. The boot-time self-test checks kernel identity mapping across a CR3
+switch and verifies that the allocated page-table pages are reclaimed.

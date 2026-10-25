@@ -43,6 +43,69 @@ namespace
             static_cast<uintptr_t>(physical_address & ADDRESS_MASK));
     }
 
+    static void copy_table(uint64_t destination, uint64_t source)
+    {
+        volatile uint64_t* const to = table_at(destination);
+        volatile uint64_t* const from = table_at(source);
+        for (unsigned int index = 0; index < 512; ++index)
+            to[index] = from[index];
+    }
+
+    static bool translate_root(uint64_t root_table,
+                               uint64_t virtual_address,
+                               uint64_t* physical_address)
+    {
+        if (!root_table || !physical_address || !canonical(virtual_address))
+            return false;
+
+        const unsigned int pml4_index =
+            static_cast<unsigned int>((virtual_address >> 39) & 0x1FF);
+        const unsigned int pdpt_index =
+            static_cast<unsigned int>((virtual_address >> 30) & 0x1FF);
+        const unsigned int pd_index =
+            static_cast<unsigned int>((virtual_address >> 21) & 0x1FF);
+        const unsigned int pt_index =
+            static_cast<unsigned int>((virtual_address >> 12) & 0x1FF);
+
+        volatile uint64_t* const pml4 = table_at(root_table);
+        const uint64_t pml4_entry = pml4[pml4_index];
+        if (!(pml4_entry & PRESENT) || (pml4_entry & LARGE_PAGE))
+            return false;
+        volatile uint64_t* const pdpt = table_at(pml4_entry);
+
+        const uint64_t pdpt_entry = pdpt[pdpt_index];
+        if (!(pdpt_entry & PRESENT))
+            return false;
+        if (pdpt_entry & LARGE_PAGE)
+        {
+            constexpr uint64_t page_1g_mask = (1ULL << 30) - 1;
+            *physical_address = (pdpt_entry & ADDRESS_MASK & ~page_1g_mask) |
+                                (virtual_address & page_1g_mask);
+            return true;
+        }
+        volatile uint64_t* const pd = table_at(pdpt_entry);
+
+        const uint64_t pd_entry = pd[pd_index];
+        if (!(pd_entry & PRESENT))
+            return false;
+        if (pd_entry & LARGE_PAGE)
+        {
+            constexpr uint64_t page_2m_mask = (1ULL << 21) - 1;
+            *physical_address = (pd_entry & ADDRESS_MASK & ~page_2m_mask) |
+                                (virtual_address & page_2m_mask);
+            return true;
+        }
+        volatile uint64_t* const pt = table_at(pd_entry);
+
+        const uint64_t pt_entry = pt[pt_index];
+        if (!(pt_entry & PRESENT))
+            return false;
+
+        *physical_address = (pt_entry & ADDRESS_MASK) |
+                            (virtual_address & (Memory::Virtual::PAGE_SIZE - 1));
+        return true;
+    }
+
     static bool ensure_child_table(volatile uint64_t* parent_entry,
                                    volatile uint64_t** child,
                                    uint64_t* created_address)
@@ -255,58 +318,151 @@ namespace Memory
         bool translate(uint64_t virtual_address,
                        uint64_t* physical_address)
         {
-            if (!paging_initialized || !physical_address ||
-                !canonical(virtual_address))
+            return paging_initialized &&
+                   translate_root(root_table_address, virtual_address,
+                                  physical_address);
+        }
+
+        bool create_address_space(AddressSpace* address_space)
+        {
+            if (!paging_initialized || !address_space)
+                return false;
+            address_space->root_physical_address = 0;
+
+            const uint64_t source_root = current_cr3();
+            if (!source_root || source_root >= MAX_PHYSICAL_ADDRESS)
+                return false;
+
+            volatile uint64_t* const source = table_at(source_root);
+            const uint64_t kernel_entry = source[0];
+            if (!(kernel_entry & PRESENT) || (kernel_entry & LARGE_PAGE))
+                return false;
+
+            const uint64_t new_root = Memory::Physical::allocate_page();
+            if (!new_root || new_root >= MAX_PHYSICAL_ADDRESS)
+                return false;
+            const uint64_t new_pdpt = Memory::Physical::allocate_page();
+            if (!new_pdpt || new_pdpt >= MAX_PHYSICAL_ADDRESS)
             {
+                Memory::Physical::free_page(new_root);
                 return false;
             }
 
-            const unsigned int pml4_index =
-                static_cast<unsigned int>((virtual_address >> 39) & 0x1FF);
-            const unsigned int pdpt_index =
-                static_cast<unsigned int>((virtual_address >> 30) & 0x1FF);
-            const unsigned int pd_index =
-                static_cast<unsigned int>((virtual_address >> 21) & 0x1FF);
-            const unsigned int pt_index =
-                static_cast<unsigned int>((virtual_address >> 12) & 0x1FF);
+            copy_table(new_root, source_root);
+            copy_table(new_pdpt, kernel_entry & ADDRESS_MASK);
 
-            volatile uint64_t* const pml4 = table_at(root_table_address);
-            const uint64_t pml4_entry = pml4[pml4_index];
-            if (!(pml4_entry & PRESENT) || (pml4_entry & LARGE_PAGE))
-                return false;
-            volatile uint64_t* const pdpt = table_at(pml4_entry);
-
-            const uint64_t pdpt_entry = pdpt[pdpt_index];
-            if (!(pdpt_entry & PRESENT))
-                return false;
-            if (pdpt_entry & LARGE_PAGE)
+            volatile uint64_t* const root = table_at(new_root);
+            volatile uint64_t* const pdpt = table_at(new_pdpt);
+            /* These entries point to shared kernel tables; never free them. */
+            for (unsigned int index = 0; index < 512; ++index)
             {
-                constexpr uint64_t page_1g_mask = (1ULL << 30) - 1;
-                *physical_address = (pdpt_entry & ADDRESS_MASK & ~page_1g_mask) |
-                                    (virtual_address & page_1g_mask);
-                return true;
+                root[index] &= ~OWNED_TABLE;
+                pdpt[index] &= ~OWNED_TABLE;
             }
-            volatile uint64_t* const pd = table_at(pdpt_entry);
-
-            const uint64_t pd_entry = pd[pd_index];
-            if (!(pd_entry & PRESENT))
-                return false;
-            if (pd_entry & LARGE_PAGE)
-            {
-                constexpr uint64_t page_2m_mask = (1ULL << 21) - 1;
-                *physical_address = (pd_entry & ADDRESS_MASK & ~page_2m_mask) |
-                                    (virtual_address & page_2m_mask);
-                return true;
-            }
-            volatile uint64_t* const pt = table_at(pd_entry);
-
-            const uint64_t pt_entry = pt[pt_index];
-            if (!(pt_entry & PRESENT))
-                return false;
-
-            *physical_address = (pt_entry & ADDRESS_MASK) |
-                                (virtual_address & (PAGE_SIZE - 1));
+            root[0] = new_pdpt | (kernel_entry & ~ADDRESS_MASK) |
+                      OWNED_TABLE;
+            address_space->root_physical_address = new_root;
             return true;
+        }
+
+        bool activate_address_space(const AddressSpace* address_space)
+        {
+            if (!paging_initialized || !address_space ||
+                !address_space->root_physical_address ||
+                address_space->root_physical_address >= MAX_PHYSICAL_ADDRESS ||
+                (address_space->root_physical_address & (PAGE_SIZE - 1)) != 0)
+            {
+                return false;
+            }
+
+            __asm__ __volatile__("mov %0, %%cr3" : : "r"(
+                address_space->root_physical_address) : "memory");
+            return true;
+        }
+
+        bool destroy_address_space(AddressSpace* address_space)
+        {
+            if (!paging_initialized || !address_space ||
+                !address_space->root_physical_address)
+            {
+                return false;
+            }
+
+            const uint64_t root_address = address_space->root_physical_address;
+            if (root_address == root_table_address ||
+                root_address == current_cr3())
+            {
+                return false;
+            }
+
+            volatile uint64_t* const root = table_at(root_address);
+            const uint64_t kernel_entry = root[0];
+            if (!(kernel_entry & PRESENT) || !(kernel_entry & OWNED_TABLE))
+                return false;
+
+            const uint64_t pdpt_address = kernel_entry & ADDRESS_MASK;
+            if (!Memory::Physical::free_page(pdpt_address))
+                return false;
+            root[0] = 0;
+            if (!Memory::Physical::free_page(root_address))
+            {
+                root[0] = kernel_entry;
+                return false;
+            }
+
+            address_space->root_physical_address = 0;
+            return true;
+        }
+
+        bool translate_in_address_space(const AddressSpace* address_space,
+                                       uint64_t virtual_address,
+                                       uint64_t* physical_address)
+        {
+            return paging_initialized && address_space &&
+                   address_space->root_physical_address &&
+                   translate_root(address_space->root_physical_address,
+                                  virtual_address, physical_address);
+        }
+
+        uint64_t active_root()
+        {
+            return current_cr3();
+        }
+
+        bool address_space_self_test()
+        {
+            if (!paging_initialized)
+                return false;
+
+            const uint64_t original_root = current_cr3();
+            const uint64_t original_free_pages =
+                Memory::Physical::available_pages();
+            AddressSpace test_space{};
+            if (!create_address_space(&test_space))
+                return false;
+
+            uint64_t physical = 0;
+            bool passed = test_space.root_physical_address != original_root &&
+                translate_in_address_space(&test_space, 0x10000, &physical) &&
+                physical == 0x10000;
+
+            if (passed)
+                passed = activate_address_space(&test_space) &&
+                         active_root() == test_space.root_physical_address;
+
+            const AddressSpace original_space{original_root};
+            const bool returned = activate_address_space(&original_space);
+            if (!returned)
+            {
+                __asm__ __volatile__("mov %0, %%cr3" : : "r"(original_root)
+                                     : "memory");
+                passed = false;
+            }
+
+            passed = passed && active_root() == original_root &&
+                destroy_address_space(&test_space) &&
+                Memory::Physical::available_pages() == original_free_pages;
+            return passed;
         }
     }
 }
