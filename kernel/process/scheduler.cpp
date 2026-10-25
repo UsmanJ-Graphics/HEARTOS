@@ -138,6 +138,9 @@ namespace
 {
     volatile uint64_t context_test_order[6];
     volatile uint64_t context_test_order_count;
+    volatile uint64_t context_test_shared_value;
+    volatile bool context_test_mutex_valid;
+    Scheduler::Mutex context_test_mutex;
     uint64_t context_test_thread_a_id = 1;
     uint64_t context_test_thread_b_id = 2;
 
@@ -146,10 +149,39 @@ namespace
         const uint64_t id = *static_cast<const uint64_t*>(argument);
         for (size_t iteration = 0; iteration < 3; ++iteration)
         {
+            if (id == 2 && iteration == 0 &&
+                Scheduler::mutex_unlock(&context_test_mutex))
+            {
+                context_test_mutex_valid = false;
+                return;
+            }
+
+            if (!Scheduler::mutex_lock(&context_test_mutex))
+            {
+                context_test_mutex_valid = false;
+                return;
+            }
+
+            /* Recursive locking must fail rather than deadlock the thread. */
+            if (Scheduler::mutex_lock(&context_test_mutex))
+                context_test_mutex_valid = false;
+
             const uint64_t index = context_test_order_count;
             if (index < 6)
                 context_test_order[index] = id;
             context_test_order_count = index + 1;
+
+            const uint64_t before_yield = context_test_shared_value;
+            Scheduler::yield();
+            if (context_test_shared_value != before_yield)
+                context_test_mutex_valid = false;
+            context_test_shared_value = before_yield + 1;
+
+            if (!Scheduler::mutex_unlock(&context_test_mutex))
+            {
+                context_test_mutex_valid = false;
+                return;
+            }
             Scheduler::yield();
         }
     }
@@ -329,6 +361,46 @@ namespace Scheduler
                cleanup_thread_pool();
     }
 
+    void mutex_initialize(Mutex* mutex)
+    {
+        if (!mutex)
+            return;
+        mutex->locked = false;
+        mutex->owner_id = 0;
+    }
+
+    bool mutex_lock(Mutex* mutex)
+    {
+        if (!mutex || !current_thread)
+            return false;
+
+        while (mutex->locked)
+        {
+            if (mutex->owner_id == current_thread->id || !ready_queue.head)
+                return false;
+            yield();
+            if (!current_thread)
+                return false;
+        }
+
+        mutex->locked = true;
+        mutex->owner_id = current_thread->id;
+        return true;
+    }
+
+    bool mutex_unlock(Mutex* mutex)
+    {
+        if (!mutex || !current_thread || !mutex->locked ||
+            mutex->owner_id != current_thread->id)
+        {
+            return false;
+        }
+
+        mutex->owner_id = 0;
+        mutex->locked = false;
+        return true;
+    }
+
     bool context_switch_self_test()
     {
         if (!ready_queue.initialized || ready_queue.head || ready_queue.tail ||
@@ -338,6 +410,9 @@ namespace Scheduler
         }
 
         context_test_order_count = 0;
+        context_test_shared_value = 0;
+        context_test_mutex_valid = true;
+        mutex_initialize(&context_test_mutex);
         for (size_t index = 0; index < 6; ++index)
             context_test_order[index] = 0;
 
@@ -357,6 +432,10 @@ namespace Scheduler
         for (size_t index = 0; index < 6; ++index)
             passed = context_test_order[index] == expected_order[index] &&
                      passed;
+
+        passed = context_test_mutex_valid &&
+                 context_test_shared_value == 6 &&
+                 !context_test_mutex.locked && passed;
 
         return cleanup_thread_pool() && passed;
     }

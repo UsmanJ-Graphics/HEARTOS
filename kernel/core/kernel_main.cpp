@@ -283,9 +283,9 @@ extern "C" void kmain(HeartOSBootInfo* boot)
         context_switch_test_passed = context_switch_test_passed &&
                                      stacks_reclaimed;
         if (context_switch_test_passed)
-            Log::info("Cooperative kernel context-switch self-test passed.");
+            Log::info("Cooperative context-switch and mutex self-test passed.");
         else
-            Log::error("Cooperative kernel context-switch self-test failed.");
+            Log::error("Cooperative context-switch and mutex self-test failed.");
     }
 
     if (Interrupts::start_timer(100))

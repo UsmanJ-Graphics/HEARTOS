@@ -19,8 +19,14 @@ namespace Scheduler
 
     using ThreadEntry = void (*)(void* argument);
 
+    /* Single-core cooperative mutex; this is not SMP or IRQ safe. */
+    struct Mutex
+    {
+        bool locked;
+        uint64_t owner_id;
+    };
+
     /* Zero-initialize each TCB before setting its id and state. */
-    /* Context switching will use the saved stack fields in a later step. */
     struct ThreadControlBlock
     {
         uint64_t id;
@@ -41,6 +47,9 @@ namespace Scheduler
     bool create_kernel_thread(ThreadEntry entry, void* argument);
     void yield();
     bool run_until_idle();
+    void mutex_initialize(Mutex* mutex);
+    bool mutex_lock(Mutex* mutex);
+    bool mutex_unlock(Mutex* mutex);
 
     /* Queue and cooperative context-switch checks used during kernel startup. */
     bool self_test();
