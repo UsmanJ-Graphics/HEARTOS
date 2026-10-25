@@ -1,6 +1,7 @@
 #include "scheduler.hpp"
 
 #include "../memory/heap.hpp"
+#include "../memory/virtual.hpp"
 #include "../interrupts/interrupts.hpp"
 
 extern "C" void __attribute__((sysv_abi)) heartos_context_switch(
@@ -64,6 +65,7 @@ namespace
         thread->stack_base = 0;
         thread->stack_size = 0;
         thread->saved_stack_pointer = 0;
+        thread->address_space_root = 0;
         thread->entry = nullptr;
         thread->argument = nullptr;
         thread->next_ready = nullptr;
@@ -207,6 +209,32 @@ namespace
         return succeeded && ready_queue.count == 0;
     }
 
+    static void switch_context(Scheduler::ThreadControlBlock* previous,
+                               Scheduler::ThreadControlBlock* next)
+    {
+        if (!previous || !next || !next->address_space_root)
+        {
+            for (;;)
+                __asm__ __volatile__("cli; hlt");
+        }
+
+        if (Memory::Virtual::active_root() != next->address_space_root)
+        {
+            const Memory::Virtual::AddressSpace target = {
+                next->address_space_root
+            };
+            if (!Memory::Virtual::activate_address_space(&target))
+            {
+                /* Switching stacks under the wrong CR3 would corrupt state. */
+                for (;;)
+                    __asm__ __volatile__("cli; hlt");
+            }
+        }
+
+        heartos_context_switch(&previous->saved_stack_pointer,
+                               next->saved_stack_pointer);
+    }
+
     static void reap_exited_threads()
     {
         for (size_t index = 0; index < Scheduler::MAX_KERNEL_THREADS; ++index)
@@ -255,6 +283,12 @@ namespace
     volatile bool join_test_duplicate_rejected;
     volatile bool join_test_unrelated_wake_ignored;
     volatile int32_t join_test_exit_code;
+    struct AddressSpaceSwitchTestContext
+    {
+        uint64_t root;
+        uint64_t switches;
+    } address_space_switch_contexts[2];
+    volatile bool address_space_switch_test_valid;
 
     constexpr uint64_t RUNTIME_TEST_CHILD_COUNT =
         Scheduler::MAX_KERNEL_THREADS;
@@ -402,6 +436,20 @@ namespace
             Scheduler::yield();
         }
     }
+
+    static void address_space_switch_test_thread(void* argument)
+    {
+        AddressSpaceSwitchTestContext* const context =
+            static_cast<AddressSpaceSwitchTestContext*>(argument);
+        for (size_t iteration = 0; iteration < 3; ++iteration)
+        {
+            if (!context || Memory::Virtual::active_root() != context->root)
+                address_space_switch_test_valid = false;
+            else
+                ++context->switches;
+            Scheduler::yield();
+        }
+    }
 }
 
 namespace Scheduler
@@ -542,9 +590,19 @@ namespace Scheduler
                                          uint64_t process_id,
                                          uint64_t* thread_id, bool joinable)
     {
+        return create_kernel_thread_in_address_space(
+            entry, argument, process_id, Memory::Virtual::active_root(),
+            thread_id, joinable);
+    }
+
+    bool create_kernel_thread_in_address_space(
+        ThreadEntry entry, void* argument, uint64_t process_id,
+        uint64_t address_space_root, uint64_t* thread_id, bool joinable)
+    {
         if (thread_id)
             *thread_id = 0;
-        if (!ready_queue.initialized || !entry)
+        if (!ready_queue.initialized || !entry || !address_space_root ||
+            (address_space_root & (Memory::Virtual::PAGE_SIZE - 1)) != 0)
             return false;
         if (joinable && !thread_id)
             return false;
@@ -580,6 +638,7 @@ namespace Scheduler
         thread->state = ThreadState::Ready;
         thread->stack_base = reinterpret_cast<uintptr_t>(stack);
         thread->stack_size = KERNEL_THREAD_STACK_SIZE;
+        thread->address_space_root = address_space_root;
         thread->entry = entry;
         thread->argument = argument;
         thread->joinable = joinable;
@@ -642,8 +701,7 @@ namespace Scheduler
             append_blocked(caller);
             next->state = ThreadState::Running;
             current_thread = next;
-            heartos_context_switch(&caller->saved_stack_pointer,
-                                   next->saved_stack_pointer);
+            switch_context(caller, next);
             restore_interrupts(saved_flags);
 
             saved_flags = save_and_disable_interrupts();
@@ -709,8 +767,7 @@ namespace Scheduler
 
         next->state = ThreadState::Running;
         current_thread = next;
-        heartos_context_switch(&finished->saved_stack_pointer,
-                               next->saved_stack_pointer);
+        switch_context(finished, next);
 
         for (;;)
             __asm__ __volatile__("cli; hlt");
@@ -745,8 +802,7 @@ namespace Scheduler
 
         next->state = ThreadState::Running;
         current_thread = next;
-        heartos_context_switch(&previous->saved_stack_pointer,
-                               next->saved_stack_pointer);
+        switch_context(previous, next);
         restore_interrupts(saved_flags);
     }
 
@@ -780,8 +836,7 @@ namespace Scheduler
 
         next->state = ThreadState::Running;
         current_thread = next;
-        heartos_context_switch(&previous->saved_stack_pointer,
-                               next->saved_stack_pointer);
+        switch_context(previous, next);
         restore_interrupts(saved_flags);
         return true;
     }
@@ -844,6 +899,7 @@ namespace Scheduler
         ThreadControlBlock boot_thread;
         clear_thread(&boot_thread);
         boot_thread.state = ThreadState::Running;
+        boot_thread.address_space_root = Memory::Virtual::active_root();
         current_thread = &boot_thread;
 
         while (ready_queue.count != 0)
@@ -868,6 +924,7 @@ namespace Scheduler
         ThreadControlBlock boot_thread;
         clear_thread(&boot_thread);
         boot_thread.state = ThreadState::Running;
+        boot_thread.address_space_root = Memory::Virtual::active_root();
         current_thread = &boot_thread;
 
         for (;;)
@@ -982,6 +1039,67 @@ namespace Scheduler
                  !context_test_mutex.locked && passed;
 
         return cleanup_thread_pool() && passed;
+    }
+
+    bool address_space_switch_self_test()
+    {
+        if (!ready_queue.initialized || ready_queue.head || ready_queue.tail ||
+            ready_queue.count != 0 || blocked_head || blocked_tail ||
+            current_thread)
+        {
+            return false;
+        }
+
+        const uint64_t kernel_root = Memory::Virtual::active_root();
+        Memory::Virtual::AddressSpace spaces[2]{};
+        bool created_first = Memory::Virtual::create_address_space(&spaces[0]);
+        bool created_second = created_first &&
+            Memory::Virtual::create_address_space(&spaces[1]);
+        if (!created_first || !created_second ||
+            spaces[0].root_physical_address == spaces[1].root_physical_address)
+        {
+            if (created_second)
+                Memory::Virtual::destroy_address_space(&spaces[1]);
+            if (created_first)
+                Memory::Virtual::destroy_address_space(&spaces[0]);
+            return false;
+        }
+
+        address_space_switch_test_valid = true;
+        for (size_t index = 0; index < 2; ++index)
+        {
+            address_space_switch_contexts[index].root =
+                spaces[index].root_physical_address;
+            address_space_switch_contexts[index].switches = 0;
+        }
+
+        bool passed = create_kernel_thread_in_address_space(
+            address_space_switch_test_thread, &address_space_switch_contexts[0],
+            1, spaces[0].root_physical_address);
+        if (passed)
+        {
+            passed = create_kernel_thread_in_address_space(
+                address_space_switch_test_thread,
+                &address_space_switch_contexts[1], 2,
+                spaces[1].root_physical_address);
+        }
+        if (passed)
+            passed = run_until_idle();
+
+        passed = passed && address_space_switch_test_valid &&
+            address_space_switch_contexts[0].switches == 3 &&
+            address_space_switch_contexts[1].switches == 3 &&
+            Memory::Virtual::active_root() == kernel_root;
+
+        passed = cleanup_thread_pool() && passed;
+        const Memory::Virtual::AddressSpace kernel_space = {kernel_root};
+        const bool restored = Memory::Virtual::active_root() == kernel_root ||
+            Memory::Virtual::activate_address_space(&kernel_space);
+        const bool destroyed_second = restored &&
+            Memory::Virtual::destroy_address_space(&spaces[1]);
+        const bool destroyed_first = destroyed_second &&
+            Memory::Virtual::destroy_address_space(&spaces[0]);
+        return passed && destroyed_second && destroyed_first;
     }
 
     bool blocking_self_test()

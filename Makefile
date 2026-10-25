@@ -90,7 +90,7 @@ $(BUILD)/serial.o: kernel/drivers/serial.cpp kernel/drivers/serial.hpp kernel/dr
 $(BUILD)/keyboard.o: kernel/drivers/keyboard.cpp kernel/drivers/keyboard.hpp kernel/drivers/io.hpp kernel/interrupts/interrupts.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/scheduler.o: kernel/process/scheduler.cpp kernel/process/scheduler.hpp kernel/memory/heap.hpp kernel/interrupts/interrupts.hpp | $(BUILD)
+$(BUILD)/scheduler.o: kernel/process/scheduler.cpp kernel/process/scheduler.hpp kernel/memory/heap.hpp kernel/memory/virtual.hpp kernel/interrupts/interrupts.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/process.o: kernel/process/process.cpp kernel/process/process.hpp kernel/process/scheduler.hpp | $(BUILD)

@@ -329,6 +329,19 @@ extern "C" void kmain(HeartOSBootInfo* boot)
         else
             Log::error("Cooperative context-switch and mutex self-test failed.");
 
+        const uint64_t pages_before_address_space_switch_test =
+            Memory::Physical::available_pages();
+        bool address_space_switch_test_passed =
+            Scheduler::address_space_switch_self_test();
+        address_space_switch_test_passed =
+            address_space_switch_test_passed &&
+            Memory::Physical::available_pages() ==
+                pages_before_address_space_switch_test;
+        if (address_space_switch_test_passed)
+            Log::info("Scheduler address-space switch self-test passed.");
+        else
+            Log::error("Scheduler address-space switch self-test failed.");
+
         const uint64_t pages_before_blocking_test =
             Memory::Physical::available_pages();
         bool blocking_test_passed = Scheduler::blocking_self_test();

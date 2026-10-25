@@ -23,7 +23,12 @@ another kernel thread; they keep their TCB until joined, while detached threads
 are reclaimed automatically. A keyboard interrupt only wakes general-purpose
 waiters, not a thread blocked on a join. Threads can block and be woken by an
 interrupt; the shell uses this to sleep while its keyboard queue is empty.
-Startup tests cover context switching, blocking, runtime creation/reaping,
+Threads can also be created with an existing address-space root; the scheduler
+activates the next thread's root before switching stacks. A startup test
+switches between two cloned roots and checks that kernel mappings and thread
+state remain usable. This is groundwork for user processes; ring-3 threads and
+per-thread privilege stacks are not part of this change. Startup tests cover
+context switching, address-space switching, blocking, runtime creation/reaping,
 join, and timer preemption on the UEFI path, which provides the heap for thread
 stacks. SMP scheduling and ISR mutex use remain unsupported. The mutex waits by
 yielding, so its owner must remain runnable and eventually unlock.

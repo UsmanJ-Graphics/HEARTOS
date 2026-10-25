@@ -84,6 +84,9 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         user_test_valid = user_test_saw_ticks && user_test_write_passed &&
                           argument1 == user_test_tick_value &&
                           interrupt_frame[-13] == TEST_WRITE_LENGTH &&
+                          interrupt_frame[-14] == EFAULT_VALUE &&
+                          interrupt_frame[-15] == EINVAL_VALUE &&
+                          interrupt_frame[-2] == ENOSYS_VALUE &&
                           user_test_tick_value <= Interrupts::timer_ticks();
         return 1;
     }

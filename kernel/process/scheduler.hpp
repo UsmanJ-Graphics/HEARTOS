@@ -44,6 +44,8 @@ namespace Scheduler
         uintptr_t stack_base;
         size_t stack_size;
         uintptr_t saved_stack_pointer;
+        /* Physical CR3 root; each context switch activates its thread's root. */
+        uint64_t address_space_root;
         ThreadEntry entry;
         void* argument;
         ThreadControlBlock* next_ready;
@@ -66,6 +68,11 @@ namespace Scheduler
                                          uint64_t process_id,
                                          uint64_t* thread_id = nullptr,
                                          bool joinable = false);
+    /* Creates a kernel-mode thread using an already-created address space. */
+    bool create_kernel_thread_in_address_space(
+        ThreadEntry entry, void* argument, uint64_t process_id,
+        uint64_t address_space_root, uint64_t* thread_id = nullptr,
+        bool joinable = false);
     uint64_t current_process_id();
     bool get_thread_state(uint64_t thread_id, ThreadState* state,
                           uint64_t* process_id = nullptr);
@@ -86,6 +93,7 @@ namespace Scheduler
     /* Queue and cooperative context-switch checks used during kernel startup. */
     bool self_test();
     bool context_switch_self_test();
+    bool address_space_switch_self_test();
     bool blocking_self_test();
     bool runtime_thread_self_test();
     bool thread_join_self_test();
