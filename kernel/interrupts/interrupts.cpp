@@ -25,8 +25,6 @@ extern "C" [[noreturn]] void __attribute__((sysv_abi))
     exception_dispatch(const ExceptionFrame* frame);
 extern "C" void __attribute__((sysv_abi))
     irq_dispatch(const ExceptionFrame* frame);
-extern "C" void __attribute__((sysv_abi))
-    user_test_interrupt_dispatch(ExceptionFrame* frame);
 
 namespace
 {
@@ -67,8 +65,6 @@ namespace
     volatile uint64_t pit_tick_count = 0;
     bool pit_started = false;
     bool idt_initialized = false;
-    volatile bool user_test_seen = false;
-    volatile bool user_test_valid = false;
 
     static void set_gate(size_t vector, void (*handler)(),
                          uint8_t attributes = INTERRUPT_GATE_ATTRIBUTES)
@@ -218,31 +214,6 @@ namespace Interrupts
         set_gate(0x80, user_test_interrupt_stub, 0xEE);
         return true;
     }
-
-    void reset_user_test_result()
-    {
-        user_test_seen = false;
-        user_test_valid = false;
-    }
-
-    bool user_test_interrupt_valid()
-    {
-        return user_test_seen && user_test_valid;
-    }
-}
-
-extern "C" void __attribute__((sysv_abi))
-    user_test_interrupt_dispatch(ExceptionFrame* frame)
-{
-    constexpr uint64_t USER_TEST_MAGIC = 0x48454152544F5355ULL;
-    if (!frame)
-        return;
-
-    const uint64_t saved_rax = reinterpret_cast<uint64_t*>(frame)[-1];
-    user_test_seen = true;
-    user_test_valid = frame->vector == 0x80 &&
-                      (frame->cs & 3U) == 3U &&
-                      saved_rax == USER_TEST_MAGIC;
 
 }
 

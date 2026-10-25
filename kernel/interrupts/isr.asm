@@ -2,7 +2,7 @@ BITS 64
 
 extern exception_dispatch
 extern irq_dispatch
-extern user_test_interrupt_dispatch
+extern heartos_syscall_dispatch
 extern heartos_user_mode_test_returned
 global isr_stub_table
 global isr_255
@@ -158,8 +158,11 @@ user_test_common:
     mov r12, rsp
     lea rdi, [rsp + 15 * 8]
     and rsp, -16
-    call user_test_interrupt_dispatch
+    call heartos_syscall_dispatch
     mov rsp, r12
+
+    test al, al
+    jnz .test_exit
 
     pop r15
     pop r14
@@ -177,9 +180,27 @@ user_test_common:
     pop rbx
     pop rax
     add rsp, 16
+    iretq
+
+.test_exit:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rbp
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
+    add rsp, 16
     ; This test gate exits ring 3 rather than returning to user code. Discard
-    ; the privilege-change frame in the kernel trampoline, avoiding a second
-    ; IRETQ with a synthetic same-CPL frame.
+    ; the privilege-change frame in the kernel trampoline.
     jmp near heartos_user_mode_test_returned
 
 isr_common:

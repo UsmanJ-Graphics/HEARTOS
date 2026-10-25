@@ -4,6 +4,7 @@
 #include "../interrupts/interrupts.hpp"
 #include "../memory/physical.hpp"
 #include "../memory/virtual.hpp"
+#include "../syscall/syscall.hpp"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -12,10 +13,13 @@ namespace
 {
     constexpr uint64_t USER_CODE_ADDRESS = 0x4000000000ULL;
     constexpr uint64_t USER_STACK_ADDRESS = 0x4000002000ULL;
-    /* mov rax, magic; int 0x80; ud2 (the test gate must not return to user). */
+    /* get_ticks; pass its result to the private test-complete call; ud2. */
     const uint8_t user_test_code[] = {
-        0x48, 0xB8,
-        0x55, 0x53, 0x4F, 0x54, 0x52, 0x41, 0x45, 0x48,
+        0x48, 0xB8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0xCD, 0x80,                         /* int 0x80: GET_TICKS */
+        0x48, 0x89, 0xC7,                   /* mov rdi, rax */
+        0x48, 0xB8, 0xFE, 0xFF, 0xFF, 0xFF,
+        0xFF, 0xFF, 0xFF, 0xFF,             /* private test completion */
         0xCD, 0x80,
         0x0F, 0x0B
     };
@@ -32,7 +36,7 @@ namespace
 
 namespace Cpu
 {
-    bool ring3_transition_self_test()
+    bool ring3_syscall_self_test()
     {
         if (!segment_self_test())
             return false;
@@ -69,14 +73,14 @@ namespace Cpu
         bool trap_valid = false;
         bool returned_to_kernel = false;
         const bool gate_ready = Interrupts::install_user_test_gate();
-        Interrupts::reset_user_test_result();
+        Syscall::reset_user_round_trip_test();
         if (code_mapped && stack_mapped && gate_ready &&
             Memory::Virtual::activate_address_space(&test_space))
         {
             Cpu::enter_user_mode_test(
                 USER_CODE_ADDRESS, USER_STACK_ADDRESS +
                                        Memory::Virtual::PAGE_SIZE);
-            trap_valid = Interrupts::user_test_interrupt_valid();
+            trap_valid = Syscall::user_round_trip_test_passed();
             returned_to_kernel = Memory::Virtual::active_root() ==
                                  test_space.root_physical_address;
         }

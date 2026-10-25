@@ -310,11 +310,11 @@ extern "C" void kmain(HeartOSBootInfo* boot)
             Log::error("User-page mapping isolation self-test failed.");
 
         const bool ring3_test_passed =
-            user_mapping_test_passed && Cpu::ring3_transition_self_test();
+            user_mapping_test_passed && Cpu::ring3_syscall_self_test();
         if (ring3_test_passed)
-            Log::info("Ring-3 entry/interrupt/return self-test passed.");
+            Log::info("Ring-3 syscall round-trip self-test passed.");
         else
-            Log::error("Ring-3 entry/interrupt/return self-test failed.");
+            Log::error("Ring-3 syscall round-trip self-test failed.");
 
         const uint64_t pages_before_context_test =
             Memory::Physical::available_pages();
