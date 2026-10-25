@@ -6,6 +6,7 @@
 #include "../cpu/user_mode.hpp"
 #include "../interrupts/interrupts.hpp"
 #include "../syscall/syscall.hpp"
+#include "../core/logger.hpp"
 
 namespace
 {
@@ -150,6 +151,11 @@ namespace
     volatile int32_t process_test_exit_code;
     volatile bool process_test_user_process_passed;
     volatile bool process_test_user_process_info_valid;
+    volatile bool process_test_user_process_created;
+    volatile bool process_test_user_process_waited;
+    volatile int32_t process_test_user_process_exit_code;
+    uint64_t process_test_user_pages_before;
+    uint64_t process_test_user_pages_after;
     uint64_t process_test_parent_root;
 
     static int32_t process_test_child(void*)
@@ -197,6 +203,7 @@ namespace
 
         const uint64_t original_free_pages =
             Memory::Physical::available_pages();
+        process_test_user_pages_before = original_free_pages;
         Memory::Virtual::AddressSpace user_space{};
         const bool user_space_created =
             Memory::Virtual::create_address_space(&user_space);
@@ -225,6 +232,7 @@ namespace
                 &user_space, USER_CODE_ADDRESS,
                 USER_STACK_ADDRESS + Memory::Virtual::PAGE_SIZE,
                 &user_process_id);
+        process_test_user_process_created = user_created;
         Process::ProcessInfo user_info{};
         process_test_user_process_info_valid = user_created &&
             user_space.root_physical_address == 0 &&
@@ -234,11 +242,8 @@ namespace
         int32_t user_exit_code = -1;
         const bool user_waited = user_created && Process::wait_for_process(
             user_process_id, &user_exit_code);
-        process_test_user_process_passed = user_waited &&
-            process_test_user_process_info_valid &&
-            user_exit_code == USER_TEST_EXIT_CODE &&
-            Memory::Virtual::active_root() == process_test_parent_root &&
-            Memory::Physical::available_pages() == original_free_pages;
+        process_test_user_process_waited = user_waited;
+        process_test_user_process_exit_code = user_exit_code;
 
         if (!user_created)
         {
@@ -255,6 +260,12 @@ namespace
             Memory::Physical::free_page(stack_page);
         if (code_page)
             Memory::Physical::free_page(code_page);
+        process_test_user_pages_after = Memory::Physical::available_pages();
+        process_test_user_process_passed = user_waited &&
+            process_test_user_process_info_valid &&
+            user_exit_code == USER_TEST_EXIT_CODE &&
+            Memory::Virtual::active_root() == process_test_parent_root &&
+            process_test_user_pages_after == original_free_pages;
     }
 }
 
@@ -519,6 +530,11 @@ namespace Process
         process_test_exit_code = 0;
         process_test_user_process_passed = false;
         process_test_user_process_info_valid = false;
+        process_test_user_process_created = false;
+        process_test_user_process_waited = false;
+        process_test_user_process_exit_code = -1;
+        process_test_user_pages_before = 0;
+        process_test_user_pages_after = 0;
 
         bool passed = Scheduler::create_kernel_thread(
             process_test_driver, nullptr);
@@ -533,6 +549,23 @@ namespace Process
                  process_test_parent_root_restored &&
                  process_test_exit_code == 0x1234 &&
                  process_test_user_process_passed;
+
+        if (!passed)
+        {
+            Log::hex("Process self-test user created",
+                     process_test_user_process_created ? 1 : 0);
+            Log::hex("Process self-test user info valid",
+                     process_test_user_process_info_valid ? 1 : 0);
+            Log::hex("Process self-test user waited",
+                     process_test_user_process_waited ? 1 : 0);
+            Log::hex("Process self-test user exit code",
+                     static_cast<uint32_t>(
+                         process_test_user_process_exit_code));
+            Log::hex("Process self-test pages before",
+                     process_test_user_pages_before);
+            Log::hex("Process self-test pages after",
+                     process_test_user_pages_after);
+        }
 
         const uint64_t flags = save_and_disable_interrupts();
         for (size_t index = 0; index < MAX_PROCESSES; ++index)
