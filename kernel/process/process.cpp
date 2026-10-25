@@ -28,11 +28,32 @@ namespace
 
     constexpr uint64_t USER_CODE_ADDRESS = 0x4000000000ULL;
     constexpr uint64_t USER_STACK_ADDRESS = 0x4000002000ULL;
+    constexpr uint64_t USER_MESSAGE_ADDRESS = USER_CODE_ADDRESS + 0x100;
     constexpr int32_t USER_TEST_EXIT_CODE = 0xBEEF;
+    const char user_process_message[] =
+        "Hello from HeartOS user process!\r\n";
     const uint8_t user_exit_test_code[] = {
-        0x48, 0xB8, static_cast<uint8_t>(Syscall::EXIT & 0xFF),
+        /* WRITE(message, message length) */
+        0x48, 0xB8, static_cast<uint8_t>(Syscall::WRITE),
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x48, 0xBF, 0x00, 0x01, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00,
+        0x48, 0xBE,
+        static_cast<uint8_t>(sizeof(user_process_message) - 1),
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0xCD, 0x80,
+        /* A short write is a failure; successful output exits with 0xBEEF. */
+        0x48, 0x83, 0xF8,
+        static_cast<uint8_t>(sizeof(user_process_message) - 1),
+        0x75, 0x18,
+        0x48, 0xB8, static_cast<uint8_t>(Syscall::EXIT),
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x48, 0xBF, 0xEF, 0xBE, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0xCD, 0x80,
+        0x0F, 0x0B,
+        /* Failure path exits with status 1. */
+        0x48, 0xB8, static_cast<uint8_t>(Syscall::EXIT),
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x48, 0xBF, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0xCD, 0x80,
         0x0F, 0x0B
     };
@@ -218,6 +239,12 @@ namespace
                     static_cast<uintptr_t>(code_page));
             for (size_t index = 0; index < sizeof(user_exit_test_code); ++index)
                 destination[index] = user_exit_test_code[index];
+            for (size_t index = 0;
+                 index < sizeof(user_process_message); ++index)
+            {
+                destination[0x100 + index] =
+                    static_cast<uint8_t>(user_process_message[index]);
+            }
         }
 
         const bool code_mapped = user_space_created && code_page &&

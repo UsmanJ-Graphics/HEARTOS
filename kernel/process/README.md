@@ -42,7 +42,9 @@ have one joinable kernel thread, a PID, a parent PID, an address-space root,
 state, and exit code. The initial user-process API accepts an address space
 with caller-mapped ring-3 entry and stack pages, transfers ownership on
 successful creation, and reclaims page tables after the parent waits. User code
-can exit through syscall 2 (`EXIT`); its status becomes the process wait result.
+can write through syscall 1 (`WRITE`) and exit through syscall 2 (`EXIT`); its
+status becomes the process wait result. The startup self-test's user process
+prints a greeting, checks the returned write length, then exits.
 Children can be waited on only by their recorded parent. Generic kernel threads
 belong to the system process (PID 0).
 
