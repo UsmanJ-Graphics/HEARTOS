@@ -26,10 +26,17 @@ namespace Memory
         bool create_address_space(AddressSpace* address_space);
         bool activate_address_space(const AddressSpace* address_space);
         bool destroy_address_space(AddressSpace* address_space);
+        bool map_user_page(AddressSpace* address_space,
+                           uint64_t virtual_address,
+                           uint64_t physical_address,
+                           bool writable);
+        bool unmap_user_page(AddressSpace* address_space,
+                             uint64_t virtual_address);
         bool translate_in_address_space(const AddressSpace* address_space,
                                        uint64_t virtual_address,
                                        uint64_t* physical_address);
         uint64_t active_root();
         bool address_space_self_test();
+        bool user_mapping_self_test();
     }
 }

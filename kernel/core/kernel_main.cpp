@@ -295,6 +295,13 @@ extern "C" void kmain(HeartOSBootInfo* boot)
         else
             Log::error("Kernel address-space clone/switch self-test failed.");
 
+        const bool user_mapping_test_passed = address_space_test_passed &&
+            Memory::Virtual::user_mapping_self_test();
+        if (user_mapping_test_passed)
+            Log::info("User-page mapping isolation self-test passed.");
+        else
+            Log::error("User-page mapping isolation self-test failed.");
+
         const uint64_t pages_before_context_test =
             Memory::Physical::available_pages();
         bool context_switch_test_passed =

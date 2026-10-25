@@ -8,11 +8,15 @@ namespace
 {
     constexpr uint64_t PRESENT = 1ULL;
     constexpr uint64_t WRITABLE = 1ULL << 1;
+    constexpr uint64_t USER_ACCESSIBLE = 1ULL << 2;
     constexpr uint64_t LARGE_PAGE = 1ULL << 7;
     constexpr uint64_t OWNED_TABLE = 1ULL << 9;
     constexpr uint64_t ADDRESS_MASK = 0x000FFFFFFFFFF000ULL;
     constexpr uint64_t MAX_PHYSICAL_ADDRESS = 0x100000000ULL;
     constexpr uint64_t MAX_VIRTUAL_ADDRESS = 0x0000800000000000ULL;
+    constexpr uint64_t USER_MIN_ADDRESS = 0x100000000ULL;
+    /* The current address-space clone isolates PML4 entry zero only. */
+    constexpr uint64_t USER_MAX_ADDRESS = 0x0000008000000000ULL;
 
     uint64_t root_table_address = 0;
     bool paging_initialized = false;
@@ -106,15 +110,35 @@ namespace
         return true;
     }
 
+    static bool valid_address_space(const Memory::Virtual::AddressSpace* space)
+    {
+        if (!space || !space->root_physical_address ||
+            space->root_physical_address >= MAX_PHYSICAL_ADDRESS ||
+            (space->root_physical_address & (Memory::Virtual::PAGE_SIZE - 1)) ||
+            space->root_physical_address == root_table_address)
+        {
+            return false;
+        }
+
+        volatile uint64_t* const root = table_at(space->root_physical_address);
+        const uint64_t first_entry = root[0];
+        return (first_entry & (PRESENT | OWNED_TABLE)) ==
+                   (PRESENT | OWNED_TABLE) &&
+               !(first_entry & LARGE_PAGE);
+    }
+
     static bool ensure_child_table(volatile uint64_t* parent_entry,
                                    volatile uint64_t** child,
-                                   uint64_t* created_address)
+                                   uint64_t* created_address,
+                                   bool user_accessible = false)
     {
         const uint64_t entry = *parent_entry;
         if (entry & PRESENT)
         {
             if (entry & LARGE_PAGE)
                 return false;
+            if (user_accessible)
+                *parent_entry = entry | USER_ACCESSIBLE;
             *child = table_at(entry);
             return true;
         }
@@ -123,7 +147,8 @@ namespace
         if (address == 0 || address >= MAX_PHYSICAL_ADDRESS)
             return false;
 
-        *parent_entry = address | PRESENT | WRITABLE | OWNED_TABLE;
+        *parent_entry = address | PRESENT | WRITABLE | OWNED_TABLE |
+                        (user_accessible ? USER_ACCESSIBLE : 0);
         *created_address = address;
         *child = table_at(address);
         return true;
@@ -356,10 +381,12 @@ namespace Memory
             /* These entries point to shared kernel tables; never free them. */
             for (unsigned int index = 0; index < 512; ++index)
             {
-                root[index] &= ~OWNED_TABLE;
-                pdpt[index] &= ~OWNED_TABLE;
+                root[index] &= ~(OWNED_TABLE | USER_ACCESSIBLE);
+                pdpt[index] &= ~(OWNED_TABLE | USER_ACCESSIBLE);
             }
-            root[0] = new_pdpt | (kernel_entry & ~ADDRESS_MASK) |
+            root[0] = new_pdpt |
+                      (kernel_entry &
+                       ~(ADDRESS_MASK | USER_ACCESSIBLE | OWNED_TABLE)) |
                       OWNED_TABLE;
             address_space->root_physical_address = new_root;
             return true;
@@ -414,6 +441,124 @@ namespace Memory
             return true;
         }
 
+        bool map_user_page(AddressSpace* address_space,
+                           uint64_t virtual_address,
+                           uint64_t physical_address,
+                           bool writable)
+        {
+            if (!paging_initialized || !valid_address_space(address_space) ||
+                virtual_address < USER_MIN_ADDRESS ||
+                virtual_address >= USER_MAX_ADDRESS ||
+                !canonical(virtual_address) ||
+                (virtual_address & (PAGE_SIZE - 1)) != 0 ||
+                physical_address >= MAX_PHYSICAL_ADDRESS ||
+                (physical_address & (PAGE_SIZE - 1)) != 0)
+            {
+                return false;
+            }
+
+            const unsigned int pdpt_index =
+                static_cast<unsigned int>((virtual_address >> 30) & 0x1FF);
+            const unsigned int pd_index =
+                static_cast<unsigned int>((virtual_address >> 21) & 0x1FF);
+            const unsigned int pt_index =
+                static_cast<unsigned int>((virtual_address >> 12) & 0x1FF);
+
+            volatile uint64_t* const root =
+                table_at(address_space->root_physical_address);
+            volatile uint64_t* const pdpt = table_at(root[0]);
+            /* Never make a pre-existing shared kernel subtree user-accessible. */
+            if ((pdpt[pdpt_index] & PRESENT) &&
+                !(pdpt[pdpt_index] & OWNED_TABLE))
+            {
+                return false;
+            }
+            volatile uint64_t* created_parent_entries[2] = {};
+            uint64_t created_addresses[2] = {};
+            volatile uint64_t* pd = nullptr;
+            volatile uint64_t* pt = nullptr;
+            unsigned int created_count = 0;
+
+            created_parent_entries[0] = &pdpt[pdpt_index];
+            if (!ensure_child_table(created_parent_entries[0], &pd,
+                                    &created_addresses[0], true))
+            {
+                return false;
+            }
+            if (created_addresses[0] != 0)
+                created_count = 1;
+
+            created_parent_entries[1] = &pd[pd_index];
+            if (!ensure_child_table(created_parent_entries[1], &pt,
+                                    &created_addresses[1], true))
+            {
+                rollback_created_tables(created_parent_entries,
+                                        created_addresses, created_count);
+                return false;
+            }
+            if (created_addresses[1] != 0)
+                created_count = 2;
+
+            if (pt[pt_index] & PRESENT)
+            {
+                rollback_created_tables(created_parent_entries,
+                                        created_addresses, created_count);
+                return false;
+            }
+
+            pt[pt_index] = physical_address | PRESENT | USER_ACCESSIBLE |
+                           (writable ? WRITABLE : 0);
+            root[0] |= USER_ACCESSIBLE;
+            if (current_cr3() == address_space->root_physical_address)
+                invalidate(virtual_address);
+            return true;
+        }
+
+        bool unmap_user_page(AddressSpace* address_space,
+                             uint64_t virtual_address)
+        {
+            if (!paging_initialized || !valid_address_space(address_space) ||
+                virtual_address < USER_MIN_ADDRESS ||
+                virtual_address >= USER_MAX_ADDRESS ||
+                !canonical(virtual_address) ||
+                (virtual_address & (PAGE_SIZE - 1)) != 0)
+            {
+                return false;
+            }
+
+            const unsigned int pdpt_index =
+                static_cast<unsigned int>((virtual_address >> 30) & 0x1FF);
+            const unsigned int pd_index =
+                static_cast<unsigned int>((virtual_address >> 21) & 0x1FF);
+            const unsigned int pt_index =
+                static_cast<unsigned int>((virtual_address >> 12) & 0x1FF);
+
+            volatile uint64_t* const root =
+                table_at(address_space->root_physical_address);
+            volatile uint64_t* const pdpt = table_at(root[0]);
+            volatile uint64_t* const pdpt_entry = &pdpt[pdpt_index];
+            if (!(*pdpt_entry & PRESENT) || (*pdpt_entry & LARGE_PAGE))
+                return false;
+            volatile uint64_t* const pd = table_at(*pdpt_entry);
+
+            volatile uint64_t* const pd_entry = &pd[pd_index];
+            if (!(*pd_entry & PRESENT) || (*pd_entry & LARGE_PAGE))
+                return false;
+            volatile uint64_t* const pt = table_at(*pd_entry);
+            volatile uint64_t* const pt_entry = &pt[pt_index];
+            if (!(*pt_entry & PRESENT) || !(*pt_entry & USER_ACCESSIBLE))
+                return false;
+
+            *pt_entry = 0;
+            if (current_cr3() == address_space->root_physical_address)
+                invalidate(virtual_address);
+
+            const bool pt_released = release_owned_empty_table(pd_entry, pt);
+            const bool pd_released = pt_released &&
+                release_owned_empty_table(pdpt_entry, pd);
+            return pt_released && pd_released;
+        }
+
         bool translate_in_address_space(const AddressSpace* address_space,
                                        uint64_t virtual_address,
                                        uint64_t* physical_address)
@@ -463,6 +608,70 @@ namespace Memory
                 destroy_address_space(&test_space) &&
                 Memory::Physical::available_pages() == original_free_pages;
             return passed;
+        }
+
+        bool user_mapping_self_test()
+        {
+            if (!paging_initialized)
+                return false;
+
+            constexpr uint64_t test_virtual_address = 0x4000000000ULL;
+            const uint64_t original_root = current_cr3();
+            const uint64_t original_free_pages =
+                Memory::Physical::available_pages();
+            AddressSpace test_space{};
+            bool passed = create_address_space(&test_space);
+            const uint64_t test_page = passed
+                ? Memory::Physical::allocate_page()
+                : 0;
+
+            uint64_t translated = 0;
+            const bool kernel_initially_unmapped =
+                !translate(test_virtual_address, &translated);
+            const bool mapping_created = passed && test_page != 0 &&
+                kernel_initially_unmapped &&
+                map_user_page(&test_space, test_virtual_address, test_page, true);
+            const bool isolated_translation = mapping_created &&
+                translate_in_address_space(&test_space, test_virtual_address,
+                                          &translated) && translated == test_page &&
+                !translate(test_virtual_address, &translated);
+
+            bool activated = false;
+            if (isolated_translation && activate_address_space(&test_space))
+            {
+                activated = active_root() == test_space.root_physical_address;
+                volatile uint64_t* const user_alias =
+                    reinterpret_cast<volatile uint64_t*>(
+                        static_cast<uintptr_t>(test_virtual_address));
+                volatile uint64_t* const physical_alias =
+                    reinterpret_cast<volatile uint64_t*>(
+                        static_cast<uintptr_t>(test_page));
+                user_alias[0] = 0x4845415254555352ULL;
+                activated = activated &&
+                    physical_alias[0] == 0x4845415254555352ULL;
+            }
+
+            const bool mapping_removed = mapping_created &&
+                unmap_user_page(&test_space, test_virtual_address) &&
+                !translate_in_address_space(&test_space, test_virtual_address,
+                                            &translated);
+
+            const AddressSpace original_space{original_root};
+            if (!activate_address_space(&original_space))
+            {
+                __asm__ __volatile__("mov %0, %%cr3" : : "r"(original_root)
+                                     : "memory");
+                passed = false;
+            }
+
+            const bool space_destroyed = test_space.root_physical_address &&
+                destroy_address_space(&test_space);
+            const bool page_freed = test_page != 0 &&
+                Memory::Physical::free_page(test_page);
+            return passed && kernel_initially_unmapped && mapping_created &&
+                   isolated_translation && activated && mapping_removed &&
+                   space_destroyed && page_freed &&
+                   Memory::Physical::available_pages() == original_free_pages;
         }
     }
 }

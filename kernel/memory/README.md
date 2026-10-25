@@ -14,7 +14,9 @@ previously unused virtual ranges. It preserves existing 2 MiB and 1 GiB mappings
 and reclaims its own empty page-table pages. It can also create a private page-
 table root by copying the kernel PML4 and cloning its low-address PDPT, switch
 CR3 to that root, and destroy the clone. Existing lower-level kernel mappings
-remain shared; this is only the address-space foundation and does not yet map
-user pages, enforce ring-3 permissions, or connect address spaces to process
-switching. The boot-time self-test checks kernel identity mapping across a CR3
-switch and verifies that the allocated page-table pages are reclaimed.
+remain shared. User pages can be mapped above 4 GiB and below 512 GiB within
+the isolated PML4 entry, then unmapped. User mappings carry the x86 user
+permission bit while shared kernel mappings remain supervisor-only. This does
+not yet enter ring 3 or connect address spaces to process switching. Boot-time
+tests check kernel identity mapping across a CR3 switch, user-page visibility
+only in the cloned address space, mapped-memory aliasing, and page reclamation.
