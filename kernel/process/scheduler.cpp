@@ -22,6 +22,8 @@ namespace
     };
 
     ReadyQueue ready_queue;
+    Scheduler::ThreadControlBlock* blocked_head = nullptr;
+    Scheduler::ThreadControlBlock* blocked_tail = nullptr;
     Scheduler::ThreadControlBlock thread_pool[Scheduler::MAX_KERNEL_THREADS];
     Scheduler::ThreadControlBlock* current_thread = nullptr;
     uint64_t next_thread_id = 1;
@@ -62,6 +64,7 @@ namespace
         thread->entry = nullptr;
         thread->argument = nullptr;
         thread->next_ready = nullptr;
+        thread->next_waiting = nullptr;
         thread->in_ready_queue = false;
     }
 
@@ -174,6 +177,9 @@ namespace
     volatile bool preempt_test_b_started;
     volatile bool preempt_test_a_saw_b;
     volatile bool preempt_test_b_saw_a;
+    volatile bool block_test_waiter_started;
+    volatile bool block_test_waiter_resumed;
+    volatile bool block_test_waker_ran;
 
     static void preempt_test_thread_a(void*)
     {
@@ -209,6 +215,20 @@ namespace
 #endif
         }
         preempt_test_b_saw_a = preempt_test_a_started;
+    }
+
+    static void block_test_waiter(void*)
+    {
+        block_test_waiter_started = true;
+        if (!Scheduler::block_current())
+            return;
+        block_test_waiter_resumed = true;
+    }
+
+    static void block_test_waker(void*)
+    {
+        block_test_waker_ran = block_test_waiter_started &&
+                               Scheduler::wake_one_blocked();
     }
 
     static void context_test_thread(void* argument)
@@ -265,6 +285,8 @@ namespace Scheduler
         ready_queue.head = nullptr;
         ready_queue.tail = nullptr;
         ready_queue.count = 0;
+        blocked_head = nullptr;
+        blocked_tail = nullptr;
         ready_queue.initialized = true;
         return true;
     }
@@ -419,6 +441,63 @@ namespace Scheduler
         restore_interrupts(saved_flags);
     }
 
+    bool block_current()
+    {
+        const uint64_t saved_flags = save_and_disable_interrupts();
+        ThreadControlBlock* const previous = current_thread;
+        ThreadControlBlock* const next = dequeue(ready_queue);
+        if (!previous || previous->state != ThreadState::Running || !next)
+        {
+            restore_interrupts(saved_flags);
+            return false;
+        }
+
+        previous->state = ThreadState::Blocked;
+        previous->next_waiting = nullptr;
+        if (blocked_tail)
+            blocked_tail->next_waiting = previous;
+        else
+            blocked_head = previous;
+        blocked_tail = previous;
+
+        next->state = ThreadState::Running;
+        current_thread = next;
+        heartos_context_switch(&previous->saved_stack_pointer,
+                               next->saved_stack_pointer);
+        restore_interrupts(saved_flags);
+        return true;
+    }
+
+    bool wake_one_blocked()
+    {
+        const uint64_t saved_flags = save_and_disable_interrupts();
+        ThreadControlBlock* const thread = blocked_head;
+        if (!thread)
+        {
+            restore_interrupts(saved_flags);
+            return false;
+        }
+
+        blocked_head = thread->next_waiting;
+        if (!blocked_head)
+            blocked_tail = nullptr;
+        thread->next_waiting = nullptr;
+        thread->state = ThreadState::Ready;
+        if (!enqueue(ready_queue, thread))
+        {
+            thread->state = ThreadState::Blocked;
+            thread->next_waiting = blocked_head;
+            blocked_head = thread;
+            if (!blocked_tail)
+                blocked_tail = thread;
+            restore_interrupts(saved_flags);
+            return false;
+        }
+
+        restore_interrupts(saved_flags);
+        return true;
+    }
+
     void on_timer_tick()
     {
         ++scheduler_tick_count;
@@ -453,6 +532,33 @@ namespace Scheduler
         boot_thread.state = ThreadState::Unused;
         return ready_queue.head == nullptr && ready_queue.tail == nullptr &&
                cleanup_thread_pool();
+    }
+
+    [[noreturn]] void run_forever()
+    {
+        if (!ready_queue.initialized || current_thread)
+        {
+            for (;;)
+                __asm__ __volatile__("cli; hlt");
+        }
+
+        ThreadControlBlock boot_thread;
+        clear_thread(&boot_thread);
+        boot_thread.state = ThreadState::Running;
+        current_thread = &boot_thread;
+
+        for (;;)
+        {
+            if (ready_queue.head)
+            {
+                yield();
+                continue;
+            }
+
+            /* STI;HLT avoids missing an IRQ between checking the ready queue
+             * and idling the bootstrap scheduler context. */
+            __asm__ __volatile__("sti; hlt" : : : "memory");
+        }
     }
 
     void mutex_initialize(Mutex* mutex)
@@ -549,6 +655,30 @@ namespace Scheduler
                  context_test_shared_value == 6 &&
                  !context_test_mutex.locked && passed;
 
+        return cleanup_thread_pool() && passed;
+    }
+
+    bool blocking_self_test()
+    {
+        if (!ready_queue.initialized || ready_queue.head || ready_queue.tail ||
+            ready_queue.count != 0 || blocked_head || blocked_tail ||
+            current_thread)
+        {
+            return false;
+        }
+
+        block_test_waiter_started = false;
+        block_test_waiter_resumed = false;
+        block_test_waker_ran = false;
+        bool passed = create_kernel_thread(block_test_waiter, nullptr);
+        if (passed)
+            passed = create_kernel_thread(block_test_waker, nullptr);
+        if (passed)
+            passed = run_until_idle();
+
+        passed = passed && block_test_waiter_started &&
+                 block_test_waiter_resumed && block_test_waker_ran &&
+                 !blocked_head && !blocked_tail;
         return cleanup_thread_pool() && passed;
     }
 

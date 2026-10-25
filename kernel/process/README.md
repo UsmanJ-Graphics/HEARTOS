@@ -14,9 +14,10 @@ wrong-thread unlock rejection.
 
 While the scheduler is running, IRQ0 requests a round-robin switch after three
 PIT ticks. The scheduler protects its queue updates by disabling interrupts on
-the current CPU. The shell still runs as the bootstrap context and the scheduler
-currently runs bounded thread batches rather than managing a permanent set of
-kernel services. The context-switch and timer preemption tests run on the UEFI
-path, which provides the heap for thread stacks. SMP scheduling and ISR mutex
-use remain unsupported. The mutex waits by yielding, so its owner must remain
-runnable and eventually unlock.
+the current CPU. On UEFI, the command shell now runs as a kernel thread; BIOS
+still runs the shell directly. The scheduler accepts a prepared thread batch
+before starting and does not yet support runtime thread creation or blocking.
+The context-switch and timer preemption tests run on the UEFI path, which
+provides the heap for thread stacks. SMP scheduling and ISR mutex use remain
+unsupported. The mutex waits by yielding, so its owner must remain runnable and
+eventually unlock.

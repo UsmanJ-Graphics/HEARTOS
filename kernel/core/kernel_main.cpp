@@ -48,6 +48,14 @@ extern "C" HeartOSBootInfo heartos_bios_boot_info = {
     {0, 0, 0, 0}
 };
 
+namespace
+{
+    static void shell_thread_entry(void*)
+    {
+        Shell::run();
+    }
+}
+
 extern "C" void kmain(HeartOSBootInfo* boot)
 {
     const bool valid =
@@ -332,6 +340,20 @@ extern "C" void kmain(HeartOSBootInfo* boot)
         Log::warn("PS/2 keyboard unavailable; serial echo is disabled.");
 
     Log::info("Kernel initialization complete.");
+    if (boot && boot->boot_protocol == HEARTOS_BOOT_PROTOCOL_UEFI)
+    {
+        if (Scheduler::create_kernel_thread(shell_thread_entry, nullptr))
+        {
+            Log::info("Starting HeartOS shell under round-robin scheduling.");
+            if (!Scheduler::run_until_idle())
+                Log::error("HeartOS scheduler stopped unexpectedly.");
+        }
+        else
+        {
+            Log::error("Could not create the scheduled shell thread.");
+        }
+    }
+
     Log::info("Entering HeartOS command shell.");
     Shell::run();
 }

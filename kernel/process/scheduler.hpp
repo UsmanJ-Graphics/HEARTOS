@@ -37,6 +37,7 @@ namespace Scheduler
         ThreadEntry entry;
         void* argument;
         ThreadControlBlock* next_ready;
+        ThreadControlBlock* next_waiting;
         bool in_ready_queue;
     };
 
@@ -46,8 +47,11 @@ namespace Scheduler
     uint64_t ready_count();
     bool create_kernel_thread(ThreadEntry entry, void* argument);
     void yield();
+    bool block_current();
+    bool wake_one_blocked();
     void on_timer_tick();
     bool run_until_idle();
+    [[noreturn]] void run_forever();
     void mutex_initialize(Mutex* mutex);
     bool mutex_lock(Mutex* mutex);
     bool mutex_unlock(Mutex* mutex);
@@ -55,5 +59,6 @@ namespace Scheduler
     /* Queue and cooperative context-switch checks used during kernel startup. */
     bool self_test();
     bool context_switch_self_test();
+    bool blocking_self_test();
     bool timer_preemption_self_test();
 }
