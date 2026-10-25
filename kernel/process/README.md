@@ -17,9 +17,13 @@ PIT ticks. The scheduler protects its queue updates by disabling interrupts on
 the current CPU. On UEFI, the command shell now runs as a kernel thread; BIOS
 still runs the shell directly. The scheduler accepts a prepared thread batch
 before starting. A running kernel thread can create another kernel thread;
-completed thread stacks are reclaimed on a later creation request. Threads can
-block and be woken by an interrupt; the shell uses this to sleep while its
-keyboard queue is empty. The context-switch, blocking, runtime-creation, and
-timer preemption tests run on the UEFI path, which provides the heap for thread
+completed detached thread stacks are reclaimed on a later creation request.
+Joinable threads return an ID, retain an exit code, and can be waited on once by
+another kernel thread; they keep their TCB until joined, while detached threads
+are reclaimed automatically. A keyboard interrupt only wakes general-purpose
+waiters, not a thread blocked on a join. Threads can block and be woken by an
+interrupt; the shell uses this to sleep while its keyboard queue is empty.
+Startup tests cover context switching, blocking, runtime creation/reaping,
+join, and timer preemption on the UEFI path, which provides the heap for thread
 stacks. SMP scheduling and ISR mutex use remain unsupported. The mutex waits by
 yielding, so its owner must remain runnable and eventually unlock.

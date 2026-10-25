@@ -316,6 +316,17 @@ extern "C" void kmain(HeartOSBootInfo* boot)
             Log::info("Runtime kernel thread creation self-test passed.");
         else
             Log::error("Runtime kernel thread creation self-test failed.");
+
+        const uint64_t pages_before_thread_join_test =
+            Memory::Physical::available_pages();
+        bool thread_join_test_passed = Scheduler::thread_join_self_test();
+        thread_join_test_passed = thread_join_test_passed &&
+            Memory::Physical::available_pages() ==
+                pages_before_thread_join_test;
+        if (thread_join_test_passed)
+            Log::info("Kernel thread exit/join self-test passed.");
+        else
+            Log::error("Kernel thread exit/join self-test failed.");
     }
 
     if (Interrupts::start_timer(100))

@@ -17,6 +17,13 @@ namespace Scheduler
         Exited
     };
 
+    enum class WaitKind : uint8_t
+    {
+        None,
+        Generic,
+        Join
+    };
+
     using ThreadEntry = void (*)(void* argument);
 
     /* Single-core thread mutex; do not acquire it from an ISR or another CPU. */
@@ -31,6 +38,8 @@ namespace Scheduler
     {
         uint64_t id;
         ThreadState state;
+        WaitKind wait_kind;
+        int32_t exit_code;
         uintptr_t stack_base;
         size_t stack_size;
         uintptr_t saved_stack_pointer;
@@ -38,7 +47,10 @@ namespace Scheduler
         void* argument;
         ThreadControlBlock* next_ready;
         ThreadControlBlock* next_waiting;
+        ThreadControlBlock* join_waiter;
         bool in_ready_queue;
+        bool joinable;
+        bool join_claimed;
     };
 
     bool initialize();
@@ -46,7 +58,12 @@ namespace Scheduler
     ThreadControlBlock* dequeue_ready();
     uint64_t ready_count();
     /* Call from kernel thread context or before scheduling starts, never an ISR. */
-    bool create_kernel_thread(ThreadEntry entry, void* argument);
+    bool create_kernel_thread(ThreadEntry entry, void* argument,
+                              uint64_t* thread_id = nullptr,
+                              bool joinable = false);
+    /* Joinable threads must be joined once to release their TCB and stack. */
+    bool join_kernel_thread(uint64_t thread_id, int32_t* exit_code = nullptr);
+    [[noreturn]] void exit_current_thread(int32_t exit_code);
     void yield();
     bool block_current();
     bool block_current_if(bool (*should_block)());
@@ -63,5 +80,6 @@ namespace Scheduler
     bool context_switch_self_test();
     bool blocking_self_test();
     bool runtime_thread_self_test();
+    bool thread_join_self_test();
     bool timer_preemption_self_test();
 }

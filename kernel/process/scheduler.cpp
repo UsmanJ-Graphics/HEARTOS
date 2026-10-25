@@ -58,6 +58,8 @@ namespace
     {
         thread->id = 0;
         thread->state = Scheduler::ThreadState::Unused;
+        thread->wait_kind = Scheduler::WaitKind::None;
+        thread->exit_code = 0;
         thread->stack_base = 0;
         thread->stack_size = 0;
         thread->saved_stack_pointer = 0;
@@ -65,7 +67,10 @@ namespace
         thread->argument = nullptr;
         thread->next_ready = nullptr;
         thread->next_waiting = nullptr;
+        thread->join_waiter = nullptr;
         thread->in_ready_queue = false;
+        thread->joinable = false;
+        thread->join_claimed = false;
     }
 
     static bool enqueue(ReadyQueue& queue,
@@ -104,6 +109,38 @@ namespace
         thread->in_ready_queue = false;
         --queue.count;
         return thread;
+    }
+
+    static void append_blocked(Scheduler::ThreadControlBlock* thread)
+    {
+        thread->next_waiting = nullptr;
+        if (blocked_tail)
+            blocked_tail->next_waiting = thread;
+        else
+            blocked_head = thread;
+        blocked_tail = thread;
+    }
+
+    static bool remove_blocked(Scheduler::ThreadControlBlock* thread)
+    {
+        Scheduler::ThreadControlBlock* previous = nullptr;
+        Scheduler::ThreadControlBlock* current = blocked_head;
+        while (current && current != thread)
+        {
+            previous = current;
+            current = current->next_waiting;
+        }
+        if (!current)
+            return false;
+
+        if (previous)
+            previous->next_waiting = current->next_waiting;
+        else
+            blocked_head = current->next_waiting;
+        if (blocked_tail == current)
+            blocked_tail = previous;
+        current->next_waiting = nullptr;
+        return true;
     }
 
     static bool initialize_thread_stack(
@@ -176,6 +213,7 @@ namespace
             Scheduler::ThreadControlBlock* const thread = &thread_pool[index];
             if (thread == current_thread ||
                 thread->state != Scheduler::ThreadState::Exited ||
+                thread->joinable || thread->join_claimed ||
                 thread->in_ready_queue || thread->next_ready ||
                 thread->next_waiting)
             {
@@ -210,6 +248,12 @@ namespace
     volatile bool runtime_test_parent_started;
     volatile uint64_t runtime_test_child_count;
     volatile bool runtime_test_spawn_succeeded;
+    volatile bool join_test_parent_started;
+    volatile bool join_test_child_ran;
+    volatile bool join_test_succeeded;
+    volatile bool join_test_duplicate_rejected;
+    volatile bool join_test_unrelated_wake_ignored;
+    volatile int32_t join_test_exit_code;
 
     constexpr uint64_t RUNTIME_TEST_CHILD_COUNT =
         Scheduler::MAX_KERNEL_THREADS;
@@ -238,6 +282,32 @@ namespace
                 return;
             }
         }
+    }
+
+    static void join_test_child(void*)
+    {
+        join_test_child_ran = true;
+        join_test_unrelated_wake_ignored =
+            !Scheduler::wake_one_blocked();
+        Scheduler::exit_current_thread(0x42);
+    }
+
+    static void join_test_parent(void*)
+    {
+        join_test_parent_started = true;
+        uint64_t child_id = 0;
+        if (!Scheduler::create_kernel_thread(join_test_child, nullptr,
+                                             &child_id, true))
+        {
+            return;
+        }
+
+        int32_t exit_code = 0;
+        join_test_succeeded = Scheduler::join_kernel_thread(child_id,
+                                                            &exit_code);
+        join_test_exit_code = exit_code;
+        join_test_duplicate_rejected = join_test_succeeded &&
+            !Scheduler::join_kernel_thread(child_id, nullptr);
     }
 
     static void preempt_test_thread_a(void*)
@@ -426,9 +496,14 @@ namespace Scheduler
         return passed;
     }
 
-    bool create_kernel_thread(ThreadEntry entry, void* argument)
+    bool create_kernel_thread(ThreadEntry entry, void* argument,
+                              uint64_t* thread_id, bool joinable)
     {
+        if (thread_id)
+            *thread_id = 0;
         if (!ready_queue.initialized || !entry)
+            return false;
+        if (joinable && !thread_id)
             return false;
 
         const uint64_t saved_flags = save_and_disable_interrupts();
@@ -463,6 +538,7 @@ namespace Scheduler
         thread->stack_size = KERNEL_THREAD_STACK_SIZE;
         thread->entry = entry;
         thread->argument = argument;
+        thread->joinable = joinable;
 
         if (!initialize_thread_stack(thread) || !enqueue(ready_queue, thread))
         {
@@ -471,8 +547,129 @@ namespace Scheduler
             restore_interrupts(saved_flags);
             return false;
         }
+        if (thread_id)
+            *thread_id = thread->id;
         restore_interrupts(saved_flags);
         return true;
+    }
+
+    bool join_kernel_thread(uint64_t thread_id, int32_t* exit_code)
+    {
+        if (exit_code)
+            *exit_code = 0;
+        if (!thread_id)
+            return false;
+
+        uint64_t saved_flags = save_and_disable_interrupts();
+        ThreadControlBlock* const caller = current_thread;
+        ThreadControlBlock* target = nullptr;
+        for (size_t index = 0; index < MAX_KERNEL_THREADS; ++index)
+        {
+            if (thread_pool[index].id == thread_id &&
+                thread_pool[index].state != ThreadState::Unused)
+            {
+                target = &thread_pool[index];
+                break;
+            }
+        }
+
+        if (!caller || caller->id == 0 || !target || target == caller ||
+            !target->joinable || target->join_claimed ||
+            caller->state != ThreadState::Running)
+        {
+            restore_interrupts(saved_flags);
+            return false;
+        }
+
+        target->join_claimed = true;
+        if (target->state != ThreadState::Exited)
+        {
+            ThreadControlBlock* const next = dequeue(ready_queue);
+            if (!next)
+            {
+                target->join_claimed = false;
+                restore_interrupts(saved_flags);
+                return false;
+            }
+
+            target->join_waiter = caller;
+            caller->state = ThreadState::Blocked;
+            caller->wait_kind = WaitKind::Join;
+            append_blocked(caller);
+            next->state = ThreadState::Running;
+            current_thread = next;
+            heartos_context_switch(&caller->saved_stack_pointer,
+                                   next->saved_stack_pointer);
+            restore_interrupts(saved_flags);
+
+            saved_flags = save_and_disable_interrupts();
+            if (current_thread != caller ||
+                caller->state != ThreadState::Running ||
+                caller->wait_kind != WaitKind::None ||
+                target->state != ThreadState::Exited ||
+                target->join_waiter != caller)
+            {
+                restore_interrupts(saved_flags);
+                return false;
+            }
+            target->join_waiter = nullptr;
+        }
+
+        if (exit_code)
+            *exit_code = target->exit_code;
+        target->join_claimed = false;
+        target->joinable = false;
+        if (!target->stack_base || Memory::Heap::free(
+                reinterpret_cast<void*>(target->stack_base)))
+        {
+            clear_thread(target);
+        }
+        restore_interrupts(saved_flags);
+        return true;
+    }
+
+    [[noreturn]] void exit_current_thread(int32_t exit_code)
+    {
+        save_and_disable_interrupts();
+        ThreadControlBlock* const finished = current_thread;
+        if (!finished || finished->id == 0 ||
+            finished->state != ThreadState::Running)
+        {
+            for (;;)
+                __asm__ __volatile__("cli; hlt");
+        }
+
+        finished->exit_code = exit_code;
+        finished->state = ThreadState::Exited;
+
+        ThreadControlBlock* const waiter = finished->join_waiter;
+        if (waiter && waiter->state == ThreadState::Blocked &&
+            remove_blocked(waiter))
+        {
+            waiter->wait_kind = WaitKind::None;
+            waiter->state = ThreadState::Ready;
+            if (!enqueue(ready_queue, waiter))
+            {
+                waiter->state = ThreadState::Blocked;
+                waiter->wait_kind = WaitKind::Join;
+                append_blocked(waiter);
+            }
+        }
+
+        ThreadControlBlock* const next = dequeue(ready_queue);
+        if (!next)
+        {
+            for (;;)
+                __asm__ __volatile__("cli; hlt");
+        }
+
+        next->state = ThreadState::Running;
+        current_thread = next;
+        heartos_context_switch(&finished->saved_stack_pointer,
+                               next->saved_stack_pointer);
+
+        for (;;)
+            __asm__ __volatile__("cli; hlt");
     }
 
     void yield()
@@ -519,6 +716,7 @@ namespace Scheduler
         const uint64_t saved_flags = save_and_disable_interrupts();
         ThreadControlBlock* const previous = current_thread;
         if (!previous || previous->state != ThreadState::Running ||
+            previous->wait_kind != WaitKind::None ||
             (should_block && !should_block()))
         {
             restore_interrupts(saved_flags);
@@ -533,12 +731,8 @@ namespace Scheduler
         }
 
         previous->state = ThreadState::Blocked;
-        previous->next_waiting = nullptr;
-        if (blocked_tail)
-            blocked_tail->next_waiting = previous;
-        else
-            blocked_head = previous;
-        blocked_tail = previous;
+        previous->wait_kind = WaitKind::Generic;
+        append_blocked(previous);
 
         next->state = ThreadState::Running;
         current_thread = next;
@@ -551,25 +745,28 @@ namespace Scheduler
     bool wake_one_blocked()
     {
         const uint64_t saved_flags = save_and_disable_interrupts();
-        ThreadControlBlock* const thread = blocked_head;
+        ThreadControlBlock* thread = blocked_head;
+        while (thread && thread->wait_kind != WaitKind::Generic)
+            thread = thread->next_waiting;
         if (!thread)
         {
             restore_interrupts(saved_flags);
             return false;
         }
 
-        blocked_head = thread->next_waiting;
-        if (!blocked_head)
-            blocked_tail = nullptr;
-        thread->next_waiting = nullptr;
+        const bool removed = remove_blocked(thread);
+        if (!removed)
+        {
+            restore_interrupts(saved_flags);
+            return false;
+        }
+        thread->wait_kind = WaitKind::None;
         thread->state = ThreadState::Ready;
         if (!enqueue(ready_queue, thread))
         {
             thread->state = ThreadState::Blocked;
-            thread->next_waiting = blocked_head;
-            blocked_head = thread;
-            if (!blocked_tail)
-                blocked_tail = thread;
+            thread->wait_kind = WaitKind::Generic;
+            append_blocked(thread);
             restore_interrupts(saved_flags);
             return false;
         }
@@ -790,6 +987,33 @@ namespace Scheduler
         return cleanup_thread_pool() && passed;
     }
 
+    bool thread_join_self_test()
+    {
+        if (!ready_queue.initialized || ready_queue.head || ready_queue.tail ||
+            ready_queue.count != 0 || blocked_head || blocked_tail ||
+            current_thread)
+        {
+            return false;
+        }
+
+        join_test_parent_started = false;
+        join_test_child_ran = false;
+        join_test_succeeded = false;
+        join_test_duplicate_rejected = false;
+        join_test_unrelated_wake_ignored = false;
+        join_test_exit_code = 0;
+        bool passed = create_kernel_thread(join_test_parent, nullptr);
+        if (passed)
+            passed = run_until_idle();
+
+        passed = passed && join_test_parent_started && join_test_child_ran &&
+                 join_test_succeeded && join_test_duplicate_rejected &&
+                 join_test_unrelated_wake_ignored &&
+                 join_test_exit_code == 0x42 &&
+                 !blocked_head && !blocked_tail;
+        return cleanup_thread_pool() && passed;
+    }
+
     bool timer_preemption_self_test()
     {
         if (!ready_queue.initialized || ready_queue.head || ready_queue.tail ||
@@ -832,21 +1056,5 @@ heartos_thread_trampoline()
     }
 
     finished->entry(finished->argument);
-    save_and_disable_interrupts();
-    finished->state = Scheduler::ThreadState::Exited;
-
-    Scheduler::ThreadControlBlock* const next = dequeue(ready_queue);
-    if (!next)
-    {
-        for (;;)
-            __asm__ __volatile__("cli; hlt");
-    }
-
-    next->state = Scheduler::ThreadState::Running;
-    current_thread = next;
-    heartos_context_switch(&finished->saved_stack_pointer,
-                           next->saved_stack_pointer);
-
-    for (;;)
-        __asm__ __volatile__("cli; hlt");
+    Scheduler::exit_current_thread(0);
 }
