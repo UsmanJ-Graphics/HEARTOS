@@ -37,6 +37,7 @@ namespace Scheduler
     struct ThreadControlBlock
     {
         uint64_t id;
+        uint64_t process_id;
         ThreadState state;
         WaitKind wait_kind;
         int32_t exit_code;
@@ -57,10 +58,17 @@ namespace Scheduler
     bool enqueue_ready(ThreadControlBlock* thread);
     ThreadControlBlock* dequeue_ready();
     uint64_t ready_count();
-    /* Call from kernel thread context or before scheduling starts, never an ISR. */
+    /* Creates a system thread in process 0; never call from an ISR. */
     bool create_kernel_thread(ThreadEntry entry, void* argument,
                               uint64_t* thread_id = nullptr,
                               bool joinable = false);
+    bool create_kernel_thread_for_process(ThreadEntry entry, void* argument,
+                                         uint64_t process_id,
+                                         uint64_t* thread_id = nullptr,
+                                         bool joinable = false);
+    uint64_t current_process_id();
+    bool get_thread_state(uint64_t thread_id, ThreadState* state,
+                          uint64_t* process_id = nullptr);
     /* Joinable threads must be joined once to release their TCB and stack. */
     bool join_kernel_thread(uint64_t thread_id, int32_t* exit_code = nullptr);
     [[noreturn]] void exit_current_thread(int32_t exit_code);

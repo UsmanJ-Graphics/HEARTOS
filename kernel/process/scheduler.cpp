@@ -57,6 +57,7 @@ namespace
     static void clear_thread(Scheduler::ThreadControlBlock* thread)
     {
         thread->id = 0;
+        thread->process_id = 0;
         thread->state = Scheduler::ThreadState::Unused;
         thread->wait_kind = Scheduler::WaitKind::None;
         thread->exit_code = 0;
@@ -436,6 +437,38 @@ namespace Scheduler
         return ready_queue.count;
     }
 
+    uint64_t current_process_id()
+    {
+        return current_thread ? current_thread->process_id : 0;
+    }
+
+    bool get_thread_state(uint64_t thread_id, ThreadState* state,
+                          uint64_t* process_id)
+    {
+        if (!thread_id || !state)
+            return false;
+
+        const uint64_t saved_flags = save_and_disable_interrupts();
+        for (size_t index = 0; index < MAX_KERNEL_THREADS; ++index)
+        {
+            const ThreadControlBlock* const thread = &thread_pool[index];
+            if (thread->id != thread_id ||
+                thread->state == ThreadState::Unused)
+            {
+                continue;
+            }
+
+            *state = thread->state;
+            if (process_id)
+                *process_id = thread->process_id;
+            restore_interrupts(saved_flags);
+            return true;
+        }
+
+        restore_interrupts(saved_flags);
+        return false;
+    }
+
     bool self_test()
     {
         if (!ready_queue.initialized || ready_queue.head ||
@@ -499,6 +532,16 @@ namespace Scheduler
     bool create_kernel_thread(ThreadEntry entry, void* argument,
                               uint64_t* thread_id, bool joinable)
     {
+        if (current_process_id() != 0)
+            return false;
+        return create_kernel_thread_for_process(entry, argument, 0,
+                                                thread_id, joinable);
+    }
+
+    bool create_kernel_thread_for_process(ThreadEntry entry, void* argument,
+                                         uint64_t process_id,
+                                         uint64_t* thread_id, bool joinable)
+    {
         if (thread_id)
             *thread_id = 0;
         if (!ready_queue.initialized || !entry)
@@ -533,6 +576,7 @@ namespace Scheduler
 
         clear_thread(thread);
         thread->id = next_thread_id++;
+        thread->process_id = process_id;
         thread->state = ThreadState::Ready;
         thread->stack_base = reinterpret_cast<uintptr_t>(stack);
         thread->stack_size = KERNEL_THREAD_STACK_SIZE;

@@ -27,3 +27,10 @@ Startup tests cover context switching, blocking, runtime creation/reaping,
 join, and timer preemption on the UEFI path, which provides the heap for thread
 stacks. SMP scheduling and ISR mutex use remain unsupported. The mutex waits by
 yielding, so its owner must remain runnable and eventually unlock.
+
+`process.hpp` and `process.cpp` add a fixed process table. Each process has one
+joinable kernel thread, a PID, a parent PID, state, and exit code. Children can
+be waited on only by their recorded parent. Generic kernel threads belong to
+the system process (PID 0). This is kernel-only process management: processes
+still execute in ring 0 and share the current address space until user mode and
+per-process page tables are implemented.

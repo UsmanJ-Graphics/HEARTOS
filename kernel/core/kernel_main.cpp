@@ -7,6 +7,7 @@
 #include "../memory/heap.hpp"
 #include "../memory/virtual.hpp"
 #include "../process/scheduler.hpp"
+#include "../process/process.hpp"
 #include <stddef.h>
 
 static_assert(sizeof(HeartOSBootInfo) == 192,
@@ -85,6 +86,11 @@ extern "C" void kmain(HeartOSBootInfo* boot)
         Log::info("Kernel ready queue self-test passed.");
     else
         Log::error("Kernel ready queue self-test failed.");
+
+    if (Process::initialize())
+        Log::info("Kernel process table initialized.");
+    else
+        Log::error("Kernel process table initialization failed.");
 
     Log::info("HeartKernel entered.");
     Log::info("64-bit execution is active.");
@@ -327,6 +333,16 @@ extern "C" void kmain(HeartOSBootInfo* boot)
             Log::info("Kernel thread exit/join self-test passed.");
         else
             Log::error("Kernel thread exit/join self-test failed.");
+
+        const uint64_t pages_before_process_test =
+            Memory::Physical::available_pages();
+        bool process_test_passed = Process::self_test();
+        process_test_passed = process_test_passed &&
+            Memory::Physical::available_pages() == pages_before_process_test;
+        if (process_test_passed)
+            Log::info("Kernel process create/parent/wait self-test passed.");
+        else
+            Log::error("Kernel process create/parent/wait self-test failed.");
     }
 
     if (Interrupts::start_timer(100))
