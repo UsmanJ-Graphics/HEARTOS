@@ -6,6 +6,7 @@
 #include "../memory/physical.hpp"
 #include "../memory/heap.hpp"
 #include "../memory/virtual.hpp"
+#include "../process/scheduler.hpp"
 #include <stddef.h>
 
 static_assert(sizeof(HeartOSBootInfo) == 192,
@@ -71,6 +72,11 @@ extern "C" void kmain(HeartOSBootInfo* boot)
 
     Log::init(boot);
     Log::info("Kernel exception IDT installed.");
+
+    if (Scheduler::initialize() && Scheduler::self_test())
+        Log::info("Kernel ready queue self-test passed.");
+    else
+        Log::error("Kernel ready queue self-test failed.");
 
     Log::info("HeartKernel entered.");
     Log::info("64-bit execution is active.");
@@ -264,6 +270,22 @@ extern "C" void kmain(HeartOSBootInfo* boot)
     else
     {
         Log::warn("Physical page allocator requires a UEFI memory map.");
+    }
+
+    if (boot && boot->boot_protocol == HEARTOS_BOOT_PROTOCOL_UEFI)
+    {
+        const uint64_t pages_before_context_test =
+            Memory::Physical::available_pages();
+        bool context_switch_test_passed =
+            Scheduler::context_switch_self_test();
+        const bool stacks_reclaimed =
+            Memory::Physical::available_pages() == pages_before_context_test;
+        context_switch_test_passed = context_switch_test_passed &&
+                                     stacks_reclaimed;
+        if (context_switch_test_passed)
+            Log::info("Cooperative kernel context-switch self-test passed.");
+        else
+            Log::error("Cooperative kernel context-switch self-test failed.");
     }
 
     if (Interrupts::start_timer(100))

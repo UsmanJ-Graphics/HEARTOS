@@ -1,0 +1,392 @@
+#include "scheduler.hpp"
+
+#include "../memory/heap.hpp"
+
+extern "C" void __attribute__((sysv_abi)) heartos_context_switch(
+    uintptr_t* previous_stack_pointer,
+    uintptr_t next_stack_pointer);
+extern "C" [[noreturn]] void __attribute__((sysv_abi))
+    heartos_thread_trampoline();
+
+namespace
+{
+    constexpr size_t KERNEL_THREAD_STACK_SIZE = 3072;
+
+    struct ReadyQueue
+    {
+        Scheduler::ThreadControlBlock* head;
+        Scheduler::ThreadControlBlock* tail;
+        uint64_t count;
+        bool initialized;
+    };
+
+    ReadyQueue ready_queue;
+    Scheduler::ThreadControlBlock thread_pool[Scheduler::MAX_KERNEL_THREADS];
+    Scheduler::ThreadControlBlock* current_thread = nullptr;
+    uint64_t next_thread_id = 1;
+
+    static void clear_thread(Scheduler::ThreadControlBlock* thread)
+    {
+        thread->id = 0;
+        thread->state = Scheduler::ThreadState::Unused;
+        thread->stack_base = 0;
+        thread->stack_size = 0;
+        thread->saved_stack_pointer = 0;
+        thread->entry = nullptr;
+        thread->argument = nullptr;
+        thread->next_ready = nullptr;
+        thread->in_ready_queue = false;
+    }
+
+    static bool enqueue(ReadyQueue& queue,
+                        Scheduler::ThreadControlBlock* thread)
+    {
+        if (!queue.initialized || !thread ||
+            thread->state != Scheduler::ThreadState::Ready ||
+            thread->in_ready_queue || thread->next_ready ||
+            queue.count >= Scheduler::MAX_READY_THREADS)
+        {
+            return false;
+        }
+
+        thread->next_ready = nullptr;
+        thread->in_ready_queue = true;
+        if (queue.tail)
+            queue.tail->next_ready = thread;
+        else
+            queue.head = thread;
+        queue.tail = thread;
+        ++queue.count;
+        return true;
+    }
+
+    static Scheduler::ThreadControlBlock* dequeue(ReadyQueue& queue)
+    {
+        if (!queue.initialized || !queue.head)
+            return nullptr;
+
+        Scheduler::ThreadControlBlock* const thread = queue.head;
+        queue.head = thread->next_ready;
+        if (!queue.head)
+            queue.tail = nullptr;
+
+        thread->next_ready = nullptr;
+        thread->in_ready_queue = false;
+        --queue.count;
+        return thread;
+    }
+
+    static bool initialize_thread_stack(
+        Scheduler::ThreadControlBlock* thread)
+    {
+        if (!thread || !thread->stack_base ||
+            thread->stack_size < 8 * sizeof(uintptr_t) ||
+            thread->stack_base > UINTPTR_MAX - thread->stack_size)
+        {
+            return false;
+        }
+
+        const uintptr_t stack_end =
+            (thread->stack_base + thread->stack_size) &
+            ~static_cast<uintptr_t>(0xF);
+        if (stack_end < thread->stack_base + 8 * sizeof(uintptr_t))
+            return false;
+
+        /* Six saved registers, a trampoline address, and 8-byte stack padding. */
+        uintptr_t* const frame = reinterpret_cast<uintptr_t*>(
+            stack_end - 8 * sizeof(uintptr_t));
+        for (size_t index = 0; index < 6; ++index)
+            frame[index] = 0;
+        frame[6] = reinterpret_cast<uintptr_t>(&heartos_thread_trampoline);
+        frame[7] = 0;
+        thread->saved_stack_pointer = reinterpret_cast<uintptr_t>(frame);
+        return true;
+    }
+
+    static bool cleanup_thread_pool()
+    {
+        while (dequeue(ready_queue))
+        {
+        }
+
+        bool succeeded = true;
+        for (size_t index = 0; index < Scheduler::MAX_KERNEL_THREADS; ++index)
+        {
+            Scheduler::ThreadControlBlock* const thread = &thread_pool[index];
+            if (thread->state == Scheduler::ThreadState::Unused)
+                continue;
+
+            if (thread->in_ready_queue)
+            {
+                succeeded = false;
+                continue;
+            }
+            if (thread->stack_base &&
+                !Memory::Heap::free(
+                    reinterpret_cast<void*>(thread->stack_base)))
+            {
+                succeeded = false;
+                continue;
+            }
+            clear_thread(thread);
+        }
+        return succeeded && ready_queue.count == 0;
+    }
+}
+
+namespace
+{
+    volatile uint64_t context_test_order[6];
+    volatile uint64_t context_test_order_count;
+    uint64_t context_test_thread_a_id = 1;
+    uint64_t context_test_thread_b_id = 2;
+
+    static void context_test_thread(void* argument)
+    {
+        const uint64_t id = *static_cast<const uint64_t*>(argument);
+        for (size_t iteration = 0; iteration < 3; ++iteration)
+        {
+            const uint64_t index = context_test_order_count;
+            if (index < 6)
+                context_test_order[index] = id;
+            context_test_order_count = index + 1;
+            Scheduler::yield();
+        }
+    }
+}
+
+namespace Scheduler
+{
+    bool initialize()
+    {
+        if (ready_queue.initialized)
+            return ready_queue.head == nullptr &&
+                   ready_queue.tail == nullptr && ready_queue.count == 0;
+
+        ready_queue.head = nullptr;
+        ready_queue.tail = nullptr;
+        ready_queue.count = 0;
+        ready_queue.initialized = true;
+        return true;
+    }
+
+    bool enqueue_ready(ThreadControlBlock* thread)
+    {
+        return enqueue(ready_queue, thread);
+    }
+
+    ThreadControlBlock* dequeue_ready()
+    {
+        return dequeue(ready_queue);
+    }
+
+    uint64_t ready_count()
+    {
+        return ready_queue.count;
+    }
+
+    bool self_test()
+    {
+        if (!ready_queue.initialized || ready_queue.head ||
+            ready_queue.tail || ready_queue.count != 0)
+        {
+            return false;
+        }
+
+        ReadyQueue test_queue{};
+        test_queue.initialized = true;
+        ThreadControlBlock threads[MAX_READY_THREADS + 1];
+        bool passed = dequeue(test_queue) == nullptr;
+
+        for (size_t index = 0; index < MAX_READY_THREADS + 1; ++index)
+        {
+            clear_thread(&threads[index]);
+            threads[index].id = index + 1;
+            threads[index].state = ThreadState::Ready;
+        }
+
+        passed = !enqueue(test_queue, nullptr) && passed;
+        threads[MAX_READY_THREADS].state = ThreadState::Unused;
+        passed = !enqueue(test_queue, &threads[MAX_READY_THREADS]) && passed;
+        threads[MAX_READY_THREADS].state = ThreadState::Ready;
+        for (size_t index = 0; index < MAX_READY_THREADS; ++index)
+            passed = enqueue(test_queue, &threads[index]) && passed;
+
+        passed = test_queue.count == MAX_READY_THREADS && passed;
+        passed = !enqueue(test_queue, &threads[0]) && passed;
+        passed = !enqueue(test_queue, &threads[MAX_READY_THREADS]) && passed;
+
+        for (size_t index = 0; index < MAX_READY_THREADS; ++index)
+        {
+            ThreadControlBlock* const thread = dequeue(test_queue);
+            passed = thread == &threads[index] && passed;
+            if (thread)
+                passed = !thread->in_ready_queue &&
+                         thread->next_ready == nullptr && passed;
+        }
+
+        passed = test_queue.count == 0 && test_queue.head == nullptr &&
+                 test_queue.tail == nullptr && passed;
+
+        /* A dequeued thread can be queued again once it is marked ready. */
+        passed = enqueue(test_queue, &threads[0]) && passed;
+        passed = dequeue(test_queue) == &threads[0] && passed;
+        passed = dequeue(test_queue) == nullptr && passed;
+
+        /* Leave no stack-backed test TCB linked, even if an assertion failed. */
+        while (dequeue(test_queue))
+        {
+        }
+
+        for (size_t index = 0; index < MAX_READY_THREADS + 1; ++index)
+            passed = !threads[index].in_ready_queue &&
+                     threads[index].next_ready == nullptr && passed;
+
+        return passed;
+    }
+
+    bool create_kernel_thread(ThreadEntry entry, void* argument)
+    {
+        if (!ready_queue.initialized || !entry || current_thread ||
+            ready_queue.count >= MAX_KERNEL_THREADS)
+        {
+            return false;
+        }
+
+        ThreadControlBlock* thread = nullptr;
+        for (size_t index = 0; index < MAX_KERNEL_THREADS; ++index)
+        {
+            if (thread_pool[index].state == ThreadState::Unused)
+            {
+                thread = &thread_pool[index];
+                break;
+            }
+        }
+        if (!thread)
+            return false;
+
+        void* const stack = Memory::Heap::allocate(KERNEL_THREAD_STACK_SIZE);
+        if (!stack)
+            return false;
+
+        clear_thread(thread);
+        thread->id = next_thread_id++;
+        thread->state = ThreadState::Ready;
+        thread->stack_base = reinterpret_cast<uintptr_t>(stack);
+        thread->stack_size = KERNEL_THREAD_STACK_SIZE;
+        thread->entry = entry;
+        thread->argument = argument;
+
+        if (!initialize_thread_stack(thread) || !enqueue(ready_queue, thread))
+        {
+            Memory::Heap::free(stack);
+            clear_thread(thread);
+            return false;
+        }
+        return true;
+    }
+
+    void yield()
+    {
+        ThreadControlBlock* const previous = current_thread;
+        if (!previous || previous->state != ThreadState::Running)
+            return;
+
+        ThreadControlBlock* const next = dequeue(ready_queue);
+        if (!next)
+            return;
+
+        previous->state = ThreadState::Ready;
+        if (!enqueue(ready_queue, previous))
+        {
+            previous->state = ThreadState::Running;
+            enqueue(ready_queue, next);
+            return;
+        }
+
+        next->state = ThreadState::Running;
+        current_thread = next;
+        heartos_context_switch(&previous->saved_stack_pointer,
+                               next->saved_stack_pointer);
+    }
+
+    bool run_until_idle()
+    {
+        if (!ready_queue.initialized || current_thread)
+            return false;
+
+        ThreadControlBlock boot_thread;
+        clear_thread(&boot_thread);
+        boot_thread.state = ThreadState::Running;
+        current_thread = &boot_thread;
+
+        while (ready_queue.count != 0)
+            yield();
+
+        current_thread = nullptr;
+        boot_thread.state = ThreadState::Unused;
+        return ready_queue.head == nullptr && ready_queue.tail == nullptr &&
+               cleanup_thread_pool();
+    }
+
+    bool context_switch_self_test()
+    {
+        if (!ready_queue.initialized || ready_queue.head || ready_queue.tail ||
+            ready_queue.count != 0 || current_thread)
+        {
+            return false;
+        }
+
+        context_test_order_count = 0;
+        for (size_t index = 0; index < 6; ++index)
+            context_test_order[index] = 0;
+
+        bool passed = create_kernel_thread(context_test_thread,
+                                           &context_test_thread_a_id);
+        if (passed)
+        {
+            passed = create_kernel_thread(context_test_thread,
+                                          &context_test_thread_b_id);
+        }
+
+        if (passed)
+            passed = run_until_idle();
+
+        static const uint64_t expected_order[] = {1, 2, 1, 2, 1, 2};
+        passed = context_test_order_count == 6 && passed;
+        for (size_t index = 0; index < 6; ++index)
+            passed = context_test_order[index] == expected_order[index] &&
+                     passed;
+
+        return cleanup_thread_pool() && passed;
+    }
+}
+
+extern "C" [[noreturn]] void __attribute__((sysv_abi))
+    heartos_thread_trampoline()
+{
+    Scheduler::ThreadControlBlock* const finished = current_thread;
+    if (!finished || !finished->entry)
+    {
+        for (;;)
+            __asm__ __volatile__("cli; hlt");
+    }
+
+    finished->entry(finished->argument);
+    finished->state = Scheduler::ThreadState::Exited;
+
+    Scheduler::ThreadControlBlock* const next = dequeue(ready_queue);
+    if (!next)
+    {
+        for (;;)
+            __asm__ __volatile__("cli; hlt");
+    }
+
+    next->state = Scheduler::ThreadState::Running;
+    current_thread = next;
+    heartos_context_switch(&finished->saved_stack_pointer,
+                           next->saved_stack_pointer);
+
+    for (;;)
+        __asm__ __volatile__("cli; hlt");
+}
