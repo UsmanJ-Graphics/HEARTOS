@@ -20,7 +20,7 @@ struct ExceptionFrame
 extern "C" void (*isr_stub_table[32])();
 extern "C" void (*irq_stub_table[16])();
 extern "C" void isr_255();
-extern "C" void user_test_interrupt_stub();
+extern "C" void user_syscall_interrupt_stub();
 extern "C" [[noreturn]] void __attribute__((sysv_abi))
     exception_dispatch(const ExceptionFrame* frame);
 extern "C" void __attribute__((sysv_abi))
@@ -205,13 +205,13 @@ namespace Interrupts
         return true;
     }
 
-    bool install_user_test_gate()
+    bool install_user_syscall_gate()
     {
         if (!idt_initialized)
             return false;
 
-        /* Present 64-bit interrupt gate with DPL=3 for the ring-3 test only. */
-        set_gate(0x80, user_test_interrupt_stub, 0xEE);
+        /* Present 64-bit interrupt gate with DPL=3 for ring-3 syscalls. */
+        set_gate(0x80, user_syscall_interrupt_stub, 0xEE);
         return true;
     }
 

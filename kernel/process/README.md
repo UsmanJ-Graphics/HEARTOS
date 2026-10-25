@@ -28,21 +28,26 @@ activates the next thread's root and points TSS.RSP0 at its separate privilege
 stack before switching contexts. Each thread keeps a normal kernel execution
 stack as well, so a ring-3 interrupt cannot overwrite suspended kernel frames.
 A startup test switches between two cloned roots and checks both the active
-root and TSS stack. This is groundwork for user processes;
-scheduled ring-3 execution is still a follow-up. Startup tests cover context
+root and TSS stack. Startup tests cover context
 switching, address-space/TSS switching, blocking, runtime creation/reaping,
 join, and timer preemption on the UEFI path, which provides the heap for thread
-stacks. The UEFI startup checks also run the ring-3 syscall test as a scheduled
-kernel thread in its own cloned address space. This verifies scheduled user-mode
-entry and return, but does not yet provide a general user-process API or ELF
-loader. SMP scheduling and ISR mutex use remain unsupported. The mutex waits by
+stacks. The UEFI startup checks run ring-3 syscall tests and a minimal user
+process in its own address space. Callers must map code and stack pages
+themselves; an ELF loader is not provided. SMP scheduling and ISR mutex use
+remain unsupported. The mutex waits by
 yielding, so its owner must remain runnable and eventually unlock.
 
-`process.hpp` and `process.cpp` add a fixed process table. Each process has one
-joinable kernel thread, a PID, a parent PID, an address-space root, state, and
-exit code. Creating a process clones the current kernel mappings; the scheduler
-runs its thread under that root, and the parent destroys the root after wait
-joins the process. Children can be waited on only by their recorded parent.
-Generic kernel threads belong to the system process (PID 0). Process entries
-still execute in ring 0; user-mode process startup and loading executable images
-remain future work.
+`process.hpp` and `process.cpp` provide a fixed process table. Kernel processes
+have one joinable kernel thread, a PID, a parent PID, an address-space root,
+state, and exit code. The initial user-process API accepts an address space
+with caller-mapped ring-3 entry and stack pages, transfers ownership on
+successful creation, and reclaims page tables after the parent waits. User code
+can exit through syscall 2 (`EXIT`); its status becomes the process wait result.
+Children can be waited on only by their recorded parent. Generic kernel threads
+belong to the system process (PID 0).
+
+This is an early user-process foundation, not an ELF loader: callers must map
+the image and stack themselves. Only one user process may exist at a time while
+the ring-3 return trampoline uses a shared saved kernel context. Startup covers
+a user process that exits with a status and verifies that wait restores the
+parent address space. SMP and simultaneous user processes remain unsupported.

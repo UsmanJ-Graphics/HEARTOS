@@ -38,6 +38,9 @@ namespace Memory
         bool translate_in_address_space(const AddressSpace* address_space,
                                        uint64_t virtual_address,
                                        uint64_t* physical_address);
+        bool translate_user_in_address_space(
+            const AddressSpace* address_space, uint64_t virtual_address,
+            uint64_t* physical_address, bool require_writable = false);
         uint64_t active_root();
         bool address_space_self_test();
         bool user_mapping_self_test();

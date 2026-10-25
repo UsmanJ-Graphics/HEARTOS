@@ -71,6 +71,8 @@ namespace
         thread->privilege_stack_size = 0;
         thread->saved_stack_pointer = 0;
         thread->address_space_root = 0;
+        thread->user_exit_called = false;
+        thread->user_exit_code = 0;
         thread->entry = nullptr;
         thread->argument = nullptr;
         thread->next_ready = nullptr;
@@ -578,6 +580,27 @@ namespace Scheduler
         return (current_thread->privilege_stack_base +
                 current_thread->privilege_stack_size) &
                ~static_cast<uintptr_t>(0xFULL);
+    }
+
+    bool record_current_user_exit(int32_t exit_code)
+    {
+        if (!current_thread || current_thread->state != ThreadState::Running ||
+            current_thread->process_id == 0 || current_thread->user_exit_called)
+        {
+            return false;
+        }
+        current_thread->user_exit_code = exit_code;
+        current_thread->user_exit_called = true;
+        return true;
+    }
+
+    bool current_user_exit_code(int32_t* exit_code)
+    {
+        if (!current_thread || !current_thread->user_exit_called)
+            return false;
+        if (exit_code)
+            *exit_code = current_thread->user_exit_code;
+        return true;
     }
 
     bool self_test()

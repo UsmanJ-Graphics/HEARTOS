@@ -3,6 +3,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+namespace Memory { namespace Virtual { struct AddressSpace; } }
+
 namespace Process
 {
     constexpr size_t MAX_PROCESSES = 16;
@@ -33,6 +35,10 @@ namespace Process
     /* Clones the active kernel mappings; requires virtual memory initialized. */
     bool create_kernel_process(Entry entry, void* argument,
                               uint64_t* process_id);
+    /* Launches mapped ring-3 code. Success transfers address-space ownership. */
+    bool create_user_process(Memory::Virtual::AddressSpace* address_space,
+                             uint64_t user_entry, uint64_t user_stack_top,
+                             uint64_t* process_id);
     bool wait_for_process(uint64_t process_id, int32_t* exit_code = nullptr);
     bool get_info(uint64_t process_id, ProcessInfo* info);
     uint64_t current_id();

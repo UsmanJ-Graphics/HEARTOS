@@ -2,6 +2,10 @@
 
 #include "scheduler.hpp"
 #include "../memory/virtual.hpp"
+#include "../memory/physical.hpp"
+#include "../cpu/user_mode.hpp"
+#include "../interrupts/interrupts.hpp"
+#include "../syscall/syscall.hpp"
 
 namespace
 {
@@ -15,7 +19,21 @@ namespace
         int32_t exit_code;
         Process::Entry entry;
         void* argument;
+        bool user_mode;
+        uint64_t user_entry;
+        uint64_t user_stack_top;
         bool wait_claimed;
+    };
+
+    constexpr uint64_t USER_CODE_ADDRESS = 0x4000000000ULL;
+    constexpr uint64_t USER_STACK_ADDRESS = 0x4000002000ULL;
+    constexpr int32_t USER_TEST_EXIT_CODE = 0xBEEF;
+    const uint8_t user_exit_test_code[] = {
+        0x48, 0xB8, static_cast<uint8_t>(Syscall::EXIT & 0xFF),
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x48, 0xBF, 0xEF, 0xBE, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0xCD, 0x80,
+        0x0F, 0x0B
     };
 
     ProcessControlBlock processes[Process::MAX_PROCESSES];
@@ -56,6 +74,9 @@ namespace
         process->exit_code = 0;
         process->entry = nullptr;
         process->argument = nullptr;
+        process->user_mode = false;
+        process->user_entry = 0;
+        process->user_stack_top = 0;
         process->wait_claimed = false;
     }
 
@@ -90,9 +111,22 @@ namespace
         ProcessControlBlock* const process =
             static_cast<ProcessControlBlock*>(argument);
         if (!process || process->state == Process::State::Unused ||
-            !process->entry)
+            (!process->entry && !process->user_mode))
         {
             Scheduler::exit_current_thread(-1);
+        }
+
+        if (process->user_mode)
+        {
+            Cpu::enter_user_mode(process->user_entry,
+                                 process->user_stack_top);
+            int32_t user_exit_code = -1;
+            Scheduler::current_user_exit_code(&user_exit_code);
+            const uint64_t flags = save_and_disable_interrupts();
+            process->exit_code = user_exit_code;
+            process->state = Process::State::Exited;
+            restore_interrupts(flags);
+            Scheduler::exit_current_thread(user_exit_code);
         }
 
         const Process::Entry entry = process->entry;
@@ -114,6 +148,8 @@ namespace
     volatile bool process_test_parent_root_restored;
     volatile bool process_test_process_info_valid;
     volatile int32_t process_test_exit_code;
+    volatile bool process_test_user_process_passed;
+    volatile bool process_test_user_process_info_valid;
     uint64_t process_test_parent_root;
 
     static int32_t process_test_child(void*)
@@ -155,6 +191,70 @@ namespace
         process_test_exit_code = exit_code;
         process_test_duplicate_wait_rejected = process_test_wait_succeeded &&
             !Process::wait_for_process(child_process_id, nullptr);
+
+        if (!process_test_wait_succeeded || !process_test_parent_root_restored)
+            return;
+
+        const uint64_t original_free_pages =
+            Memory::Physical::available_pages();
+        Memory::Virtual::AddressSpace user_space{};
+        const bool user_space_created =
+            Memory::Virtual::create_address_space(&user_space);
+        const uint64_t code_page = user_space_created
+            ? Memory::Physical::allocate_page() : 0;
+        const uint64_t stack_page = code_page
+            ? Memory::Physical::allocate_page() : 0;
+        if (code_page)
+        {
+            volatile uint8_t* const destination =
+                reinterpret_cast<volatile uint8_t*>(
+                    static_cast<uintptr_t>(code_page));
+            for (size_t index = 0; index < sizeof(user_exit_test_code); ++index)
+                destination[index] = user_exit_test_code[index];
+        }
+
+        const bool code_mapped = user_space_created && code_page &&
+            Memory::Virtual::map_user_page(&user_space, USER_CODE_ADDRESS,
+                                            code_page, false);
+        const bool stack_mapped = code_mapped && stack_page &&
+            Memory::Virtual::map_user_page(&user_space, USER_STACK_ADDRESS,
+                                            stack_page, true);
+        uint64_t user_process_id = 0;
+        const bool user_created = stack_mapped &&
+            Process::create_user_process(
+                &user_space, USER_CODE_ADDRESS,
+                USER_STACK_ADDRESS + Memory::Virtual::PAGE_SIZE,
+                &user_process_id);
+        Process::ProcessInfo user_info{};
+        process_test_user_process_info_valid = user_created &&
+            user_space.root_physical_address == 0 &&
+            Process::get_info(user_process_id, &user_info) &&
+            user_info.id == user_process_id && user_info.parent_id == 0 &&
+            user_info.address_space_root != process_test_parent_root;
+        int32_t user_exit_code = -1;
+        const bool user_waited = user_created && Process::wait_for_process(
+            user_process_id, &user_exit_code);
+        process_test_user_process_passed = user_waited &&
+            process_test_user_process_info_valid &&
+            user_exit_code == USER_TEST_EXIT_CODE &&
+            Memory::Virtual::active_root() == process_test_parent_root &&
+            Memory::Physical::available_pages() == original_free_pages;
+
+        if (!user_created)
+        {
+            if (stack_mapped)
+                Memory::Virtual::unmap_user_page(&user_space,
+                                                  USER_STACK_ADDRESS);
+            if (code_mapped)
+                Memory::Virtual::unmap_user_page(&user_space,
+                                                  USER_CODE_ADDRESS);
+            if (user_space.root_physical_address)
+                Memory::Virtual::destroy_address_space(&user_space);
+        }
+        if (stack_page)
+            Memory::Physical::free_page(stack_page);
+        if (code_page)
+            Memory::Physical::free_page(code_page);
     }
 }
 
@@ -236,6 +336,76 @@ namespace Process
         process->main_thread_id = thread_id;
         process->state = State::Ready;
         *process_id = process->id;
+        restore_interrupts(flags);
+        return true;
+    }
+
+    bool create_user_process(Memory::Virtual::AddressSpace* address_space,
+                             uint64_t user_entry, uint64_t user_stack_top,
+                             uint64_t* process_id)
+    {
+        if (process_id)
+            *process_id = 0;
+        if (!process_table_initialized || !address_space ||
+            !address_space->root_physical_address || !process_id ||
+            user_stack_top == 0 ||
+            !Interrupts::install_user_syscall_gate())
+        {
+            return false;
+        }
+
+        uint64_t ignored_physical_address = 0;
+        if (!Memory::Virtual::translate_user_in_address_space(
+                address_space, user_entry, &ignored_physical_address) ||
+            !Memory::Virtual::translate_user_in_address_space(
+                address_space, user_stack_top - 1,
+                &ignored_physical_address, true))
+        {
+            return false;
+        }
+
+        const uint64_t flags = save_and_disable_interrupts();
+        ProcessControlBlock* process = nullptr;
+        bool another_user_process_exists = false;
+        for (size_t index = 0; index < MAX_PROCESSES; ++index)
+        {
+            if (processes[index].user_mode &&
+                processes[index].state != State::Unused)
+                another_user_process_exists = true;
+            if (processes[index].state == State::Unused)
+            {
+                process = &processes[index];
+            }
+        }
+        if (!process || another_user_process_exists)
+        {
+            restore_interrupts(flags);
+            return false;
+        }
+
+        clear_process(process);
+        process->id = next_process_id++;
+        process->parent_id = Scheduler::current_process_id();
+        process->state = State::Starting;
+        process->address_space_root = address_space->root_physical_address;
+        process->user_mode = true;
+        process->user_entry = user_entry;
+        process->user_stack_top = user_stack_top;
+
+        uint64_t thread_id = 0;
+        if (!Scheduler::create_kernel_thread_in_address_space(
+                process_trampoline, process, process->id,
+                process->address_space_root, &thread_id, true))
+        {
+            clear_process(process);
+            restore_interrupts(flags);
+            return false;
+        }
+
+        process->main_thread_id = thread_id;
+        process->state = State::Ready;
+        *process_id = process->id;
+        address_space->root_physical_address = 0;
         restore_interrupts(flags);
         return true;
     }
@@ -347,6 +517,8 @@ namespace Process
         process_test_parent_root_restored = false;
         process_test_process_info_valid = false;
         process_test_exit_code = 0;
+        process_test_user_process_passed = false;
+        process_test_user_process_info_valid = false;
 
         bool passed = Scheduler::create_kernel_thread(
             process_test_driver, nullptr);
@@ -359,7 +531,8 @@ namespace Process
                  process_test_process_info_valid &&
                  process_test_child_identity_valid &&
                  process_test_parent_root_restored &&
-                 process_test_exit_code == 0x1234;
+                 process_test_exit_code == 0x1234 &&
+                 process_test_user_process_passed;
 
         const uint64_t flags = save_and_disable_interrupts();
         for (size_t index = 0; index < MAX_PROCESSES; ++index)

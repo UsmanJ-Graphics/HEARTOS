@@ -15,5 +15,5 @@ namespace Cpu
     /* Zero restores the firmware-independent bootstrap privilege stack. */
     bool set_kernel_stack_top(uint64_t stack_top);
     uint64_t kernel_stack_top();
-    void enter_user_mode_test(uint64_t entry, uint64_t stack_top);
+    void enter_user_mode(uint64_t entry, uint64_t stack_top);
 }

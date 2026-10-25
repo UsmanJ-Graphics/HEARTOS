@@ -72,7 +72,7 @@ namespace
         const ScheduledUserTest* const test =
             static_cast<const ScheduledUserTest*>(argument);
         if (test)
-            Cpu::enter_user_mode_test(test->entry, test->stack_top);
+            Cpu::enter_user_mode(test->entry, test->stack_top);
     }
 }
 
@@ -114,7 +114,7 @@ namespace Cpu
 
         bool trap_valid = false;
         bool returned_to_kernel = false;
-        const bool gate_ready = Interrupts::install_user_test_gate();
+        const bool gate_ready = Interrupts::install_user_syscall_gate();
         Syscall::reset_user_round_trip_test();
         ScheduledUserTest user_test = {
             USER_CODE_ADDRESS,

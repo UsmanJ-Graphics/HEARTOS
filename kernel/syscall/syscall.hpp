@@ -6,6 +6,7 @@ namespace Syscall
 {
     constexpr uint64_t GET_TICKS = 0;
     constexpr uint64_t WRITE = 1;
+    constexpr uint64_t EXIT = 2;
     constexpr uint64_t TEST_COMPLETE = 0xFFFFFFFFFFFFFFFEULL;
 
     void reset_user_round_trip_test();
@@ -13,5 +14,5 @@ namespace Syscall
     uint64_t user_round_trip_test_failures();
 }
 
-/* Returns nonzero only for the private test-completion call. */
+/* Returns nonzero when the syscall path must leave ring 3. */
 extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame);

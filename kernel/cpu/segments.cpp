@@ -2,8 +2,8 @@
 
 #include <stddef.h>
 
-extern "C" void heartos_enter_user_mode_test(uint64_t entry,
-                                               uint64_t stack_top);
+extern "C" void heartos_enter_user_mode(uint64_t entry,
+                                          uint64_t stack_top);
 
 namespace
 {
@@ -143,14 +143,14 @@ namespace Cpu
         return segments_initialized ? tss.rsp0 : 0;
     }
 
-    void enter_user_mode_test(uint64_t entry, uint64_t stack_top)
+    void enter_user_mode(uint64_t entry, uint64_t stack_top)
     {
         uint64_t saved_flags = 0;
         __asm__ __volatile__("pushfq; popq %0; cli"
                              : "=r"(saved_flags)
                              :
                              : "memory");
-        heartos_enter_user_mode_test(entry, stack_top);
+        heartos_enter_user_mode(entry, stack_top);
         if (saved_flags & (1ULL << 9))
             __asm__ __volatile__("sti" : : : "memory");
     }

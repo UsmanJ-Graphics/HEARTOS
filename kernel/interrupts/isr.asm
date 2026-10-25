@@ -3,11 +3,11 @@ BITS 64
 extern exception_dispatch
 extern irq_dispatch
 extern heartos_syscall_dispatch
-extern heartos_user_mode_test_returned
+extern heartos_user_mode_returned
 global isr_stub_table
 global isr_255
 global irq_stub_table
-global user_test_interrupt_stub
+global user_syscall_interrupt_stub
 
 section .text
 
@@ -60,11 +60,11 @@ ISR_ERROR    29
 ISR_ERROR    30
 ISR_NO_ERROR 31
 
-; Dedicated DPL3 software-interrupt path used by the privilege test.
-user_test_interrupt_stub:
+; Dedicated DPL3 software-interrupt path for user syscalls.
+user_syscall_interrupt_stub:
     push qword 0
     push qword 128
-    jmp near user_test_common
+    jmp near user_syscall_common
 
 ; Used for vectors without a dedicated handler, including unexpected IRQs.
 ISR_NO_ERROR 255
@@ -137,7 +137,7 @@ irq_common:
     add rsp, 16
     iretq
 
-user_test_common:
+user_syscall_common:
     cld
     push rax
     push rbx
@@ -162,7 +162,7 @@ user_test_common:
     mov rsp, r12
 
     test al, al
-    jnz .test_exit
+    jnz .syscall_exit
 
     pop r15
     pop r14
@@ -182,7 +182,7 @@ user_test_common:
     add rsp, 16
     iretq
 
-.test_exit:
+.syscall_exit:
     pop r15
     pop r14
     pop r13
@@ -199,9 +199,9 @@ user_test_common:
     pop rbx
     pop rax
     add rsp, 16
-    ; This test gate exits ring 3 rather than returning to user code. Discard
-    ; the privilege-change frame in the kernel trampoline.
-    jmp near heartos_user_mode_test_returned
+    ; EXIT and the private test-completion call leave ring 3 here. Discard the
+    ; privilege-change frame in the kernel trampoline.
+    jmp near heartos_user_mode_returned
 
 isr_common:
     cld

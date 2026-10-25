@@ -1,14 +1,14 @@
 BITS 64
 
-global heartos_enter_user_mode_test
-global heartos_user_mode_test_returned
+global heartos_enter_user_mode
+global heartos_user_mode_returned
 
 section .text
 
 extern heartos_user_mode_test_kernel_rsp
 
-heartos_enter_user_mode_test:
-    ; Keep the caller's kernel stack so the DPL3 test gate can return here.
+heartos_enter_user_mode:
+    ; Keep the caller's kernel stack so the DPL3 exit syscall can return here.
     mov [rel heartos_user_mode_test_kernel_rsp], rsp
     mov [rel heartos_user_mode_test_kernel_rbx], rbx
     mov [rel heartos_user_mode_test_kernel_rbp], rbp
@@ -21,12 +21,12 @@ heartos_enter_user_mode_test:
     ; Build an IRETQ frame for ring 3 (user data, RSP, RFLAGS, CS, RIP).
     push qword 0x23
     push rsi
-    push qword 0x02
+    push qword 0x202
     push qword 0x1B
     push rdi
     iretq
 
-heartos_user_mode_test_returned:
+heartos_user_mode_returned:
     mov rsp, [rel heartos_user_mode_test_kernel_rsp]
     mov rbx, [rel heartos_user_mode_test_kernel_rbx]
     mov rbp, [rel heartos_user_mode_test_kernel_rbp]

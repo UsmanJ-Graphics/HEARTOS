@@ -266,6 +266,37 @@ namespace
         *parent_entry = entry;
         return false;
     }
+
+    static bool free_owned_user_tables(volatile uint64_t* pdpt)
+    {
+        for (unsigned int pdpt_index = 0; pdpt_index < 512; ++pdpt_index)
+        {
+            const uint64_t pdpt_entry = pdpt[pdpt_index];
+            if (!(pdpt_entry & PRESENT) || !(pdpt_entry & OWNED_TABLE))
+                continue;
+            if (pdpt_entry & LARGE_PAGE)
+                return false;
+
+            volatile uint64_t* const pd = table_at(pdpt_entry);
+            for (unsigned int pd_index = 0; pd_index < 512; ++pd_index)
+            {
+                const uint64_t pd_entry = pd[pd_index];
+                if (!(pd_entry & PRESENT) || !(pd_entry & OWNED_TABLE))
+                    continue;
+                if (pd_entry & LARGE_PAGE)
+                    return false;
+
+                if (!Memory::Physical::free_page(pd_entry & ADDRESS_MASK))
+                    return false;
+                pd[pd_index] = 0;
+            }
+
+            if (!Memory::Physical::free_page(pdpt_entry & ADDRESS_MASK))
+                return false;
+            pdpt[pdpt_index] = 0;
+        }
+        return true;
+    }
 }
 
 namespace Memory
@@ -539,6 +570,9 @@ namespace Memory
                 return false;
 
             const uint64_t pdpt_address = kernel_entry & ADDRESS_MASK;
+            volatile uint64_t* const pdpt = table_at(pdpt_address);
+            if (!free_owned_user_tables(pdpt))
+                return false;
             if (!Memory::Physical::free_page(pdpt_address))
                 return false;
             root[0] = 0;
@@ -678,6 +712,58 @@ namespace Memory
                    address_space->root_physical_address &&
                    translate_root(address_space->root_physical_address,
                                   virtual_address, physical_address);
+        }
+
+        bool translate_user_in_address_space(
+            const AddressSpace* address_space, uint64_t virtual_address,
+            uint64_t* physical_address, bool require_writable)
+        {
+            if (!paging_initialized || !address_space ||
+                !address_space->root_physical_address ||
+                virtual_address < USER_MIN_ADDRESS ||
+                virtual_address >= USER_MAX_ADDRESS ||
+                !canonical(virtual_address))
+            {
+                return false;
+            }
+
+            const unsigned int pml4_index =
+                static_cast<unsigned int>((virtual_address >> 39) & 0x1FF);
+            const unsigned int pdpt_index =
+                static_cast<unsigned int>((virtual_address >> 30) & 0x1FF);
+            const unsigned int pd_index =
+                static_cast<unsigned int>((virtual_address >> 21) & 0x1FF);
+            const unsigned int pt_index =
+                static_cast<unsigned int>((virtual_address >> 12) & 0x1FF);
+
+            volatile uint64_t* const pml4 =
+                table_at(address_space->root_physical_address);
+            const uint64_t pml4_entry = pml4[pml4_index];
+            if (!(pml4_entry & PRESENT) || !(pml4_entry & USER_ACCESSIBLE) ||
+                (require_writable && !(pml4_entry & WRITABLE)))
+                return false;
+            volatile uint64_t* const pdpt = table_at(pml4_entry);
+            const uint64_t pdpt_entry = pdpt[pdpt_index];
+            if (!(pdpt_entry & PRESENT) || !(pdpt_entry & USER_ACCESSIBLE) ||
+                (require_writable && !(pdpt_entry & WRITABLE)) ||
+                (pdpt_entry & LARGE_PAGE))
+                return false;
+            volatile uint64_t* const pd = table_at(pdpt_entry);
+            const uint64_t pd_entry = pd[pd_index];
+            if (!(pd_entry & PRESENT) || !(pd_entry & USER_ACCESSIBLE) ||
+                (require_writable && !(pd_entry & WRITABLE)) ||
+                (pd_entry & LARGE_PAGE))
+                return false;
+            volatile uint64_t* const pt = table_at(pd_entry);
+            const uint64_t pt_entry = pt[pt_index];
+            if (!(pt_entry & PRESENT) || !(pt_entry & USER_ACCESSIBLE) ||
+                (require_writable && !(pt_entry & WRITABLE)))
+                return false;
+
+            if (physical_address)
+                *physical_address = (pt_entry & ADDRESS_MASK) |
+                                    (virtual_address & (PAGE_SIZE - 1));
+            return true;
         }
 
         uint64_t active_root()

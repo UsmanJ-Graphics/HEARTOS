@@ -3,6 +3,7 @@
 #include "../interrupts/interrupts.hpp"
 #include "../memory/virtual.hpp"
 #include "../drivers/serial.hpp"
+#include "../process/scheduler.hpp"
 
 namespace
 {
@@ -83,6 +84,18 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         user_test_write_passed = argument2 != 0;
         number = argument2;
         return 0;
+    }
+
+    if (number == Syscall::EXIT)
+    {
+        if (argument1 > UINT32_MAX ||
+            !Scheduler::record_current_user_exit(
+                static_cast<int32_t>(static_cast<uint32_t>(argument1))))
+        {
+            number = EINVAL_VALUE;
+            return 0;
+        }
+        return 1;
     }
 
     if (number == Syscall::TEST_COMPLETE)
