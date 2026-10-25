@@ -19,7 +19,7 @@ namespace Scheduler
 
     using ThreadEntry = void (*)(void* argument);
 
-    /* Single-core cooperative mutex; this is not SMP or IRQ safe. */
+    /* Single-core thread mutex; do not acquire it from an ISR or another CPU. */
     struct Mutex
     {
         bool locked;
@@ -46,6 +46,7 @@ namespace Scheduler
     uint64_t ready_count();
     bool create_kernel_thread(ThreadEntry entry, void* argument);
     void yield();
+    void on_timer_tick();
     bool run_until_idle();
     void mutex_initialize(Mutex* mutex);
     bool mutex_lock(Mutex* mutex);
@@ -54,4 +55,5 @@ namespace Scheduler
     /* Queue and cooperative context-switch checks used during kernel startup. */
     bool self_test();
     bool context_switch_self_test();
+    bool timer_preemption_self_test();
 }

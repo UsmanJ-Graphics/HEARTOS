@@ -3,6 +3,7 @@
 #include "../drivers/io.hpp"
 #include "../drivers/serial.hpp"
 #include "../drivers/keyboard.hpp"
+#include "../process/scheduler.hpp"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -215,6 +216,10 @@ extern "C" void __attribute__((sysv_abi))
         if (irq >= 8)
             outb(PIC_SLAVE_COMMAND, 0x20);
         outb(PIC_MASTER_COMMAND, 0x20);
+
+        /* Acknowledge IRQ0 before a context switch suspends this handler. */
+        if (irq == 0)
+            Scheduler::on_timer_tick();
     }
 }
 

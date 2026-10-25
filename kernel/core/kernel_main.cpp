@@ -303,6 +303,18 @@ extern "C" void kmain(HeartOSBootInfo* boot)
         {
             Log::info("PIT timer interrupt self-test passed.");
             Log::hex("PIT timer ticks", Interrupts::timer_ticks());
+
+            const uint64_t pages_before_preemption_test =
+                Memory::Physical::available_pages();
+            bool preemption_test_passed =
+                Scheduler::timer_preemption_self_test();
+            preemption_test_passed = preemption_test_passed &&
+                Memory::Physical::available_pages() ==
+                    pages_before_preemption_test;
+            if (preemption_test_passed)
+                Log::info("PIT round-robin preemption self-test passed.");
+            else
+                Log::error("PIT round-robin preemption self-test failed.");
         }
         else
         {

@@ -12,9 +12,11 @@ their alternating execution order and stack cleanup. The same test exercises a
 cooperative mutex, including contention, recursive-lock rejection, and
 wrong-thread unlock rejection.
 
-The scheduler is cooperative: it does not switch from the PIT interrupt, and
-threads that do not yield can monopolize the CPU. The queue is single-core and
-has no locking. The context-switch self-test currently runs on the UEFI path,
-which provides the heap used for thread stacks. Preemptive scheduling and
-interrupt-safe or SMP synchronization remain future work. The current mutex
-waits by yielding, so its owner must remain runnable and must eventually unlock.
+While the scheduler is running, IRQ0 requests a round-robin switch after three
+PIT ticks. The scheduler protects its queue updates by disabling interrupts on
+the current CPU. The shell still runs as the bootstrap context and the scheduler
+currently runs bounded thread batches rather than managing a permanent set of
+kernel services. The context-switch and timer preemption tests run on the UEFI
+path, which provides the heap for thread stacks. SMP scheduling and ISR mutex
+use remain unsupported. The mutex waits by yielding, so its owner must remain
+runnable and eventually unlock.

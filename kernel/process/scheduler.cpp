@@ -1,6 +1,7 @@
 #include "scheduler.hpp"
 
 #include "../memory/heap.hpp"
+#include "../interrupts/interrupts.hpp"
 
 extern "C" void __attribute__((sysv_abi)) heartos_context_switch(
     uintptr_t* previous_stack_pointer,
@@ -24,6 +25,32 @@ namespace
     Scheduler::ThreadControlBlock thread_pool[Scheduler::MAX_KERNEL_THREADS];
     Scheduler::ThreadControlBlock* current_thread = nullptr;
     uint64_t next_thread_id = 1;
+    volatile uint64_t scheduler_tick_count = 0;
+    uint32_t quantum_ticks = 0;
+
+    static uint64_t save_and_disable_interrupts()
+    {
+#if defined(HEARTOS_SCHEDULER_HOST_TEST)
+        return 1ULL << 9;
+#else
+        uint64_t flags = 0;
+        __asm__ __volatile__("pushfq; popq %0; cli"
+                             : "=r"(flags)
+                             :
+                             : "memory");
+        return flags;
+#endif
+    }
+
+    static void restore_interrupts(uint64_t flags)
+    {
+#if !defined(HEARTOS_SCHEDULER_HOST_TEST)
+        if (flags & (1ULL << 9))
+            __asm__ __volatile__("sti" : : : "memory");
+#else
+        (void)flags;
+#endif
+    }
 
     static void clear_thread(Scheduler::ThreadControlBlock* thread)
     {
@@ -143,6 +170,46 @@ namespace
     Scheduler::Mutex context_test_mutex;
     uint64_t context_test_thread_a_id = 1;
     uint64_t context_test_thread_b_id = 2;
+    volatile bool preempt_test_a_started;
+    volatile bool preempt_test_b_started;
+    volatile bool preempt_test_a_saw_b;
+    volatile bool preempt_test_b_saw_a;
+
+    static void preempt_test_thread_a(void*)
+    {
+        const uint64_t start_tick = scheduler_tick_count;
+        preempt_test_a_started = true;
+        uint64_t spins = 0;
+        while (!preempt_test_b_started &&
+               scheduler_tick_count - start_tick < 25 &&
+               spins < 100000000ULL)
+        {
+            __asm__ __volatile__("pause");
+            ++spins;
+#if defined(HEARTOS_SCHEDULER_HOST_TEST)
+            Scheduler::on_timer_tick();
+#endif
+        }
+        preempt_test_a_saw_b = preempt_test_b_started;
+    }
+
+    static void preempt_test_thread_b(void*)
+    {
+        const uint64_t start_tick = scheduler_tick_count;
+        preempt_test_b_started = true;
+        uint64_t spins = 0;
+        while (!preempt_test_a_started &&
+               scheduler_tick_count - start_tick < 25 &&
+               spins < 100000000ULL)
+        {
+            __asm__ __volatile__("pause");
+            ++spins;
+#if defined(HEARTOS_SCHEDULER_HOST_TEST)
+            Scheduler::on_timer_tick();
+#endif
+        }
+        preempt_test_b_saw_a = preempt_test_a_started;
+    }
 
     static void context_test_thread(void* argument)
     {
@@ -320,19 +387,28 @@ namespace Scheduler
 
     void yield()
     {
+        const uint64_t saved_flags = save_and_disable_interrupts();
+        quantum_ticks = 0;
         ThreadControlBlock* const previous = current_thread;
         if (!previous || previous->state != ThreadState::Running)
+        {
+            restore_interrupts(saved_flags);
             return;
+        }
 
         ThreadControlBlock* const next = dequeue(ready_queue);
         if (!next)
+        {
+            restore_interrupts(saved_flags);
             return;
+        }
 
         previous->state = ThreadState::Ready;
         if (!enqueue(ready_queue, previous))
         {
             previous->state = ThreadState::Running;
             enqueue(ready_queue, next);
+            restore_interrupts(saved_flags);
             return;
         }
 
@@ -340,6 +416,24 @@ namespace Scheduler
         current_thread = next;
         heartos_context_switch(&previous->saved_stack_pointer,
                                next->saved_stack_pointer);
+        restore_interrupts(saved_flags);
+    }
+
+    void on_timer_tick()
+    {
+        ++scheduler_tick_count;
+        if (!current_thread || current_thread->state != ThreadState::Running ||
+            !ready_queue.head)
+        {
+            quantum_ticks = 0;
+            return;
+        }
+
+        if (++quantum_ticks >= 3)
+        {
+            quantum_ticks = 0;
+            yield();
+        }
     }
 
     bool run_until_idle()
@@ -365,39 +459,57 @@ namespace Scheduler
     {
         if (!mutex)
             return;
+        const uint64_t saved_flags = save_and_disable_interrupts();
         mutex->locked = false;
         mutex->owner_id = 0;
+        restore_interrupts(saved_flags);
     }
 
     bool mutex_lock(Mutex* mutex)
     {
-        if (!mutex || !current_thread)
+        if (!mutex)
             return false;
 
-        while (mutex->locked)
+        for (;;)
         {
-            if (mutex->owner_id == current_thread->id || !ready_queue.head)
+            const uint64_t saved_flags = save_and_disable_interrupts();
+            if (!current_thread)
+            {
+                restore_interrupts(saved_flags);
+                return false;
+            }
+            if (!mutex->locked)
+            {
+                mutex->locked = true;
+                mutex->owner_id = current_thread->id;
+                restore_interrupts(saved_flags);
+                return true;
+            }
+
+            const bool cannot_wait = mutex->owner_id == current_thread->id ||
+                                     !ready_queue.head;
+            restore_interrupts(saved_flags);
+            if (cannot_wait)
                 return false;
             yield();
-            if (!current_thread)
-                return false;
         }
-
-        mutex->locked = true;
-        mutex->owner_id = current_thread->id;
-        return true;
     }
 
     bool mutex_unlock(Mutex* mutex)
     {
-        if (!mutex || !current_thread || !mutex->locked ||
+        if (!mutex)
+            return false;
+        const uint64_t saved_flags = save_and_disable_interrupts();
+        if (!current_thread || !mutex->locked ||
             mutex->owner_id != current_thread->id)
         {
+            restore_interrupts(saved_flags);
             return false;
         }
 
         mutex->owner_id = 0;
         mutex->locked = false;
+        restore_interrupts(saved_flags);
         return true;
     }
 
@@ -439,11 +551,40 @@ namespace Scheduler
 
         return cleanup_thread_pool() && passed;
     }
+
+    bool timer_preemption_self_test()
+    {
+        if (!ready_queue.initialized || ready_queue.head || ready_queue.tail ||
+            ready_queue.count != 0 || current_thread)
+        {
+            return false;
+        }
+
+        preempt_test_a_started = false;
+        preempt_test_b_started = false;
+        preempt_test_a_saw_b = false;
+        preempt_test_b_saw_a = false;
+        quantum_ticks = 0;
+
+        bool passed = create_kernel_thread(preempt_test_thread_a, nullptr);
+        if (passed)
+            passed = create_kernel_thread(preempt_test_thread_b, nullptr);
+        if (passed)
+            passed = run_until_idle();
+
+        passed = passed && preempt_test_a_started && preempt_test_b_started &&
+                 preempt_test_a_saw_b && preempt_test_b_saw_a;
+        quantum_ticks = 0;
+        return cleanup_thread_pool() && passed;
+    }
 }
 
 extern "C" [[noreturn]] void __attribute__((sysv_abi))
-    heartos_thread_trampoline()
+heartos_thread_trampoline()
 {
+#if !defined(HEARTOS_SCHEDULER_HOST_TEST)
+    __asm__ __volatile__("sti" : : : "memory");
+#endif
     Scheduler::ThreadControlBlock* const finished = current_thread;
     if (!finished || !finished->entry)
     {
@@ -452,6 +593,7 @@ extern "C" [[noreturn]] void __attribute__((sysv_abi))
     }
 
     finished->entry(finished->argument);
+    save_and_disable_interrupts();
     finished->state = Scheduler::ThreadState::Exited;
 
     Scheduler::ThreadControlBlock* const next = dequeue(ready_queue);
