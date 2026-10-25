@@ -16,9 +16,10 @@ While the scheduler is running, IRQ0 requests a round-robin switch after three
 PIT ticks. The scheduler protects its queue updates by disabling interrupts on
 the current CPU. On UEFI, the command shell now runs as a kernel thread; BIOS
 still runs the shell directly. The scheduler accepts a prepared thread batch
-before starting and does not yet support runtime thread creation. Threads can
+before starting. A running kernel thread can create another kernel thread;
+completed thread stacks are reclaimed on a later creation request. Threads can
 block and be woken by an interrupt; the shell uses this to sleep while its
-keyboard queue is empty. The context-switch, blocking, and timer preemption
-tests run on the UEFI path, which provides the heap for thread stacks. SMP
-scheduling and ISR mutex use remain unsupported. The mutex waits by yielding,
-so its owner must remain runnable and eventually unlock.
+keyboard queue is empty. The context-switch, blocking, runtime-creation, and
+timer preemption tests run on the UEFI path, which provides the heap for thread
+stacks. SMP scheduling and ISR mutex use remain unsupported. The mutex waits by
+yielding, so its owner must remain runnable and eventually unlock.

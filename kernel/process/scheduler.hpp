@@ -45,6 +45,7 @@ namespace Scheduler
     bool enqueue_ready(ThreadControlBlock* thread);
     ThreadControlBlock* dequeue_ready();
     uint64_t ready_count();
+    /* Call from kernel thread context or before scheduling starts, never an ISR. */
     bool create_kernel_thread(ThreadEntry entry, void* argument);
     void yield();
     bool block_current();
@@ -61,5 +62,6 @@ namespace Scheduler
     bool self_test();
     bool context_switch_self_test();
     bool blocking_self_test();
+    bool runtime_thread_self_test();
     bool timer_preemption_self_test();
 }

@@ -304,6 +304,18 @@ extern "C" void kmain(HeartOSBootInfo* boot)
             Log::info("Kernel thread block/wakeup self-test passed.");
         else
             Log::error("Kernel thread block/wakeup self-test failed.");
+
+        const uint64_t pages_before_runtime_thread_test =
+            Memory::Physical::available_pages();
+        bool runtime_thread_test_passed =
+            Scheduler::runtime_thread_self_test();
+        runtime_thread_test_passed = runtime_thread_test_passed &&
+            Memory::Physical::available_pages() ==
+                pages_before_runtime_thread_test;
+        if (runtime_thread_test_passed)
+            Log::info("Runtime kernel thread creation self-test passed.");
+        else
+            Log::error("Runtime kernel thread creation self-test failed.");
     }
 
     if (Interrupts::start_timer(100))

@@ -168,6 +168,27 @@ namespace
         }
         return succeeded && ready_queue.count == 0;
     }
+
+    static void reap_exited_threads()
+    {
+        for (size_t index = 0; index < Scheduler::MAX_KERNEL_THREADS; ++index)
+        {
+            Scheduler::ThreadControlBlock* const thread = &thread_pool[index];
+            if (thread == current_thread ||
+                thread->state != Scheduler::ThreadState::Exited ||
+                thread->in_ready_queue || thread->next_ready ||
+                thread->next_waiting)
+            {
+                continue;
+            }
+
+            if (!thread->stack_base || Memory::Heap::free(
+                    reinterpret_cast<void*>(thread->stack_base)))
+            {
+                clear_thread(thread);
+            }
+        }
+    }
 }
 
 namespace
@@ -186,6 +207,38 @@ namespace
     volatile bool block_test_waiter_started;
     volatile bool block_test_waiter_resumed;
     volatile bool block_test_waker_ran;
+    volatile bool runtime_test_parent_started;
+    volatile uint64_t runtime_test_child_count;
+    volatile bool runtime_test_spawn_succeeded;
+
+    constexpr uint64_t RUNTIME_TEST_CHILD_COUNT =
+        Scheduler::MAX_KERNEL_THREADS;
+
+    static void runtime_test_child(void*)
+    {
+        ++runtime_test_child_count;
+    }
+
+    static void runtime_test_parent(void*)
+    {
+        runtime_test_parent_started = true;
+        runtime_test_spawn_succeeded = true;
+        for (uint64_t index = 0; index < RUNTIME_TEST_CHILD_COUNT; ++index)
+        {
+            if (!Scheduler::create_kernel_thread(runtime_test_child, nullptr))
+            {
+                runtime_test_spawn_succeeded = false;
+                return;
+            }
+
+            Scheduler::yield();
+            if (runtime_test_child_count != index + 1)
+            {
+                runtime_test_spawn_succeeded = false;
+                return;
+            }
+        }
+    }
 
     static void preempt_test_thread_a(void*)
     {
@@ -375,11 +428,11 @@ namespace Scheduler
 
     bool create_kernel_thread(ThreadEntry entry, void* argument)
     {
-        if (!ready_queue.initialized || !entry || current_thread ||
-            ready_queue.count >= MAX_KERNEL_THREADS)
-        {
+        if (!ready_queue.initialized || !entry)
             return false;
-        }
+
+        const uint64_t saved_flags = save_and_disable_interrupts();
+        reap_exited_threads();
 
         ThreadControlBlock* thread = nullptr;
         for (size_t index = 0; index < MAX_KERNEL_THREADS; ++index)
@@ -391,11 +444,17 @@ namespace Scheduler
             }
         }
         if (!thread)
+        {
+            restore_interrupts(saved_flags);
             return false;
+        }
 
         void* const stack = Memory::Heap::allocate(KERNEL_THREAD_STACK_SIZE);
         if (!stack)
+        {
+            restore_interrupts(saved_flags);
             return false;
+        }
 
         clear_thread(thread);
         thread->id = next_thread_id++;
@@ -409,8 +468,10 @@ namespace Scheduler
         {
             Memory::Heap::free(stack);
             clear_thread(thread);
+            restore_interrupts(saved_flags);
             return false;
         }
+        restore_interrupts(saved_flags);
         return true;
     }
 
@@ -702,6 +763,29 @@ namespace Scheduler
 
         passed = passed && block_test_waiter_started &&
                  block_test_waiter_resumed && block_test_waker_ran &&
+                 !blocked_head && !blocked_tail;
+        return cleanup_thread_pool() && passed;
+    }
+
+    bool runtime_thread_self_test()
+    {
+        if (!ready_queue.initialized || ready_queue.head || ready_queue.tail ||
+            ready_queue.count != 0 || blocked_head || blocked_tail ||
+            current_thread)
+        {
+            return false;
+        }
+
+        runtime_test_parent_started = false;
+        runtime_test_child_count = 0;
+        runtime_test_spawn_succeeded = false;
+        bool passed = create_kernel_thread(runtime_test_parent, nullptr);
+        if (passed)
+            passed = run_until_idle();
+
+        passed = passed && runtime_test_parent_started &&
+                 runtime_test_child_count == RUNTIME_TEST_CHILD_COUNT &&
+                 runtime_test_spawn_succeeded &&
                  !blocked_head && !blocked_tail;
         return cleanup_thread_pool() && passed;
     }
