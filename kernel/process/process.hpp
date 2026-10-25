@@ -24,11 +24,13 @@ namespace Process
         uint64_t id;
         uint64_t parent_id;
         uint64_t main_thread_id;
+        uint64_t address_space_root;
         State state;
         int32_t exit_code;
     };
 
     bool initialize();
+    /* Clones the active kernel mappings; requires virtual memory initialized. */
     bool create_kernel_process(Entry entry, void* argument,
                               uint64_t* process_id);
     bool wait_for_process(uint64_t process_id, int32_t* exit_code = nullptr);

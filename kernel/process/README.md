@@ -39,8 +39,10 @@ loader. SMP scheduling and ISR mutex use remain unsupported. The mutex waits by
 yielding, so its owner must remain runnable and eventually unlock.
 
 `process.hpp` and `process.cpp` add a fixed process table. Each process has one
-joinable kernel thread, a PID, a parent PID, state, and exit code. Children can
-be waited on only by their recorded parent. Generic kernel threads belong to
-the system process (PID 0). This is kernel-only process management: processes
-still execute in ring 0 and share the current address space until user mode and
-per-process page tables are implemented.
+joinable kernel thread, a PID, a parent PID, an address-space root, state, and
+exit code. Creating a process clones the current kernel mappings; the scheduler
+runs its thread under that root, and the parent destroys the root after wait
+joins the process. Children can be waited on only by their recorded parent.
+Generic kernel threads belong to the system process (PID 0). Process entries
+still execute in ring 0; user-mode process startup and loading executable images
+remain future work.

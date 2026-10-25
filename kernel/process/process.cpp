@@ -1,6 +1,7 @@
 #include "process.hpp"
 
 #include "scheduler.hpp"
+#include "../memory/virtual.hpp"
 
 namespace
 {
@@ -9,6 +10,7 @@ namespace
         uint64_t id;
         uint64_t parent_id;
         uint64_t main_thread_id;
+        uint64_t address_space_root;
         Process::State state;
         int32_t exit_code;
         Process::Entry entry;
@@ -49,6 +51,7 @@ namespace
         process->id = 0;
         process->parent_id = 0;
         process->main_thread_id = 0;
+        process->address_space_root = 0;
         process->state = Process::State::Unused;
         process->exit_code = 0;
         process->entry = nullptr;
@@ -108,7 +111,10 @@ namespace
     volatile bool process_test_wait_succeeded;
     volatile bool process_test_duplicate_wait_rejected;
     volatile bool process_test_child_identity_valid;
+    volatile bool process_test_parent_root_restored;
+    volatile bool process_test_process_info_valid;
     volatile int32_t process_test_exit_code;
+    uint64_t process_test_parent_root;
 
     static int32_t process_test_child(void*)
     {
@@ -117,13 +123,16 @@ namespace
         Process::ProcessInfo info{};
         process_test_child_identity_valid = process_id != 0 &&
             Process::get_info(process_id, &info) &&
-            info.id == process_id && info.parent_id == 0;
+            info.id == process_id && info.parent_id == 0 &&
+            info.address_space_root == Memory::Virtual::active_root() &&
+            info.address_space_root != process_test_parent_root;
         return 0x1234;
     }
 
     static void process_test_driver(void*)
     {
         process_test_parent_ran = true;
+        process_test_parent_root = Memory::Virtual::active_root();
         uint64_t child_process_id = 0;
         if (!Process::create_kernel_process(process_test_child, nullptr,
                                             &child_process_id))
@@ -132,15 +141,17 @@ namespace
         }
 
         Process::ProcessInfo info{};
-        if (!Process::get_info(child_process_id, &info) ||
-            info.id != child_process_id || info.parent_id != 0)
-        {
-            return;
-        }
+        process_test_process_info_valid =
+            Process::get_info(child_process_id, &info) &&
+            info.id == child_process_id && info.parent_id == 0 &&
+            info.address_space_root != process_test_parent_root;
 
         int32_t exit_code = 0;
         process_test_wait_succeeded = Process::wait_for_process(
             child_process_id, &exit_code);
+        process_test_parent_root_restored =
+            process_test_wait_succeeded &&
+            Memory::Virtual::active_root() == process_test_parent_root;
         process_test_exit_code = exit_code;
         process_test_duplicate_wait_rejected = process_test_wait_succeeded &&
             !Process::wait_for_process(child_process_id, nullptr);
@@ -202,10 +213,21 @@ namespace Process
         process->entry = entry;
         process->argument = argument;
 
-        uint64_t thread_id = 0;
-        if (!Scheduler::create_kernel_thread_for_process(
-                process_trampoline, process, process->id, &thread_id, true))
+        Memory::Virtual::AddressSpace address_space{};
+        if (!Memory::Virtual::create_address_space(&address_space))
         {
+            clear_process(process);
+            restore_interrupts(flags);
+            return false;
+        }
+        process->address_space_root = address_space.root_physical_address;
+
+        uint64_t thread_id = 0;
+        if (!Scheduler::create_kernel_thread_in_address_space(
+                process_trampoline, process, process->id,
+                process->address_space_root, &thread_id, true))
+        {
+            Memory::Virtual::destroy_address_space(&address_space);
             clear_process(process);
             restore_interrupts(flags);
             return false;
@@ -234,6 +256,7 @@ namespace Process
         info->id = process->id;
         info->parent_id = process->parent_id;
         info->main_thread_id = process->main_thread_id;
+        info->address_space_root = process->address_space_root;
         info->state = process->state;
         info->exit_code = process->exit_code;
 
@@ -261,7 +284,7 @@ namespace Process
         const uint64_t flags = save_and_disable_interrupts();
         ProcessControlBlock* const process = find_process(process_id);
         if (!process || process->parent_id != parent_id ||
-            !process->main_thread_id || process->wait_claimed)
+            process->wait_claimed)
         {
             restore_interrupts(flags);
             return false;
@@ -269,10 +292,12 @@ namespace Process
 
         process->wait_claimed = true;
         const uint64_t thread_id = process->main_thread_id;
+        const uint64_t address_space_root = process->address_space_root;
         restore_interrupts(flags);
 
         int32_t status = 0;
-        const bool joined = Scheduler::join_kernel_thread(thread_id, &status);
+        const bool joined = thread_id == 0 ||
+            Scheduler::join_kernel_thread(thread_id, &status);
         const uint64_t finish_flags = save_and_disable_interrupts();
         ProcessControlBlock* const current = find_process(process_id);
         if (!joined || current != process)
@@ -281,6 +306,25 @@ namespace Process
                 process->wait_claimed = false;
             restore_interrupts(finish_flags);
             return false;
+        }
+
+        if (thread_id == 0)
+            status = process->exit_code;
+
+        if (address_space_root)
+        {
+            Memory::Virtual::AddressSpace address_space = {
+                address_space_root
+            };
+            if (!Memory::Virtual::destroy_address_space(&address_space))
+            {
+                process->main_thread_id = 0;
+                process->exit_code = status;
+                process->state = State::Exited;
+                process->wait_claimed = false;
+                restore_interrupts(finish_flags);
+                return false;
+            }
         }
 
         if (exit_code)
@@ -300,6 +344,8 @@ namespace Process
         process_test_wait_succeeded = false;
         process_test_duplicate_wait_rejected = false;
         process_test_child_identity_valid = false;
+        process_test_parent_root_restored = false;
+        process_test_process_info_valid = false;
         process_test_exit_code = 0;
 
         bool passed = Scheduler::create_kernel_thread(
@@ -310,7 +356,9 @@ namespace Process
         passed = passed && process_test_parent_ran && process_test_child_ran &&
                  process_test_wait_succeeded &&
                  process_test_duplicate_wait_rejected &&
+                 process_test_process_info_valid &&
                  process_test_child_identity_valid &&
+                 process_test_parent_root_restored &&
                  process_test_exit_code == 0x1234;
 
         const uint64_t flags = save_and_disable_interrupts();

@@ -381,9 +381,9 @@ extern "C" void kmain(HeartOSBootInfo* boot)
         process_test_passed = process_test_passed &&
             Memory::Physical::available_pages() == pages_before_process_test;
         if (process_test_passed)
-            Log::info("Kernel process create/parent/wait self-test passed.");
+            Log::info("Kernel process address-space/wait self-test passed.");
         else
-            Log::error("Kernel process create/parent/wait self-test failed.");
+            Log::error("Kernel process address-space/wait self-test failed.");
     }
 
     if (Interrupts::start_timer(100))
