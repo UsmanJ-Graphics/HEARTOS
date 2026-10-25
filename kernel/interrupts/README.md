@@ -16,3 +16,7 @@ after installing the IDT, so serial output should report exception vector 6.
 Rebuild normally with `make clean && make run-uefi` afterward. The normal boot
 also waits for five PIT ticks and reports whether the timer interrupt test
 passed.
+
+The IDT reserves vector `0x80` for a temporary DPL3 privilege-transition test.
+Its handler accepts only the test's user-mode marker and returns to a kernel
+continuation. It is not a general system-call interface.

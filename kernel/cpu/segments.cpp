@@ -2,6 +2,9 @@
 
 #include <stddef.h>
 
+extern "C" void heartos_enter_user_mode_test(uint64_t entry,
+                                               uint64_t stack_top);
+
 namespace
 {
     constexpr size_t PRIVILEGE_STACK_SIZE = 16 * 1024;
@@ -120,5 +123,17 @@ namespace Cpu
         return segments_initialized && current_cs == KERNEL_CODE_SELECTOR &&
                current_tr == TSS_SELECTOR && tss.rsp0 != 0 &&
                (tss.rsp0 & 0xFULL) == 0 && tss.io_map_base == sizeof(tss);
+    }
+
+    void enter_user_mode_test(uint64_t entry, uint64_t stack_top)
+    {
+        uint64_t saved_flags = 0;
+        __asm__ __volatile__("pushfq; popq %0; cli"
+                             : "=r"(saved_flags)
+                             :
+                             : "memory");
+        heartos_enter_user_mode_test(entry, stack_top);
+        if (saved_flags & (1ULL << 9))
+            __asm__ __volatile__("sti" : : : "memory");
     }
 }

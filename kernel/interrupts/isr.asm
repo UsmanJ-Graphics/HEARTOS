@@ -2,9 +2,12 @@ BITS 64
 
 extern exception_dispatch
 extern irq_dispatch
+extern user_test_interrupt_dispatch
+extern heartos_user_mode_test_returned
 global isr_stub_table
 global isr_255
 global irq_stub_table
+global user_test_interrupt_stub
 
 section .text
 
@@ -13,7 +16,7 @@ global isr_%1
 isr_%1:
     push qword 0
     push qword %1
-    jmp isr_common
+    jmp near isr_common
 %endmacro
 
 %macro ISR_ERROR 1
@@ -21,7 +24,7 @@ global isr_%1
 isr_%1:
     ; The CPU already pushed the error code for this exception.
     push qword %1
-    jmp isr_common
+    jmp near isr_common
 %endmacro
 
 ISR_NO_ERROR 0
@@ -57,6 +60,12 @@ ISR_ERROR    29
 ISR_ERROR    30
 ISR_NO_ERROR 31
 
+; Dedicated DPL3 software-interrupt path used by the privilege test.
+user_test_interrupt_stub:
+    push qword 0
+    push qword 128
+    jmp near user_test_common
+
 ; Used for vectors without a dedicated handler, including unexpected IRQs.
 ISR_NO_ERROR 255
 
@@ -65,7 +74,7 @@ global irq_%1
 irq_%1:
     push qword 0
     push qword (32 + %1)
-    jmp irq_common
+    jmp near irq_common
 %endmacro
 
 IRQ_NO_ERROR 0
@@ -127,6 +136,51 @@ irq_common:
     pop rax
     add rsp, 16
     iretq
+
+user_test_common:
+    cld
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rbp
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    push r13
+    push r14
+    push r15
+
+    mov r12, rsp
+    lea rdi, [rsp + 15 * 8]
+    and rsp, -16
+    call user_test_interrupt_dispatch
+    mov rsp, r12
+
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rbp
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
+    add rsp, 16
+    ; This test gate exits ring 3 rather than returning to user code. Discard
+    ; the privilege-change frame in the kernel trampoline, avoiding a second
+    ; IRETQ with a synthetic same-CPL frame.
+    jmp near heartos_user_mode_test_returned
 
 isr_common:
     cld

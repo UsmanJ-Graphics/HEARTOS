@@ -12,4 +12,5 @@ namespace Cpu
 
     bool initialize_segments();
     bool segment_self_test();
+    void enter_user_mode_test(uint64_t entry, uint64_t stack_top);
 }

@@ -1,6 +1,7 @@
 #include "logger.hpp"
 #include "shell.hpp"
 #include "../cpu/segments.hpp"
+#include "../cpu/user_mode.hpp"
 #include "../drivers/serial.hpp"
 #include "../drivers/keyboard.hpp"
 #include "../interrupts/interrupts.hpp"
@@ -307,6 +308,13 @@ extern "C" void kmain(HeartOSBootInfo* boot)
             Log::info("User-page mapping isolation self-test passed.");
         else
             Log::error("User-page mapping isolation self-test failed.");
+
+        const bool ring3_test_passed =
+            user_mapping_test_passed && Cpu::ring3_transition_self_test();
+        if (ring3_test_passed)
+            Log::info("Ring-3 entry/interrupt/return self-test passed.");
+        else
+            Log::error("Ring-3 entry/interrupt/return self-test failed.");
 
         const uint64_t pages_before_context_test =
             Memory::Physical::available_pages();

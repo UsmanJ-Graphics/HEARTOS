@@ -508,7 +508,7 @@ namespace Memory
 
             pt[pt_index] = physical_address | PRESENT | USER_ACCESSIBLE |
                            (writable ? WRITABLE : 0);
-            root[0] |= USER_ACCESSIBLE;
+            root[0] |= USER_ACCESSIBLE | WRITABLE;
             if (current_cr3() == address_space->root_physical_address)
                 invalidate(virtual_address);
             return true;

@@ -20,10 +20,13 @@ struct ExceptionFrame
 extern "C" void (*isr_stub_table[32])();
 extern "C" void (*irq_stub_table[16])();
 extern "C" void isr_255();
+extern "C" void user_test_interrupt_stub();
 extern "C" [[noreturn]] void __attribute__((sysv_abi))
     exception_dispatch(const ExceptionFrame* frame);
 extern "C" void __attribute__((sysv_abi))
     irq_dispatch(const ExceptionFrame* frame);
+extern "C" void __attribute__((sysv_abi))
+    user_test_interrupt_dispatch(ExceptionFrame* frame);
 
 namespace
 {
@@ -63,8 +66,12 @@ namespace
     IdtGate idt[256];
     volatile uint64_t pit_tick_count = 0;
     bool pit_started = false;
+    bool idt_initialized = false;
+    volatile bool user_test_seen = false;
+    volatile bool user_test_valid = false;
 
-    static void set_gate(size_t vector, void (*handler)())
+    static void set_gate(size_t vector, void (*handler)(),
+                         uint8_t attributes = INTERRUPT_GATE_ATTRIBUTES)
     {
         const uint64_t address = reinterpret_cast<uint64_t>(handler);
         IdtGate& gate = idt[vector];
@@ -72,7 +79,7 @@ namespace
         gate.offset_low = static_cast<uint16_t>(address);
         gate.selector = KERNEL_CODE_SELECTOR;
         gate.ist = 0;
-        gate.attributes = INTERRUPT_GATE_ATTRIBUTES;
+        gate.attributes = attributes;
         gate.offset_middle = static_cast<uint16_t>(address >> 16);
         gate.offset_high = static_cast<uint32_t>(address >> 32);
         gate.reserved = 0;
@@ -139,6 +146,7 @@ namespace Interrupts
             reinterpret_cast<uint64_t>(idt)
         };
         __asm__ __volatile__("lidt %0" : : "m"(idtr) : "memory");
+        idt_initialized = true;
     }
 
     bool start_timer(uint32_t frequency_hz)
@@ -200,6 +208,42 @@ namespace Interrupts
             __asm__ __volatile__("sti" : : : "memory");
         return true;
     }
+
+    bool install_user_test_gate()
+    {
+        if (!idt_initialized)
+            return false;
+
+        /* Present 64-bit interrupt gate with DPL=3 for the ring-3 test only. */
+        set_gate(0x80, user_test_interrupt_stub, 0xEE);
+        return true;
+    }
+
+    void reset_user_test_result()
+    {
+        user_test_seen = false;
+        user_test_valid = false;
+    }
+
+    bool user_test_interrupt_valid()
+    {
+        return user_test_seen && user_test_valid;
+    }
+}
+
+extern "C" void __attribute__((sysv_abi))
+    user_test_interrupt_dispatch(ExceptionFrame* frame)
+{
+    constexpr uint64_t USER_TEST_MAGIC = 0x48454152544F5355ULL;
+    if (!frame)
+        return;
+
+    const uint64_t saved_rax = reinterpret_cast<uint64_t*>(frame)[-1];
+    user_test_seen = true;
+    user_test_valid = frame->vector == 0x80 &&
+                      (frame->cs & 3U) == 3U &&
+                      saved_rax == USER_TEST_MAGIC;
+
 }
 
 extern "C" void __attribute__((sysv_abi))

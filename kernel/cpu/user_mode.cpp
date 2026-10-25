@@ -1,0 +1,106 @@
+#include "user_mode.hpp"
+
+#include "segments.hpp"
+#include "../interrupts/interrupts.hpp"
+#include "../memory/physical.hpp"
+#include "../memory/virtual.hpp"
+
+#include <stddef.h>
+#include <stdint.h>
+
+namespace
+{
+    constexpr uint64_t USER_CODE_ADDRESS = 0x4000000000ULL;
+    constexpr uint64_t USER_STACK_ADDRESS = 0x4000002000ULL;
+    /* mov rax, magic; int 0x80; ud2 (the test gate must not return to user). */
+    const uint8_t user_test_code[] = {
+        0x48, 0xB8,
+        0x55, 0x53, 0x4F, 0x54, 0x52, 0x41, 0x45, 0x48,
+        0xCD, 0x80,
+        0x0F, 0x0B
+    };
+
+    static void copy_test_code(uint64_t physical_page)
+    {
+        volatile uint8_t* const destination =
+            reinterpret_cast<volatile uint8_t*>(
+                static_cast<uintptr_t>(physical_page));
+        for (size_t index = 0; index < sizeof(user_test_code); ++index)
+            destination[index] = user_test_code[index];
+    }
+}
+
+namespace Cpu
+{
+    bool ring3_transition_self_test()
+    {
+        if (!segment_self_test())
+            return false;
+
+        const uint64_t original_root = Memory::Virtual::active_root();
+        const uint64_t original_free_pages =
+            Memory::Physical::available_pages();
+        Memory::Virtual::AddressSpace test_space{};
+        const bool space_created =
+            Memory::Virtual::create_address_space(&test_space);
+        const uint64_t code_page = space_created
+            ? Memory::Physical::allocate_page()
+            : 0;
+        const uint64_t stack_page = code_page
+            ? Memory::Physical::allocate_page()
+            : 0;
+
+        if (code_page)
+            copy_test_code(code_page);
+
+        uint64_t ignored_translation = 0;
+        const bool initially_isolated =
+            !Memory::Virtual::translate(USER_CODE_ADDRESS,
+                                        &ignored_translation) &&
+            !Memory::Virtual::translate(USER_STACK_ADDRESS,
+                                        &ignored_translation);
+        const bool code_mapped = space_created && code_page &&
+            initially_isolated && Memory::Virtual::map_user_page(
+                &test_space, USER_CODE_ADDRESS, code_page, false);
+        const bool stack_mapped = space_created && stack_page &&
+            Memory::Virtual::map_user_page(
+                &test_space, USER_STACK_ADDRESS, stack_page, true);
+
+        bool trap_valid = false;
+        bool returned_to_kernel = false;
+        const bool gate_ready = Interrupts::install_user_test_gate();
+        Interrupts::reset_user_test_result();
+        if (code_mapped && stack_mapped && gate_ready &&
+            Memory::Virtual::activate_address_space(&test_space))
+        {
+            Cpu::enter_user_mode_test(
+                USER_CODE_ADDRESS, USER_STACK_ADDRESS +
+                                       Memory::Virtual::PAGE_SIZE);
+            trap_valid = Interrupts::user_test_interrupt_valid();
+            returned_to_kernel = Memory::Virtual::active_root() ==
+                                 test_space.root_physical_address;
+        }
+
+        const Memory::Virtual::AddressSpace kernel_space{original_root};
+        const bool kernel_restored =
+            Memory::Virtual::activate_address_space(&kernel_space) &&
+            Memory::Virtual::active_root() == original_root;
+
+        const bool stack_unmapped = stack_mapped &&
+            Memory::Virtual::unmap_user_page(&test_space, USER_STACK_ADDRESS);
+        const bool code_unmapped = code_mapped &&
+            Memory::Virtual::unmap_user_page(&test_space, USER_CODE_ADDRESS);
+        const bool space_destroyed = test_space.root_physical_address &&
+            Memory::Virtual::destroy_address_space(&test_space);
+        const bool stack_freed = stack_page &&
+            Memory::Physical::free_page(stack_page);
+        const bool code_freed = code_page &&
+            Memory::Physical::free_page(code_page);
+
+        return space_created && code_page && stack_page && initially_isolated &&
+               code_mapped && stack_mapped && gate_ready && trap_valid &&
+               returned_to_kernel && kernel_restored && stack_unmapped &&
+               code_unmapped && space_destroyed && stack_freed && code_freed &&
+               Memory::Physical::available_pages() == original_free_pages;
+    }
+}
