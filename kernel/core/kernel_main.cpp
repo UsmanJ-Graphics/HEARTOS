@@ -1,5 +1,6 @@
 #include "logger.hpp"
 #include "shell.hpp"
+#include "../cpu/segments.hpp"
 #include "../drivers/serial.hpp"
 #include "../drivers/keyboard.hpp"
 #include "../interrupts/interrupts.hpp"
@@ -81,6 +82,11 @@ extern "C" void kmain(HeartOSBootInfo* boot)
 
     Log::init(boot);
     Log::info("Kernel exception IDT installed.");
+
+    if (Cpu::initialize_segments() && Cpu::segment_self_test())
+        Log::info("Kernel GDT/TSS privilege setup self-test passed.");
+    else
+        Log::error("Kernel GDT/TSS privilege setup self-test failed.");
 
     if (Scheduler::initialize() && Scheduler::self_test())
         Log::info("Kernel ready queue self-test passed.");
