@@ -2,7 +2,9 @@
 
 #include "../interrupts/interrupts.hpp"
 #include "../memory/virtual.hpp"
+#include "../memory/physical.hpp"
 #include "../drivers/serial.hpp"
+#include "../drivers/vga.hpp"
 #include "../drivers/keyboard.hpp"
 #include "../process/scheduler.hpp"
 
@@ -82,7 +84,10 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         }
 
         for (uint64_t index = 0; index < argument2; ++index)
+        {
+            VGA::putc(buffer[index]);
             Serial::putc(buffer[index]);
+        }
         user_test_write_passed = argument2 != 0;
         number = argument2;
         return 0;
@@ -95,6 +100,12 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
             number = static_cast<uint8_t>(character);
         else
             number = EAGAIN_VALUE;
+        return 0;
+    }
+
+    if (number == Syscall::GET_FREE_PAGES)
+    {
+        number = Memory::Physical::available_pages();
         return 0;
     }
 

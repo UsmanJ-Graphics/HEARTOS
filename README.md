@@ -6,9 +6,10 @@ HeartOS is a from-scratch x86-64 operating-system project.
 
 BIOS -> Stage 1 (512-byte boot sector) -> Stage 2 -> A20 -> Protected Mode -> PAE -> 4-level paging -> Long Mode -> 64-bit kernel
 
-The x86_64 UEFI path is being integrated alongside BIOS: UEFI firmware loads
-`EFI/BOOT/BOOTX64.EFI`, which loads the same `build/kernel.elf` and enters the
-shared kernel entry point with the `HeartOSBootInfo` handoff.
+The x86_64 UEFI path runs alongside BIOS: UEFI firmware loads
+`EFI/BOOT/BOOTX64.EFI`, which loads `build/kernel.elf` and enters the shared
+kernel entry point with the `HeartOSBootInfo` handoff. The UEFI kernel embeds
+and starts a small ring-3 user shell; the BIOS image keeps the kernel shell.
 
 The first milestone deliberately keeps the system small and testable:
 

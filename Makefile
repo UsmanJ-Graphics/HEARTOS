@@ -9,6 +9,7 @@ IMAGE:=$(BUILD)/heartos.img
 
 CFLAGS := -Iinclude -ffreestanding -fno-stack-protector -fno-pic -fno-pie -mno-red-zone -m64 -O2 -Wall -Wextra -mno-sse -mno-sse2 -mno-mmx -mno-80387 -mgeneral-regs-only
 CXXFLAGS:=$(CFLAGS) -fno-exceptions -fno-rtti -fno-use-cxa-atexit
+USER_CFLAGS:=$(CFLAGS) -mcmodel=large -fno-builtin -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables
 ifeq ($(IDT_SELF_TEST),1)
 CXXFLAGS += -DHEARTOS_IDT_SELF_TEST
 endif
@@ -48,13 +49,28 @@ $(BUILD)/kernel_entry.o: kernel/core/kernel_entry.asm | $(BUILD)
 $(BUILD)/kernel_main.o: kernel/core/kernel_main.cpp kernel/core/logger.hpp kernel/core/shell.hpp kernel/cpu/segments.hpp kernel/cpu/user_mode.hpp kernel/interrupts/interrupts.hpp kernel/drivers/keyboard.hpp kernel/memory/physical.hpp kernel/memory/heap.hpp kernel/memory/virtual.hpp kernel/process/scheduler.hpp kernel/process/process.hpp include/heartos_boot.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
+$(BUILD)/kernel_main_uefi.o: kernel/core/kernel_main.cpp kernel/core/logger.hpp kernel/core/shell.hpp kernel/cpu/segments.hpp kernel/cpu/user_mode.hpp kernel/interrupts/interrupts.hpp kernel/drivers/keyboard.hpp kernel/memory/physical.hpp kernel/memory/heap.hpp kernel/memory/virtual.hpp kernel/process/scheduler.hpp kernel/process/process.hpp kernel/process/user_shell.hpp include/heartos_boot.h | $(BUILD)
+	$(CXX) $(CXXFLAGS) -DHEARTOS_ENABLE_USER_SHELL -c $< -o $@
+
+$(BUILD)/user_shell.o: user/shell/main.c | $(BUILD)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(BUILD)/user_shell.elf: $(BUILD)/user_shell.o user/shell/linker.ld
+	$(LD) -nostdlib -z max-page-size=0x1000 -T user/shell/linker.ld -o $@ $(BUILD)/user_shell.o
+
+$(BUILD)/user_shell.bin: $(BUILD)/user_shell.elf
+	$(OBJCOPY) -O binary $< $@
+
+$(BUILD)/user_shell_blob.o: $(BUILD)/user_shell.bin
+	cd $(BUILD) && $(OBJCOPY) -I binary -O elf64-x86-64 -B i386:x86-64 user_shell.bin user_shell_blob.o
+
 $(BUILD)/segments.o: kernel/cpu/segments.cpp kernel/cpu/segments.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/user_mode.o: kernel/cpu/user_mode.cpp kernel/cpu/user_mode.hpp kernel/cpu/segments.hpp kernel/core/logger.hpp kernel/interrupts/interrupts.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp kernel/process/scheduler.hpp kernel/syscall/syscall.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/syscall.o: kernel/syscall/syscall.cpp kernel/syscall/syscall.hpp kernel/interrupts/interrupts.hpp kernel/memory/virtual.hpp kernel/drivers/serial.hpp kernel/drivers/keyboard.hpp kernel/process/scheduler.hpp | $(BUILD)
+$(BUILD)/syscall.o: kernel/syscall/syscall.cpp kernel/syscall/syscall.hpp kernel/interrupts/interrupts.hpp kernel/memory/virtual.hpp kernel/memory/physical.hpp kernel/drivers/serial.hpp kernel/drivers/vga.hpp kernel/drivers/keyboard.hpp kernel/process/scheduler.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/user_mode_entry.o: kernel/cpu/user_mode.asm | $(BUILD)
@@ -96,13 +112,21 @@ $(BUILD)/scheduler.o: kernel/process/scheduler.cpp kernel/process/scheduler.hpp 
 $(BUILD)/process.o: kernel/process/process.cpp kernel/process/process.hpp kernel/process/scheduler.hpp kernel/memory/virtual.hpp kernel/memory/physical.hpp kernel/cpu/user_mode.hpp kernel/interrupts/interrupts.hpp kernel/syscall/syscall.hpp kernel/core/logger.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
+$(BUILD)/user_shell_loader.o: kernel/process/user_shell.cpp kernel/process/user_shell.hpp kernel/process/process.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp | $(BUILD)
+	$(CXX) $(CXXFLAGS) -c kernel/process/user_shell.cpp -o $@
+
 $(BUILD)/context_switch.o: kernel/process/context_switch.S | $(BUILD)
 	$(CC) -c $< -o $@
 
-$(BUILD)/kernel.elf: $(BUILD)/kernel_entry.o $(BUILD)/kernel_main.o $(BUILD)/segments.o $(BUILD)/user_mode.o $(BUILD)/user_mode_entry.o $(BUILD)/syscall.o $(BUILD)/shell.o $(BUILD)/interrupts.o $(BUILD)/isr.o $(BUILD)/physical.o $(BUILD)/heap.o $(BUILD)/virtual.o $(BUILD)/scheduler.o $(BUILD)/process.o $(BUILD)/context_switch.o $(BUILD)/logger.o $(BUILD)/vga.o $(BUILD)/serial.o $(BUILD)/keyboard.o kernel/linker.ld | $(BUILD)
-	$(LD) $(LDFLAGS) -o $@ $(BUILD)/kernel_entry.o $(BUILD)/kernel_main.o $(BUILD)/segments.o $(BUILD)/user_mode.o $(BUILD)/user_mode_entry.o $(BUILD)/syscall.o $(BUILD)/shell.o $(BUILD)/interrupts.o $(BUILD)/isr.o $(BUILD)/physical.o $(BUILD)/heap.o $(BUILD)/virtual.o $(BUILD)/scheduler.o $(BUILD)/process.o $(BUILD)/context_switch.o $(BUILD)/logger.o $(BUILD)/vga.o $(BUILD)/serial.o $(BUILD)/keyboard.o
+KERNEL_COMMON_OBJECTS := $(BUILD)/kernel_entry.o $(BUILD)/segments.o $(BUILD)/user_mode.o $(BUILD)/user_mode_entry.o $(BUILD)/syscall.o $(BUILD)/shell.o $(BUILD)/interrupts.o $(BUILD)/isr.o $(BUILD)/physical.o $(BUILD)/heap.o $(BUILD)/virtual.o $(BUILD)/scheduler.o $(BUILD)/process.o $(BUILD)/context_switch.o $(BUILD)/logger.o $(BUILD)/vga.o $(BUILD)/serial.o $(BUILD)/keyboard.o
 
-$(BUILD)/kernel.bin: $(BUILD)/kernel.elf | $(BUILD)
+$(BUILD)/kernel.elf: $(BUILD)/kernel_main_uefi.o $(KERNEL_COMMON_OBJECTS) $(BUILD)/user_shell_blob.o $(BUILD)/user_shell_loader.o kernel/linker.ld | $(BUILD)
+	$(LD) $(LDFLAGS) -o $@ $(BUILD)/kernel_main_uefi.o $(KERNEL_COMMON_OBJECTS) $(BUILD)/user_shell_blob.o $(BUILD)/user_shell_loader.o
+
+$(BUILD)/kernel_bios.elf: $(BUILD)/kernel_main.o $(KERNEL_COMMON_OBJECTS) kernel/linker.ld | $(BUILD)
+	$(LD) $(LDFLAGS) -o $@ $(BUILD)/kernel_main.o $(KERNEL_COMMON_OBJECTS)
+
+$(BUILD)/kernel.bin: $(BUILD)/kernel_bios.elf | $(BUILD)
 	$(OBJCOPY) -O binary $< $@
 
 $(BUILD)/stage2.padded: $(BUILD)/stage2.bin | $(BUILD)

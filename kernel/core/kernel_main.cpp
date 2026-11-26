@@ -10,6 +10,9 @@
 #include "../memory/virtual.hpp"
 #include "../process/scheduler.hpp"
 #include "../process/process.hpp"
+#if defined(HEARTOS_ENABLE_USER_SHELL)
+#include "../process/user_shell.hpp"
+#endif
 #include <stddef.h>
 
 static_assert(sizeof(HeartOSBootInfo) == 192,
@@ -430,6 +433,18 @@ extern "C" void kmain(HeartOSBootInfo* boot)
         Log::warn("PS/2 keyboard unavailable; serial echo is disabled.");
 
     Log::info("Kernel initialization complete.");
+#if defined(HEARTOS_ENABLE_USER_SHELL)
+    if (boot && boot->boot_protocol == HEARTOS_BOOT_PROTOCOL_UEFI)
+    {
+        if (UserShell::launch())
+        {
+            Log::info("Starting HeartOS user shell in ring 3.");
+            Scheduler::run_forever();
+        }
+
+        Log::error("Could not launch the user shell; using kernel shell.");
+    }
+#endif
     if (boot && boot->boot_protocol == HEARTOS_BOOT_PROTOCOL_UEFI)
     {
         if (Scheduler::create_kernel_thread(shell_thread_entry, nullptr))
