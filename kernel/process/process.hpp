@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "../../include/heartos_ipc.h"
+#include "../filesystem/vfs.hpp"
 
 namespace IPC { using Message = HeartOSIPCMessage; }
 
@@ -11,6 +12,7 @@ namespace Memory { namespace Virtual { struct AddressSpace; } }
 namespace Process
 {
     constexpr size_t MAX_PROCESSES = 16;
+    constexpr uint32_t FIRST_FILE_DESCRIPTOR = 3;
 
     enum class State : uint8_t
     {
@@ -38,7 +40,8 @@ namespace Process
     /* Clones the active kernel mappings; requires virtual memory initialized. */
     bool create_kernel_process(Entry entry, void* argument,
                               uint64_t* process_id);
-    /* Launches mapped ring-3 code. Success transfers address-space ownership. */
+    /* Launches mapped ring-3 code in its own process slot. Multiple user
+       processes may be live together. Success transfers address-space ownership. */
     bool create_user_process(Memory::Virtual::AddressSpace* address_space,
                              uint64_t user_entry, uint64_t user_stack_top,
                              uint64_t* process_id);
@@ -48,6 +51,12 @@ namespace Process
     bool send_message(uint64_t recipient_id, const IPC::Message* message);
     /* Receives only from the current process's mailbox. */
     bool receive_message(IPC::Message* message);
+    /* File descriptors are private to the currently running process. */
+    int32_t open_file(const char* path, uint32_t flags);
+    int64_t read_file(uint32_t descriptor, void* buffer, size_t length);
+    int64_t write_file(uint32_t descriptor, const void* buffer, size_t length);
+    int32_t seek_file(uint32_t descriptor, size_t offset);
+    int32_t close_file(uint32_t descriptor);
     uint64_t current_id();
     bool self_test();
 }

@@ -18,6 +18,7 @@ namespace
     constexpr uint64_t EAGAIN_VALUE = static_cast<uint64_t>(-11);
     constexpr uint64_t ESRCH_VALUE = static_cast<uint64_t>(-3);
     constexpr size_t MAX_WRITE_LENGTH = 256;
+    constexpr size_t MAX_FILE_IO_LENGTH = 256;
     constexpr uint64_t TEST_WRITE_LENGTH = 18;
 
     volatile bool user_test_saw_ticks = false;
@@ -26,6 +27,22 @@ namespace
     volatile bool user_test_valid = false;
     volatile uint64_t user_test_tick_value = 0;
     volatile uint64_t user_test_failure_mask = 0;
+
+    static bool copy_user_path(char* destination, uint64_t user_path)
+    {
+        if (!destination || !user_path)
+            return false;
+        for (size_t index = 0; index <= VFS::MAX_PATH_LENGTH; ++index)
+        {
+            if (user_path > UINT64_MAX - index ||
+                !Memory::Virtual::copy_from_user(
+                    &destination[index], user_path + index, 1))
+                return false;
+            if (destination[index] == '\0')
+                return index != 0;
+        }
+        return false;
+    }
 }
 
 namespace Syscall
@@ -61,6 +78,7 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
     uint64_t& number = interrupt_frame[-1]; /* saved RAX */
     const uint64_t argument1 = interrupt_frame[-7]; /* saved RDI */
     const uint64_t argument2 = interrupt_frame[-6]; /* saved RSI */
+    const uint64_t argument3 = interrupt_frame[-4]; /* saved RDX */
 
     if (number == Syscall::GET_TICKS)
     {
@@ -103,6 +121,21 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
             number = static_cast<uint8_t>(character);
         else
             number = EAGAIN_VALUE;
+        return 0;
+    }
+
+    if (number == Syscall::WAIT_CHAR)
+    {
+        char character = 0;
+        while (!Keyboard::read_char(&character))
+        {
+            /* Atomically sleep if another scheduler thread can run. If this
+               is the only runnable thread, halt until an interrupt arrives. */
+            if (Scheduler::block_current_if(Keyboard::has_char))
+                continue;
+            __asm__ __volatile__("sti; hlt; cli" ::: "memory");
+        }
+        number = static_cast<uint8_t>(character);
         return 0;
     }
 
@@ -159,6 +192,101 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
             return 0;
         }
         number = 0;
+        return 0;
+    }
+
+    if (number == Syscall::OPEN_FILE)
+    {
+        char path[VFS::MAX_PATH_LENGTH + 1];
+        if (!copy_user_path(path, argument1))
+        {
+            number = EFAULT_VALUE;
+            return 0;
+        }
+        if (argument2 > UINT32_MAX)
+        {
+            number = EINVAL_VALUE;
+            return 0;
+        }
+        number = static_cast<uint64_t>(Process::open_file(
+            path, static_cast<uint32_t>(argument2)));
+        return 0;
+    }
+
+    if (number == Syscall::READ_FILE)
+    {
+        if (argument1 > UINT32_MAX || argument3 > MAX_FILE_IO_LENGTH)
+        {
+            number = EINVAL_VALUE;
+            return 0;
+        }
+        if (argument3 && !Memory::Virtual::user_range_writable(
+                             argument2, static_cast<size_t>(argument3)))
+        {
+            number = EFAULT_VALUE;
+            return 0;
+        }
+        uint8_t buffer[MAX_FILE_IO_LENGTH];
+        const int64_t result = Process::read_file(
+            static_cast<uint32_t>(argument1), buffer,
+            static_cast<size_t>(argument3));
+        if (result <= 0)
+        {
+            number = static_cast<uint64_t>(result);
+            return 0;
+        }
+        if (!Memory::Virtual::copy_to_user(
+                argument2, buffer, static_cast<size_t>(result)))
+        {
+            number = EFAULT_VALUE;
+            return 0;
+        }
+        number = static_cast<uint64_t>(result);
+        return 0;
+    }
+
+    if (number == Syscall::WRITE_FILE)
+    {
+        if (argument1 > UINT32_MAX || argument3 > MAX_FILE_IO_LENGTH)
+        {
+            number = EINVAL_VALUE;
+            return 0;
+        }
+        uint8_t buffer[MAX_FILE_IO_LENGTH];
+        if (argument3 && !Memory::Virtual::copy_from_user(
+                             buffer, argument2,
+                             static_cast<size_t>(argument3)))
+        {
+            number = EFAULT_VALUE;
+            return 0;
+        }
+        number = static_cast<uint64_t>(Process::write_file(
+            static_cast<uint32_t>(argument1), buffer,
+            static_cast<size_t>(argument3)));
+        return 0;
+    }
+
+    if (number == Syscall::SEEK_FILE)
+    {
+        if (argument1 > UINT32_MAX)
+        {
+            number = EINVAL_VALUE;
+            return 0;
+        }
+        number = static_cast<uint64_t>(Process::seek_file(
+            static_cast<uint32_t>(argument1), static_cast<size_t>(argument2)));
+        return 0;
+    }
+
+    if (number == Syscall::CLOSE_FILE)
+    {
+        if (argument1 > UINT32_MAX)
+        {
+            number = EINVAL_VALUE;
+            return 0;
+        }
+        number = static_cast<uint64_t>(Process::close_file(
+            static_cast<uint32_t>(argument1)));
         return 0;
     }
 

@@ -11,13 +11,28 @@ result in `RAX`.
 `READ_CHAR` (number `3`) reads one character from the PS/2 keyboard queue and
 returns its byte value in `RAX`. It is nonblocking and returns `-11`
 (`EAGAIN`) while the queue is empty.
+`WAIT_CHAR` (number `12`) waits for a keyboard character and returns its byte
+value in `RAX`. It blocks the calling thread when another thread can run, or
+halts until an interrupt when it cannot; use it for interactive input instead
+of repeatedly polling `READ_CHAR`.
 `GET_FREE_PAGES` (number `4`) returns the number of free physical pages below
 4 GiB in `RAX`.
+`OPEN_FILE` (number `7`) takes a NUL-terminated root path in `RDI` and open
+flags in `RSI`, returning a process-local descriptor in `RAX`. The flags are
+`HEARTOS_FILE_OPEN_READ`, `HEARTOS_FILE_OPEN_WRITE`,
+`HEARTOS_FILE_OPEN_CREATE`, and `HEARTOS_FILE_OPEN_TRUNCATE` from
+`heartos_syscall.h`.
+`READ_FILE` (number `8`) takes descriptor, writable buffer, and length in
+`RDI`, `RSI`, and `RDX`. `WRITE_FILE` (number `9`) uses the same registers with
+a readable buffer. `SEEK_FILE` (number `10`) takes descriptor and absolute
+offset in `RDI` and `RSI`. `CLOSE_FILE` (number `11`) takes the descriptor in
+`RDI`. File reads and writes are limited to 256 bytes per call. EOF returns
+zero, and errors use negative errno-style results.
 Unknown numbers return `-38` (`ENOSYS`). Invalid buffers return `-14`
 (`EFAULT`) and oversized writes return `-22` (`EINVAL`). The ring-3 boot
 self-test also uses a private completion number to leave its test routine;
 that number is not part of the user ABI.
 
-This is an initial ABI with scalar time/input services and a bounded serial
-write. Process exit is available through syscall 2. General file operations
-and a filesystem-based program loader are not implemented yet.
+Process exit is available through syscall 2. The file syscalls currently use
+the volatile in-memory VFS; a filesystem-based program loader and disk-backed
+storage are not implemented yet.

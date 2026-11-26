@@ -12,6 +12,12 @@ namespace Syscall
     constexpr uint64_t GET_FREE_PAGES = HEARTOS_SYSCALL_GET_FREE_PAGES;
     constexpr uint64_t SEND_MESSAGE = HEARTOS_SYSCALL_SEND_MESSAGE;
     constexpr uint64_t RECEIVE_MESSAGE = HEARTOS_SYSCALL_RECEIVE_MESSAGE;
+    constexpr uint64_t OPEN_FILE = HEARTOS_SYSCALL_OPEN_FILE;
+    constexpr uint64_t READ_FILE = HEARTOS_SYSCALL_READ_FILE;
+    constexpr uint64_t WRITE_FILE = HEARTOS_SYSCALL_WRITE_FILE;
+    constexpr uint64_t SEEK_FILE = HEARTOS_SYSCALL_SEEK_FILE;
+    constexpr uint64_t CLOSE_FILE = HEARTOS_SYSCALL_CLOSE_FILE;
+    constexpr uint64_t WAIT_CHAR = HEARTOS_SYSCALL_WAIT_CHAR;
     constexpr uint64_t TEST_COMPLETE = 0xFFFFFFFFFFFFFFFEULL;
 
     void reset_user_round_trip_test();

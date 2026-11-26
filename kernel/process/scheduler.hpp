@@ -33,6 +33,24 @@ namespace Scheduler
         uint64_t owner_id;
     };
 
+    struct UserModeContext
+    {
+        uintptr_t kernel_rsp;
+        uint64_t kernel_rflags;
+        uint64_t rbx;
+        uint64_t rbp;
+        uint64_t r12;
+        uint64_t r13;
+        uint64_t r14;
+        uint64_t r15;
+    };
+
+    static_assert(offsetof(UserModeContext, kernel_rsp) == 0 &&
+                  offsetof(UserModeContext, kernel_rflags) == 8 &&
+                  offsetof(UserModeContext, rbx) == 16 &&
+                  offsetof(UserModeContext, r15) == 56,
+                  "Assembly UserModeContext offsets changed");
+
     /* Zero-initialize each TCB before setting its id and state. */
     struct ThreadControlBlock
     {
@@ -58,6 +76,7 @@ namespace Scheduler
         bool in_ready_queue;
         bool joinable;
         bool join_claimed;
+        UserModeContext user_mode_context;
     };
 
     bool initialize();
@@ -82,6 +101,7 @@ namespace Scheduler
                           uint64_t* process_id = nullptr);
     /* Returns zero for the bootstrap scheduler context. */
     uintptr_t current_privilege_stack_top();
+    UserModeContext* current_user_mode_context();
     bool record_current_user_exit(int32_t exit_code);
     bool current_user_exit_code(int32_t* exit_code);
     /* Joinable threads must be joined once to release their TCB and stack. */

@@ -1,9 +1,13 @@
 #include "segments.hpp"
+#include "../process/scheduler.hpp"
 
 #include <stddef.h>
 
 extern "C" void heartos_enter_user_mode(uint64_t entry,
-                                          uint64_t stack_top);
+                                          uint64_t stack_top,
+                                          Scheduler::UserModeContext* context);
+extern "C" Scheduler::UserModeContext*
+    heartos_user_mode_context_current();
 
 namespace
 {
@@ -150,8 +154,17 @@ namespace Cpu
                              : "=r"(saved_flags)
                              :
                              : "memory");
-        heartos_enter_user_mode(entry, stack_top);
+        Scheduler::UserModeContext* const context =
+            Scheduler::current_user_mode_context();
+        if (context)
+            heartos_enter_user_mode(entry, stack_top, context);
         if (saved_flags & (1ULL << 9))
             __asm__ __volatile__("sti" : : : "memory");
     }
+}
+
+extern "C" Scheduler::UserModeContext*
+    heartos_user_mode_context_current()
+{
+    return Scheduler::current_user_mode_context();
 }

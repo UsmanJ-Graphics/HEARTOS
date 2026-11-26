@@ -5,21 +5,21 @@ global heartos_user_mode_returned
 
 section .text
 
-extern heartos_user_mode_test_kernel_rsp
+extern heartos_user_mode_context_current
 
 heartos_enter_user_mode:
+    ; Save the kernel continuation in this thread's TCB for safe preemption.
+    mov [rdx + 0], rsp
     pushfq
     cli
     pop rax
-    mov [rel heartos_user_mode_test_kernel_rflags], rax
-    ; Keep the caller's kernel stack so the DPL3 exit syscall can return here.
-    mov [rel heartos_user_mode_test_kernel_rsp], rsp
-    mov [rel heartos_user_mode_test_kernel_rbx], rbx
-    mov [rel heartos_user_mode_test_kernel_rbp], rbp
-    mov [rel heartos_user_mode_test_kernel_r12], r12
-    mov [rel heartos_user_mode_test_kernel_r13], r13
-    mov [rel heartos_user_mode_test_kernel_r14], r14
-    mov [rel heartos_user_mode_test_kernel_r15], r15
+    mov [rdx + 8], rax
+    mov [rdx + 16], rbx
+    mov [rdx + 24], rbp
+    mov [rdx + 32], r12
+    mov [rdx + 40], r13
+    mov [rdx + 48], r14
+    mov [rdx + 56], r15
     ; Build an IRETQ frame for ring 3 (user data, RSP, RFLAGS, CS, RIP).
     push qword 0x23
     push rsi
@@ -29,36 +29,27 @@ heartos_enter_user_mode:
     iretq
 
 heartos_user_mode_returned:
-    mov rsp, [rel heartos_user_mode_test_kernel_rsp]
-    mov rbx, [rel heartos_user_mode_test_kernel_rbx]
-    mov rbp, [rel heartos_user_mode_test_kernel_rbp]
-    mov r12, [rel heartos_user_mode_test_kernel_r12]
-    mov r13, [rel heartos_user_mode_test_kernel_r13]
-    mov r14, [rel heartos_user_mode_test_kernel_r14]
-    mov r15, [rel heartos_user_mode_test_kernel_r15]
+    ; Look up the current thread's continuation on its TSS kernel stack.
+    and rsp, -16
+    call heartos_user_mode_context_current
+    mov rdx, rax
+    test rdx, rdx
+    jz .halt
+    mov rsp, [rdx + 0]
+    mov rbx, [rdx + 16]
+    mov rbp, [rdx + 24]
+    mov r12, [rdx + 32]
+    mov r13, [rdx + 40]
+    mov r14, [rdx + 48]
+    mov r15, [rdx + 56]
     ; int 0x80 enters through an interrupt gate and clears IF. Restore the
     ; caller's interrupt state; STI's interrupt shadow lets RET run first.
-    test qword [rel heartos_user_mode_test_kernel_rflags], 0x200
+    test qword [rdx + 8], 0x200
     jz .return_with_interrupts_disabled
     sti
 .return_with_interrupts_disabled:
     ret
-
-section .bss
-align 8
-heartos_user_mode_test_kernel_rsp:
-    resq 1
-heartos_user_mode_test_kernel_rflags:
-    resq 1
-heartos_user_mode_test_kernel_rbx:
-    resq 1
-heartos_user_mode_test_kernel_rbp:
-    resq 1
-heartos_user_mode_test_kernel_r12:
-    resq 1
-heartos_user_mode_test_kernel_r13:
-    resq 1
-heartos_user_mode_test_kernel_r14:
-    resq 1
-heartos_user_mode_test_kernel_r15:
-    resq 1
+.halt:
+    cli
+    hlt
+    jmp .halt

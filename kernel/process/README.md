@@ -50,8 +50,8 @@ Children can be waited on only by their recorded parent. Generic kernel threads
 belong to the system process (PID 0).
 
 This is an early user-process foundation, not an ELF loader: user program images
-are embedded in the kernel and mapped by the startup launcher. The UEFI shell
-now runs in ring 3 and uses syscalls for keyboard input, output, ticks, and free
-memory. Only one user process may exist at a time while the ring-3 return
-trampoline uses a shared saved kernel context. SMP and simultaneous user
-processes remain unsupported.
+are embedded in the kernel and mapped by the startup launcher. Each process
+has eight private file descriptors backed by the RAM VFS, and open descriptors
+are closed on process exit. The UEFI shell runs in ring 3 and uses syscalls for
+keyboard input, output, ticks, free memory, and file operations. Multiple user
+processes can coexist and exchange messages; SMP remains unsupported.

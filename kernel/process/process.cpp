@@ -11,6 +11,16 @@
 
 namespace
 {
+    constexpr size_t MAX_PROCESS_FILE_DESCRIPTORS = 8;
+    constexpr int32_t EBADF_VALUE = -9;
+    constexpr int32_t ESRCH_VALUE = -3;
+
+    struct ProcessFileDescriptor
+    {
+        bool used;
+        VFS::Handle handle;
+    };
+
     struct ProcessControlBlock
     {
         uint64_t id;
@@ -26,6 +36,8 @@ namespace
         uint64_t user_stack_top;
         bool wait_claimed;
         IPC::MessageQueue mailbox;
+        ProcessFileDescriptor file_descriptors[
+            MAX_PROCESS_FILE_DESCRIPTORS];
     };
 
     constexpr uint64_t USER_CODE_ADDRESS = 0x4000000000ULL;
@@ -139,8 +151,25 @@ namespace
 #endif
     }
 
+    static void close_process_files(ProcessControlBlock* process)
+    {
+        if (!process)
+            return;
+        const uint64_t flags = save_and_disable_interrupts();
+        for (size_t index = 0; index < MAX_PROCESS_FILE_DESCRIPTORS; ++index)
+        {
+            ProcessFileDescriptor& descriptor =
+                process->file_descriptors[index];
+            if (descriptor.used)
+                VFS::close(descriptor.handle);
+            descriptor = {};
+        }
+        restore_interrupts(flags);
+    }
+
     static void clear_process(ProcessControlBlock* process)
     {
+        close_process_files(process);
         process->id = 0;
         process->parent_id = 0;
         process->main_thread_id = 0;
@@ -198,6 +227,7 @@ namespace
                                  process->user_stack_top);
             int32_t user_exit_code = -1;
             Scheduler::current_user_exit_code(&user_exit_code);
+            close_process_files(process);
             const uint64_t flags = save_and_disable_interrupts();
             process->exit_code = user_exit_code;
             process->state = Process::State::Exited;
@@ -209,6 +239,7 @@ namespace
         void* const entry_argument = process->argument;
         const int32_t exit_code = entry(entry_argument);
 
+        close_process_files(process);
         const uint64_t flags = save_and_disable_interrupts();
         process->exit_code = exit_code;
         process->state = Process::State::Exited;
@@ -232,6 +263,9 @@ namespace
     uint64_t process_test_user_pages_before;
     uint64_t process_test_user_pages_after;
     uint64_t process_test_parent_root;
+    uint32_t process_test_parent_fd;
+    volatile bool process_test_fd_isolated;
+    volatile bool process_test_fd_round_trip;
     volatile bool process_test_ipc_delivered;
     volatile bool process_test_ipc_sender_ran;
     volatile bool process_test_user_ipc_passed;
@@ -241,6 +275,9 @@ namespace
         const uint64_t sender_id = Process::current_id();
         Process::ProcessInfo info{};
         IPC::Message message{};
+        char parent_file_byte = 0;
+        process_test_fd_isolated = Process::read_file(
+            process_test_parent_fd, &parent_file_byte, 1) == EBADF_VALUE;
         message.type = 0x495043;
         message.size = 3;
         message.payload[0] = 'I';
@@ -252,93 +289,182 @@ namespace
         return process_test_ipc_sender_ran ? 0x4321 : -1;
     }
 
+    struct UserIpcTestProcess
+    {
+        Memory::Virtual::AddressSpace address_space;
+        uint64_t code_page;
+        uint64_t stack_page;
+        uint64_t process_id;
+        bool code_mapped;
+        bool stack_mapped;
+        bool created;
+    };
+
+    static bool create_user_ipc_test_process(
+        UserIpcTestProcess* test_process, const uint8_t* code_blob,
+        size_t code_size, size_t target_offset, uint64_t target_process_id,
+        const IPC::Message* outgoing_message)
+    {
+        if (!test_process || !code_blob || !code_size ||
+            target_offset + sizeof(uint64_t) > code_size)
+            return false;
+
+        *test_process = {};
+        const bool space_created = Memory::Virtual::create_address_space(
+            &test_process->address_space);
+        test_process->code_page = space_created
+            ? Memory::Physical::allocate_page() : 0;
+        test_process->stack_page = test_process->code_page
+            ? Memory::Physical::allocate_page() : 0;
+        if (!test_process->code_page || !test_process->stack_page)
+            goto cleanup;
+
+        {
+            volatile uint8_t* const code =
+                reinterpret_cast<volatile uint8_t*>(static_cast<uintptr_t>(
+                    test_process->code_page));
+            for (size_t index = 0; index < code_size; ++index)
+                code[index] = code_blob[index];
+            for (size_t index = 0; index < sizeof(target_process_id); ++index)
+                code[target_offset + index] = static_cast<uint8_t>(
+                    target_process_id >> (index * 8));
+
+            if (outgoing_message)
+            {
+                const volatile uint8_t* const message =
+                    reinterpret_cast<const volatile uint8_t*>(
+                        outgoing_message);
+                for (size_t index = 0; index < sizeof(*outgoing_message);
+                     ++index)
+                {
+                    code[0x200 + index] = message[index];
+                }
+            }
+        }
+
+        test_process->code_mapped = Memory::Virtual::map_user_page(
+            &test_process->address_space, USER_CODE_ADDRESS,
+            test_process->code_page, false);
+        test_process->stack_mapped = test_process->code_mapped &&
+            Memory::Virtual::map_user_page(
+                &test_process->address_space, USER_STACK_ADDRESS,
+                test_process->stack_page, true);
+        test_process->created = test_process->stack_mapped &&
+            Process::create_user_process(
+                &test_process->address_space, USER_CODE_ADDRESS,
+                USER_STACK_ADDRESS + Memory::Virtual::PAGE_SIZE,
+                &test_process->process_id);
+        if (test_process->created)
+            return true;
+
+    cleanup:
+        if (test_process->stack_mapped)
+            Memory::Virtual::unmap_user_page(
+                &test_process->address_space, USER_STACK_ADDRESS);
+        if (test_process->code_mapped)
+            Memory::Virtual::unmap_user_page(
+                &test_process->address_space, USER_CODE_ADDRESS);
+        if (test_process->address_space.root_physical_address)
+            Memory::Virtual::destroy_address_space(
+                &test_process->address_space);
+        if (test_process->stack_page)
+            Memory::Physical::free_page(test_process->stack_page);
+        if (test_process->code_page)
+            Memory::Physical::free_page(test_process->code_page);
+        test_process->stack_page = 0;
+        test_process->code_page = 0;
+        return false;
+    }
+
+    static bool reclaim_user_ipc_test_process(
+        UserIpcTestProcess* test_process, bool waited)
+    {
+        if (!test_process || !test_process->created || !waited)
+            return false;
+        const bool stack_freed = test_process->stack_page &&
+            Memory::Physical::free_page(test_process->stack_page);
+        const bool code_freed = test_process->code_page &&
+            Memory::Physical::free_page(test_process->code_page);
+        test_process->stack_page = 0;
+        test_process->code_page = 0;
+        return stack_freed && code_freed;
+    }
+
     static bool process_test_user_ipc(uint64_t parent_process_id)
     {
         const uint64_t parent_root = Memory::Virtual::active_root();
         const uint64_t pages_before = Memory::Physical::available_pages();
-        Memory::Virtual::AddressSpace address_space{};
-        const bool space_created =
-            Memory::Virtual::create_address_space(&address_space);
-        const uint64_t code_page = space_created
-            ? Memory::Physical::allocate_page() : 0;
-        const uint64_t stack_page = code_page
-            ? Memory::Physical::allocate_page() : 0;
-        if (code_page)
-        {
-            volatile uint8_t* const code =
-                reinterpret_cast<volatile uint8_t*>(
-                    static_cast<uintptr_t>(code_page));
-            for (size_t index = 0; index < sizeof(user_ipc_test_code); ++index)
-                code[index] = user_ipc_test_code[index];
-            for (size_t index = 0; index < sizeof(parent_process_id); ++index)
-            {
-                code[USER_IPC_TARGET_OFFSET + index] =
-                    static_cast<uint8_t>(parent_process_id >> (index * 8));
-            }
-
-            IPC::Message response{};
-            response.type = 0x52504C59;
-            response.size = 3;
-            response.payload[0] = 'R';
-            response.payload[1] = 'P';
-            response.payload[2] = 'L';
-            const volatile uint8_t* const response_bytes =
-                reinterpret_cast<const volatile uint8_t*>(&response);
-            for (size_t index = 0; index < sizeof(response); ++index)
-                code[0x200 + index] = response_bytes[index];
-        }
-
-        const bool code_mapped = code_page &&
-            Memory::Virtual::map_user_page(
-                &address_space, USER_CODE_ADDRESS, code_page, false);
-        const bool stack_mapped = code_mapped && stack_page &&
-            Memory::Virtual::map_user_page(
-                &address_space, USER_STACK_ADDRESS, stack_page, true);
-        uint64_t user_process_id = 0;
-        const bool created = stack_mapped && Process::create_user_process(
-            &address_space, USER_CODE_ADDRESS,
-            USER_STACK_ADDRESS + Memory::Virtual::PAGE_SIZE,
-            &user_process_id);
-
         IPC::Message request{};
         request.type = 0x524551;
         request.size = 3;
         request.payload[0] = 'R';
         request.payload[1] = 'E';
         request.payload[2] = 'Q';
-        const bool request_queued = created &&
-            Process::send_message(user_process_id, &request);
-        int32_t user_exit_code = -1;
-        const bool waited = created && Process::wait_for_process(
-            user_process_id, &user_exit_code);
+        IPC::Message response{};
+        response.type = 0x52504C59;
+        response.size = 3;
+        response.payload[0] = 'R';
+        response.payload[1] = 'P';
+        response.payload[2] = 'L';
+
+        UserIpcTestProcess sender{};
+        UserIpcTestProcess receiver{};
+        const bool sender_created = create_user_ipc_test_process(
+            &sender, user_ipc_sender_code, sizeof(user_ipc_sender_code),
+            USER_IPC_PEER_TARGET_OFFSET, 0, &request);
+        const bool receiver_created = sender_created &&
+            create_user_ipc_test_process(
+                &receiver, user_ipc_test_code, sizeof(user_ipc_test_code),
+                USER_IPC_TARGET_OFFSET, parent_process_id, &response);
+
+        if (receiver_created)
+        {
+            volatile uint8_t* const sender_code =
+                reinterpret_cast<volatile uint8_t*>(static_cast<uintptr_t>(
+                    sender.code_page));
+            for (size_t index = 0; index < sizeof(receiver.process_id); ++index)
+            {
+                sender_code[USER_IPC_PEER_TARGET_OFFSET + index] =
+                    static_cast<uint8_t>(receiver.process_id >> (index * 8));
+            }
+        }
+
+        Process::ProcessInfo sender_info{};
+        Process::ProcessInfo receiver_info{};
+        const bool address_spaces_isolated = receiver_created &&
+            Process::get_info(sender.process_id, &sender_info) &&
+            Process::get_info(receiver.process_id, &receiver_info) &&
+            sender.process_id != receiver.process_id &&
+            sender_info.parent_id == parent_process_id &&
+            receiver_info.parent_id == parent_process_id &&
+            sender_info.address_space_root != receiver_info.address_space_root &&
+            sender_info.state == Process::State::Ready &&
+            receiver_info.state == Process::State::Ready;
+
+        int32_t sender_exit_code = -1;
+        const bool sender_waited = sender_created &&
+            Process::wait_for_process(sender.process_id, &sender_exit_code);
+        int32_t receiver_exit_code = -1;
+        const bool receiver_waited = receiver_created &&
+            Process::wait_for_process(receiver.process_id,
+                                      &receiver_exit_code);
         IPC::Message reply{};
-        const bool reply_received = waited &&
+        const bool reply_received = receiver_waited &&
             Process::receive_message(&reply);
         const bool message_valid = reply_received &&
-            reply.sender == user_process_id && reply.type == 0x52504C59 &&
+            reply.sender == receiver.process_id && reply.type == 0x52504C59 &&
             reply.size == 3 && reply.payload[0] == 'R' &&
             reply.payload[1] == 'P' && reply.payload[2] == 'L';
 
-        if (!created)
-        {
-            if (stack_mapped)
-                Memory::Virtual::unmap_user_page(
-                    &address_space, USER_STACK_ADDRESS);
-            if (code_mapped)
-                Memory::Virtual::unmap_user_page(
-                    &address_space, USER_CODE_ADDRESS);
-            if (address_space.root_physical_address)
-                Memory::Virtual::destroy_address_space(&address_space);
-        }
-        if (created && !waited)
-            return false;
-        if (stack_page)
-            Memory::Physical::free_page(stack_page);
-        if (code_page)
-            Memory::Physical::free_page(code_page);
-
-        return created && request_queued && waited && user_exit_code == 0 &&
-            message_valid && Memory::Virtual::active_root() == parent_root &&
+        const bool sender_reclaimed = !sender_created ||
+            reclaim_user_ipc_test_process(&sender, sender_waited);
+        const bool receiver_reclaimed = !receiver_created ||
+            reclaim_user_ipc_test_process(&receiver, receiver_waited);
+        return sender_created && receiver_created && address_spaces_isolated &&
+            sender_waited &&
+            receiver_waited && sender_exit_code == 0 &&
+            receiver_exit_code == 0 && message_valid && sender_reclaimed &&
+            receiver_reclaimed && Memory::Virtual::active_root() == parent_root &&
             Memory::Physical::available_pages() == pages_before;
     }
 
@@ -352,6 +478,18 @@ namespace
             info.id == process_id && info.parent_id == 0 &&
             info.address_space_root == Memory::Virtual::active_root() &&
             info.address_space_root != process_test_parent_root;
+
+        const char file_contents[] = "process private fd";
+        const int32_t file_descriptor = Process::open_file(
+            "/process-fd-test", VFS::READ | VFS::WRITE | VFS::CREATE |
+                                    VFS::TRUNCATE);
+        process_test_parent_fd = file_descriptor >=
+                static_cast<int32_t>(Process::FIRST_FILE_DESCRIPTOR)
+            ? static_cast<uint32_t>(file_descriptor) : UINT32_MAX;
+        const bool file_written = file_descriptor >= 0 &&
+            Process::write_file(static_cast<uint32_t>(file_descriptor),
+                                file_contents, sizeof(file_contents) - 1) ==
+                static_cast<int64_t>(sizeof(file_contents) - 1);
 
         uint64_t sender_process_id = 0;
         const bool sender_created = Process::create_kernel_process(
@@ -367,6 +505,27 @@ namespace
             message.size == 3 && message.payload[0] == 'I' &&
             message.payload[1] == 'P' && message.payload[2] == 'C' &&
             !Process::receive_message(&message);
+
+        char file_copy[sizeof(file_contents)] = {};
+        const bool file_rewound = file_descriptor >= 0 &&
+            Process::seek_file(static_cast<uint32_t>(file_descriptor), 0) == 0;
+        const int64_t file_read = file_rewound
+            ? Process::read_file(static_cast<uint32_t>(file_descriptor),
+                                 file_copy, sizeof(file_copy) - 1)
+            : -1;
+        bool file_matches = file_read ==
+            static_cast<int64_t>(sizeof(file_contents) - 1);
+        for (size_t index = 0; index < sizeof(file_contents) - 1; ++index)
+            file_matches = file_matches &&
+                file_copy[index] == file_contents[index];
+        const bool file_closed = file_descriptor >= 0 &&
+            Process::close_file(static_cast<uint32_t>(file_descriptor)) == 0;
+        const bool closed_fd_rejected = file_descriptor >= 0 &&
+            Process::read_file(static_cast<uint32_t>(file_descriptor),
+                               file_copy, 1) == EBADF_VALUE;
+        process_test_fd_round_trip = file_written && file_rewound &&
+            file_matches && file_closed && closed_fd_rejected;
+
         process_test_user_ipc_passed = process_test_child_identity_valid &&
             process_test_user_ipc(process_id);
         return 0x1234;
@@ -584,18 +743,15 @@ namespace Process
 
         const uint64_t flags = save_and_disable_interrupts();
         ProcessControlBlock* process = nullptr;
-        bool another_user_process_exists = false;
         for (size_t index = 0; index < MAX_PROCESSES; ++index)
         {
-            if (processes[index].user_mode &&
-                processes[index].state != State::Unused)
-                another_user_process_exists = true;
             if (processes[index].state == State::Unused)
             {
                 process = &processes[index];
+                break;
             }
         }
-        if (!process || another_user_process_exists)
+        if (!process)
         {
             restore_interrupts(flags);
             return false;
@@ -761,6 +917,162 @@ namespace Process
         return received;
     }
 
+    int32_t open_file(const char* path, uint32_t flags)
+    {
+        if (!process_table_initialized)
+            return ESRCH_VALUE;
+
+        const uint64_t process_id = Scheduler::current_process_id();
+        const uint64_t interrupt_flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(process_id);
+        if (!process || process->state == State::Exited)
+        {
+            restore_interrupts(interrupt_flags);
+            return ESRCH_VALUE;
+        }
+
+        size_t descriptor_index = 0;
+        while (descriptor_index < MAX_PROCESS_FILE_DESCRIPTORS &&
+               process->file_descriptors[descriptor_index].used)
+            ++descriptor_index;
+        if (descriptor_index == MAX_PROCESS_FILE_DESCRIPTORS)
+        {
+            restore_interrupts(interrupt_flags);
+            return -24; /* EMFILE */
+        }
+
+        VFS::Handle handle = 0;
+        const int32_t result = VFS::open(path, flags, &handle);
+        if (result == 0)
+        {
+            process->file_descriptors[descriptor_index] = {true, handle};
+            restore_interrupts(interrupt_flags);
+            return static_cast<int32_t>(FIRST_FILE_DESCRIPTOR +
+                                        descriptor_index);
+        }
+
+        restore_interrupts(interrupt_flags);
+        return result;
+    }
+
+    int64_t read_file(uint32_t descriptor, void* buffer, size_t length)
+    {
+        if (!process_table_initialized)
+            return ESRCH_VALUE;
+        if (descriptor < FIRST_FILE_DESCRIPTOR ||
+            descriptor - FIRST_FILE_DESCRIPTOR >=
+                MAX_PROCESS_FILE_DESCRIPTORS)
+            return EBADF_VALUE;
+
+        const uint64_t interrupt_flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(
+            Scheduler::current_process_id());
+        if (!process || process->state == State::Exited)
+        {
+            restore_interrupts(interrupt_flags);
+            return ESRCH_VALUE;
+        }
+        ProcessFileDescriptor& file_descriptor = process->file_descriptors[
+            descriptor - FIRST_FILE_DESCRIPTOR];
+        if (!file_descriptor.used)
+        {
+            restore_interrupts(interrupt_flags);
+            return EBADF_VALUE;
+        }
+        const int64_t result = VFS::read(file_descriptor.handle, buffer, length);
+        restore_interrupts(interrupt_flags);
+        return result;
+    }
+
+    int64_t write_file(uint32_t descriptor, const void* buffer, size_t length)
+    {
+        if (!process_table_initialized)
+            return ESRCH_VALUE;
+        if (descriptor < FIRST_FILE_DESCRIPTOR ||
+            descriptor - FIRST_FILE_DESCRIPTOR >=
+                MAX_PROCESS_FILE_DESCRIPTORS)
+            return EBADF_VALUE;
+
+        const uint64_t interrupt_flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(
+            Scheduler::current_process_id());
+        if (!process || process->state == State::Exited)
+        {
+            restore_interrupts(interrupt_flags);
+            return ESRCH_VALUE;
+        }
+        ProcessFileDescriptor& file_descriptor = process->file_descriptors[
+            descriptor - FIRST_FILE_DESCRIPTOR];
+        if (!file_descriptor.used)
+        {
+            restore_interrupts(interrupt_flags);
+            return EBADF_VALUE;
+        }
+        const int64_t result = VFS::write(file_descriptor.handle, buffer, length);
+        restore_interrupts(interrupt_flags);
+        return result;
+    }
+
+    int32_t seek_file(uint32_t descriptor, size_t offset)
+    {
+        if (!process_table_initialized)
+            return ESRCH_VALUE;
+        if (descriptor < FIRST_FILE_DESCRIPTOR ||
+            descriptor - FIRST_FILE_DESCRIPTOR >=
+                MAX_PROCESS_FILE_DESCRIPTORS)
+            return EBADF_VALUE;
+
+        const uint64_t interrupt_flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(
+            Scheduler::current_process_id());
+        if (!process || process->state == State::Exited)
+        {
+            restore_interrupts(interrupt_flags);
+            return ESRCH_VALUE;
+        }
+        ProcessFileDescriptor& file_descriptor = process->file_descriptors[
+            descriptor - FIRST_FILE_DESCRIPTOR];
+        if (!file_descriptor.used)
+        {
+            restore_interrupts(interrupt_flags);
+            return EBADF_VALUE;
+        }
+        const int32_t result = VFS::seek(file_descriptor.handle, offset);
+        restore_interrupts(interrupt_flags);
+        return result;
+    }
+
+    int32_t close_file(uint32_t descriptor)
+    {
+        if (!process_table_initialized)
+            return ESRCH_VALUE;
+        if (descriptor < FIRST_FILE_DESCRIPTOR ||
+            descriptor - FIRST_FILE_DESCRIPTOR >=
+                MAX_PROCESS_FILE_DESCRIPTORS)
+            return EBADF_VALUE;
+
+        const uint64_t interrupt_flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(
+            Scheduler::current_process_id());
+        if (!process || process->state == State::Exited)
+        {
+            restore_interrupts(interrupt_flags);
+            return ESRCH_VALUE;
+        }
+        ProcessFileDescriptor& file_descriptor = process->file_descriptors[
+            descriptor - FIRST_FILE_DESCRIPTOR];
+        if (!file_descriptor.used)
+        {
+            restore_interrupts(interrupt_flags);
+            return EBADF_VALUE;
+        }
+        const int32_t result = VFS::close(file_descriptor.handle);
+        if (result == 0)
+            file_descriptor = {};
+        restore_interrupts(interrupt_flags);
+        return result;
+    }
+
     bool self_test()
     {
         if (!process_table_initialized)
@@ -784,6 +1096,9 @@ namespace Process
         process_test_ipc_delivered = false;
         process_test_ipc_sender_ran = false;
         process_test_user_ipc_passed = false;
+        process_test_parent_fd = UINT32_MAX;
+        process_test_fd_isolated = false;
+        process_test_fd_round_trip = false;
 
         bool passed = Scheduler::create_kernel_thread(
             process_test_driver, nullptr);
@@ -796,6 +1111,7 @@ namespace Process
                  process_test_process_info_valid &&
                  process_test_child_identity_valid &&
                  process_test_parent_root_restored &&
+                 process_test_fd_isolated && process_test_fd_round_trip &&
                  process_test_ipc_sender_ran && process_test_ipc_delivered &&
                  process_test_user_ipc_passed &&
                  process_test_exit_code == 0x1234 &&
@@ -816,12 +1132,22 @@ namespace Process
                      process_test_user_pages_before);
             Log::hex("Process self-test pages after",
                      process_test_user_pages_after);
+            Log::hex("Process self-test fd isolation",
+                     process_test_fd_isolated ? 1 : 0);
+            Log::hex("Process self-test fd round trip",
+                     process_test_fd_round_trip ? 1 : 0);
         }
 
         const uint64_t flags = save_and_disable_interrupts();
+        bool all_processes_unused = true;
         for (size_t index = 0; index < MAX_PROCESSES; ++index)
+        {
+            all_processes_unused =
+                processes[index].state == State::Unused && all_processes_unused;
             passed = processes[index].state == State::Unused && passed;
+        }
         restore_interrupts(flags);
-        return passed;
+        const bool filesystem_reset = all_processes_unused && VFS::initialize();
+        return passed && filesystem_reset;
     }
 }

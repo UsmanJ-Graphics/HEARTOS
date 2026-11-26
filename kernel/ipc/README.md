@@ -26,4 +26,5 @@ process mailbox or no queued message. These syscalls do not block.
 
 Boot self-tests check empty/full behavior, FIFO ordering, payload integrity,
 ring-index wraparound, oversized-message rejection, user-pointer validation,
-and a ring-3 child receiving a parent request and sending a reply.
+and two simultaneously live ring-3 processes using separate address spaces to
+send a request and reply through their mailboxes.

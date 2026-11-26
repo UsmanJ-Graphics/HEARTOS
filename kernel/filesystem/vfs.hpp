@@ -1,0 +1,33 @@
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+
+namespace VFS
+{
+    constexpr size_t MAX_FILES = 8;
+    constexpr size_t MAX_HANDLES = 16;
+    constexpr size_t MAX_PATH_LENGTH = 31;
+    constexpr size_t MAX_FILE_SIZE = 4096;
+
+    enum OpenFlags : uint32_t
+    {
+        READ = 1u << 0,
+        WRITE = 1u << 1,
+        CREATE = 1u << 2,
+        TRUNCATE = 1u << 3
+    };
+
+    /* Handle zero is invalid. Handles become stale after close. */
+    using Handle = uint32_t;
+
+    bool initialize();
+    int32_t open(const char* path, uint32_t flags, Handle* handle);
+    int64_t read(Handle handle, void* buffer, size_t length);
+    int64_t write(Handle handle, const void* buffer, size_t length);
+    int32_t seek(Handle handle, size_t offset);
+    int32_t close(Handle handle);
+
+    /* Runs deterministic VFS checks and leaves the filesystem empty. */
+    bool self_test();
+}

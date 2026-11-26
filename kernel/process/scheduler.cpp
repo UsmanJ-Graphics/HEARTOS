@@ -81,6 +81,7 @@ namespace
         thread->in_ready_queue = false;
         thread->joinable = false;
         thread->join_claimed = false;
+        thread->user_mode_context = {};
     }
 
     static bool enqueue(ReadyQueue& queue,
@@ -580,6 +581,11 @@ namespace Scheduler
         return (current_thread->privilege_stack_base +
                 current_thread->privilege_stack_size) &
                ~static_cast<uintptr_t>(0xFULL);
+    }
+
+    UserModeContext* current_user_mode_context()
+    {
+        return current_thread ? &current_thread->user_mode_context : nullptr;
     }
 
     bool record_current_user_exit(int32_t exit_code)

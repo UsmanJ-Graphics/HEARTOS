@@ -11,6 +11,7 @@
 #include "../process/scheduler.hpp"
 #include "../process/process.hpp"
 #include "../ipc/message_queue.hpp"
+#include "../filesystem/vfs.hpp"
 #if defined(HEARTOS_ENABLE_USER_SHELL)
 #include "../process/user_shell.hpp"
 #endif
@@ -107,6 +108,11 @@ extern "C" void kmain(HeartOSBootInfo* boot)
         Log::info("Kernel IPC message queue self-test passed.");
     else
         Log::error("Kernel IPC message queue self-test failed.");
+
+    if (VFS::self_test())
+        Log::info("In-memory VFS file operation self-test passed.");
+    else
+        Log::error("In-memory VFS file operation self-test failed.");
 
     Log::info("HeartKernel entered.");
     Log::info("64-bit execution is active.");
@@ -390,9 +396,9 @@ extern "C" void kmain(HeartOSBootInfo* boot)
         process_test_passed = process_test_passed &&
             Memory::Physical::available_pages() == pages_before_process_test;
         if (process_test_passed)
-            Log::info("Kernel/user process and ring-3 IPC self-test passed.");
+            Log::info("Concurrent processes, IPC, and file descriptor self-test passed.");
         else
-            Log::error("Kernel/user process and ring-3 IPC self-test failed.");
+            Log::error("Concurrent process, IPC, and file descriptor self-test failed.");
     }
 
     if (Interrupts::start_timer(100))

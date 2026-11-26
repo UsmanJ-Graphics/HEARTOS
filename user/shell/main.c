@@ -11,6 +11,16 @@ enum
     SYS_GET_FREE_PAGES = HEARTOS_SYSCALL_GET_FREE_PAGES,
     SYS_SEND_MESSAGE = HEARTOS_SYSCALL_SEND_MESSAGE,
     SYS_RECEIVE_MESSAGE = HEARTOS_SYSCALL_RECEIVE_MESSAGE,
+    SYS_OPEN_FILE = HEARTOS_SYSCALL_OPEN_FILE,
+    SYS_READ_FILE = HEARTOS_SYSCALL_READ_FILE,
+    SYS_WRITE_FILE = HEARTOS_SYSCALL_WRITE_FILE,
+    SYS_SEEK_FILE = HEARTOS_SYSCALL_SEEK_FILE,
+    SYS_CLOSE_FILE = HEARTOS_SYSCALL_CLOSE_FILE,
+    SYS_WAIT_CHAR = HEARTOS_SYSCALL_WAIT_CHAR,
+    FILE_OPEN_READ = HEARTOS_FILE_OPEN_READ,
+    FILE_OPEN_WRITE = HEARTOS_FILE_OPEN_WRITE,
+    FILE_OPEN_CREATE = HEARTOS_FILE_OPEN_CREATE,
+    FILE_OPEN_TRUNCATE = HEARTOS_FILE_OPEN_TRUNCATE,
     LINE_CAPACITY = 128
 };
 
@@ -33,6 +43,38 @@ static uint64_t syscall_write(const char* text, uint64_t length)
         : "+a"(number)
         : "D"(text), "S"(length)
         : "memory", "cc", "rcx", "rdx", "r8", "r9", "r10", "r11");
+    return number;
+}
+
+static uint64_t syscall2(uint64_t number, uint64_t argument1,
+                         uint64_t argument2)
+{
+    __asm__ __volatile__(
+        "int $0x80"
+        : "+a"(number)
+        : "D"(argument1), "S"(argument2)
+        : "memory", "cc", "rcx", "rdx", "r8", "r9", "r10", "r11");
+    return number;
+}
+
+static uint64_t syscall1(uint64_t number, uint64_t argument1)
+{
+    __asm__ __volatile__(
+        "int $0x80"
+        : "+a"(number)
+        : "D"(argument1)
+        : "memory", "cc", "rcx", "rdx", "rsi", "r8", "r9", "r10", "r11");
+    return number;
+}
+
+static uint64_t syscall3(uint64_t number, uint64_t argument1,
+                         uint64_t argument2, uint64_t argument3)
+{
+    __asm__ __volatile__(
+        "int $0x80"
+        : "+a"(number)
+        : "D"(argument1), "S"(argument2), "d"(argument3)
+        : "memory", "cc", "rcx", "r8", "r9", "r10", "r11");
     return number;
 }
 
@@ -98,6 +140,154 @@ static void write_hex(uint64_t value)
     write_bytes(buffer, sizeof(buffer));
 }
 
+static int make_root_path(const char* name, size_t length,
+                          char path[HEARTOS_MAX_FILE_PATH_LENGTH + 1])
+{
+    if (!name || length == 0 || length >= HEARTOS_MAX_FILE_PATH_LENGTH)
+        return 0;
+    path[0] = '/';
+    for (size_t index = 0; index < length; ++index)
+        path[index + 1] = name[index];
+    path[length + 1] = '\0';
+    return 1;
+}
+
+static int32_t open_file(const char* path, uint32_t flags)
+{
+    return (int32_t)syscall2(SYS_OPEN_FILE, (uint64_t)(uintptr_t)path, flags);
+}
+
+static void close_file(uint32_t descriptor)
+{
+    (void)syscall1(SYS_CLOSE_FILE, descriptor);
+}
+
+static void execute_touch(const char* name)
+{
+    const size_t length = string_length(name);
+    char path[HEARTOS_MAX_FILE_PATH_LENGTH + 1];
+    if (!make_root_path(name, length, path))
+    {
+        write_text("Usage: touch <filename>\r\n");
+        return;
+    }
+    const int32_t descriptor = open_file(
+        path, FILE_OPEN_WRITE | FILE_OPEN_CREATE);
+    if (descriptor < 0)
+    {
+        write_text("Could not create file.\r\n");
+        return;
+    }
+    close_file((uint32_t)descriptor);
+    write_text("File created.\r\n");
+}
+
+static void execute_write(const char* arguments)
+{
+    size_t name_length = 0;
+    while (arguments[name_length] != '\0' && arguments[name_length] != ' ')
+        ++name_length;
+    if (arguments[name_length] != ' ' || arguments[name_length + 1] == '\0')
+    {
+        write_text("Usage: write <filename> <text>\r\n");
+        return;
+    }
+
+    char path[HEARTOS_MAX_FILE_PATH_LENGTH + 1];
+    if (!make_root_path(arguments, name_length, path))
+    {
+        write_text("Invalid filename.\r\n");
+        return;
+    }
+    const char* const contents = arguments + name_length + 1;
+    const size_t content_length = string_length(contents);
+    const int32_t descriptor = open_file(
+        path, FILE_OPEN_WRITE | FILE_OPEN_CREATE | FILE_OPEN_TRUNCATE);
+    if (descriptor < 0)
+    {
+        write_text("Could not open file for writing.\r\n");
+        return;
+    }
+    const uint64_t written = syscall3(
+        SYS_WRITE_FILE, (uint32_t)descriptor,
+        (uint64_t)(uintptr_t)contents, content_length);
+    close_file((uint32_t)descriptor);
+    if (written == content_length)
+        write_text("File written.\r\n");
+    else
+        write_text("File write failed.\r\n");
+}
+
+static void execute_cat(const char* name)
+{
+    const size_t length = string_length(name);
+    char path[HEARTOS_MAX_FILE_PATH_LENGTH + 1];
+    if (!make_root_path(name, length, path))
+    {
+        write_text("Usage: cat <filename>\r\n");
+        return;
+    }
+    const int32_t descriptor = open_file(path, FILE_OPEN_READ);
+    if (descriptor < 0)
+    {
+        write_text("Could not open file.\r\n");
+        return;
+    }
+
+    char buffer[64];
+    for (;;)
+    {
+        const uint64_t count = syscall3(
+            SYS_READ_FILE, (uint32_t)descriptor,
+            (uint64_t)(uintptr_t)buffer, sizeof(buffer));
+        if (count == 0)
+            break;
+        if (count > sizeof(buffer) || count > (uint64_t)-4096)
+        {
+            write_text("File read failed.\r\n");
+            break;
+        }
+        write_bytes(buffer, (size_t)count);
+    }
+    close_file((uint32_t)descriptor);
+    write_text("\r\n");
+}
+
+static int file_syscall_self_test(void)
+{
+    static const char path[] = "/.syscall-check";
+    static const uint8_t expected[] = {'V', 'F', 'S', 0, '!'};
+    uint8_t received[sizeof(expected)] = {};
+    const int32_t descriptor = open_file(
+        path, FILE_OPEN_READ | FILE_OPEN_WRITE | FILE_OPEN_CREATE |
+                  FILE_OPEN_TRUNCATE);
+    if (descriptor < 0)
+        return 0;
+
+    int passed = syscall3(SYS_WRITE_FILE, (uint32_t)descriptor, 0, 1) ==
+                 (uint64_t)-14;
+    const uint64_t written = syscall3(
+        SYS_WRITE_FILE, (uint32_t)descriptor,
+        (uint64_t)(uintptr_t)expected, sizeof(expected));
+    passed = passed && written == sizeof(expected);
+    passed = passed && syscall2(SYS_SEEK_FILE,
+                                (uint32_t)descriptor, 0) == 0;
+    passed = passed && syscall3(SYS_READ_FILE, (uint32_t)descriptor,
+                                0, 1) == (uint64_t)-14;
+    const uint64_t bytes_read = syscall3(
+        SYS_READ_FILE, (uint32_t)descriptor,
+        (uint64_t)(uintptr_t)received, sizeof(received));
+    passed = passed && bytes_read == sizeof(expected);
+    for (size_t index = 0; index < sizeof(expected); ++index)
+        passed = passed && received[index] == expected[index];
+
+    const uint64_t close_result = syscall1(
+        SYS_CLOSE_FILE, (uint32_t)descriptor);
+    const uint64_t stale_result = syscall1(
+        SYS_CLOSE_FILE, (uint32_t)descriptor);
+    return passed && close_result == 0 && stale_result == (uint64_t)-9;
+}
+
 static void execute_command(const char* command)
 {
     if (command[0] == '\0')
@@ -105,7 +295,7 @@ static void execute_command(const char* command)
 
     if (string_equals(command, "help"))
     {
-        write_text("Commands: help, ticks, mem, echo text\r\n");
+        write_text("Commands: help, ticks, mem, echo text, touch name, write name text, cat name\r\n");
     }
     else if (string_equals(command, "ticks"))
     {
@@ -127,6 +317,18 @@ static void execute_command(const char* command)
         write_text(command + 5);
         write_text("\r\n");
     }
+    else if (starts_with(command, "touch "))
+    {
+        execute_touch(command + 6);
+    }
+    else if (starts_with(command, "write "))
+    {
+        execute_write(command + 6);
+    }
+    else if (starts_with(command, "cat "))
+    {
+        execute_cat(command + 4);
+    }
     else
     {
         write_text("Unknown command. Type help for commands.\r\n");
@@ -137,6 +339,9 @@ __attribute__((noreturn, section(".text.entry"), used)) void _start(void)
 {
     char line[LINE_CAPACITY];
     size_t length = 0;
+    write_text(file_syscall_self_test()
+        ? "[INFO] User file syscall self-test passed.\r\n"
+        : "[ERROR] User file syscall self-test failed.\r\n");
     write_text("HeartOS user shell ready.\r\n");
 
     for (;;)
@@ -144,12 +349,7 @@ __attribute__((noreturn, section(".text.entry"), used)) void _start(void)
         write_text("HeartOS> ");
         for (;;)
         {
-            const uint64_t result = syscall0(SYS_READ_CHAR);
-            if (result == (uint64_t)-11)
-            {
-                __asm__ __volatile__("pause");
-                continue;
-            }
+            const uint64_t result = syscall0(SYS_WAIT_CHAR);
             if (result > 0xFF)
                 continue;
 
