@@ -33,6 +33,12 @@ namespace
     const char user_process_message[] =
         "Hello from HeartOS user process!\r\n";
     const uint8_t user_exit_test_code[] = {
+        /* The keyboard queue is empty during this startup check. */
+        0x48, 0xB8, static_cast<uint8_t>(Syscall::READ_CHAR),
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0xCD, 0x80,
+        0x48, 0x83, 0xF8, 0xF5, /* cmp rax, -EAGAIN */
+        0x75, 0x3E,
         /* WRITE(message, message length) */
         0x48, 0xB8, static_cast<uint8_t>(Syscall::WRITE),
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,

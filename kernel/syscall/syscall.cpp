@@ -3,6 +3,7 @@
 #include "../interrupts/interrupts.hpp"
 #include "../memory/virtual.hpp"
 #include "../drivers/serial.hpp"
+#include "../drivers/keyboard.hpp"
 #include "../process/scheduler.hpp"
 
 namespace
@@ -10,6 +11,7 @@ namespace
     constexpr uint64_t ENOSYS_VALUE = static_cast<uint64_t>(-38);
     constexpr uint64_t EFAULT_VALUE = static_cast<uint64_t>(-14);
     constexpr uint64_t EINVAL_VALUE = static_cast<uint64_t>(-22);
+    constexpr uint64_t EAGAIN_VALUE = static_cast<uint64_t>(-11);
     constexpr size_t MAX_WRITE_LENGTH = 256;
     constexpr uint64_t TEST_WRITE_LENGTH = 18;
 
@@ -83,6 +85,16 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
             Serial::putc(buffer[index]);
         user_test_write_passed = argument2 != 0;
         number = argument2;
+        return 0;
+    }
+
+    if (number == Syscall::READ_CHAR)
+    {
+        char character = 0;
+        if (Keyboard::read_char(&character))
+            number = static_cast<uint8_t>(character);
+        else
+            number = EAGAIN_VALUE;
         return 0;
     }
 

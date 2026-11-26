@@ -54,7 +54,7 @@ $(BUILD)/segments.o: kernel/cpu/segments.cpp kernel/cpu/segments.hpp | $(BUILD)
 $(BUILD)/user_mode.o: kernel/cpu/user_mode.cpp kernel/cpu/user_mode.hpp kernel/cpu/segments.hpp kernel/core/logger.hpp kernel/interrupts/interrupts.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp kernel/process/scheduler.hpp kernel/syscall/syscall.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/syscall.o: kernel/syscall/syscall.cpp kernel/syscall/syscall.hpp kernel/interrupts/interrupts.hpp kernel/memory/virtual.hpp kernel/drivers/serial.hpp kernel/process/scheduler.hpp | $(BUILD)
+$(BUILD)/syscall.o: kernel/syscall/syscall.cpp kernel/syscall/syscall.hpp kernel/interrupts/interrupts.hpp kernel/memory/virtual.hpp kernel/drivers/serial.hpp kernel/drivers/keyboard.hpp kernel/process/scheduler.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/user_mode_entry.o: kernel/cpu/user_mode.asm | $(BUILD)
