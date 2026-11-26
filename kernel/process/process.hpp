@@ -3,6 +3,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+namespace IPC { struct Message; }
+
 namespace Memory { namespace Virtual { struct AddressSpace; } }
 
 namespace Process
@@ -41,6 +43,10 @@ namespace Process
                              uint64_t* process_id);
     bool wait_for_process(uint64_t process_id, int32_t* exit_code = nullptr);
     bool get_info(uint64_t process_id, ProcessInfo* info);
+    /* Nonblocking; sender ID is taken from the currently running process. */
+    bool send_message(uint64_t recipient_id, const IPC::Message* message);
+    /* Receives only from the current process's mailbox. */
+    bool receive_message(IPC::Message* message);
     uint64_t current_id();
     bool self_test();
 }

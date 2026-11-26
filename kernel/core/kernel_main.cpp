@@ -10,6 +10,7 @@
 #include "../memory/virtual.hpp"
 #include "../process/scheduler.hpp"
 #include "../process/process.hpp"
+#include "../ipc/message_queue.hpp"
 #if defined(HEARTOS_ENABLE_USER_SHELL)
 #include "../process/user_shell.hpp"
 #endif
@@ -101,6 +102,11 @@ extern "C" void kmain(HeartOSBootInfo* boot)
         Log::info("Kernel process table initialized.");
     else
         Log::error("Kernel process table initialization failed.");
+
+    if (IPC::message_queue_self_test())
+        Log::info("Kernel IPC message queue self-test passed.");
+    else
+        Log::error("Kernel IPC message queue self-test failed.");
 
     Log::info("HeartKernel entered.");
     Log::info("64-bit execution is active.");
@@ -384,7 +390,7 @@ extern "C" void kmain(HeartOSBootInfo* boot)
         process_test_passed = process_test_passed &&
             Memory::Physical::available_pages() == pages_before_process_test;
         if (process_test_passed)
-            Log::info("Kernel/user process address-space/wait self-test passed.");
+            Log::info("Kernel/user process and parent-child IPC self-test passed.");
         else
             Log::error("Kernel/user process address-space/wait self-test failed.");
     }

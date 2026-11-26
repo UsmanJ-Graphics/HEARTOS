@@ -7,6 +7,7 @@
 #include "../interrupts/interrupts.hpp"
 #include "../syscall/syscall.hpp"
 #include "../core/logger.hpp"
+#include "../ipc/message_queue.hpp"
 
 namespace
 {
@@ -24,6 +25,7 @@ namespace
         uint64_t user_entry;
         uint64_t user_stack_top;
         bool wait_claimed;
+        IPC::MessageQueue mailbox;
     };
 
     constexpr uint64_t USER_CODE_ADDRESS = 0x4000000000ULL;
@@ -106,6 +108,7 @@ namespace
         process->user_entry = 0;
         process->user_stack_top = 0;
         process->wait_claimed = false;
+        process->mailbox.reset();
     }
 
     static ProcessControlBlock* find_process(uint64_t process_id)
@@ -184,6 +187,24 @@ namespace
     uint64_t process_test_user_pages_before;
     uint64_t process_test_user_pages_after;
     uint64_t process_test_parent_root;
+    volatile bool process_test_ipc_delivered;
+    volatile bool process_test_ipc_sender_ran;
+
+    static int32_t process_test_ipc_sender(void*)
+    {
+        const uint64_t sender_id = Process::current_id();
+        Process::ProcessInfo info{};
+        IPC::Message message{};
+        message.type = 0x495043;
+        message.size = 3;
+        message.payload[0] = 'I';
+        message.payload[1] = 'P';
+        message.payload[2] = 'C';
+        process_test_ipc_sender_ran = sender_id != 0 &&
+            Process::get_info(sender_id, &info) &&
+            Process::send_message(info.parent_id, &message);
+        return process_test_ipc_sender_ran ? 0x4321 : -1;
+    }
 
     static int32_t process_test_child(void*)
     {
@@ -195,6 +216,21 @@ namespace
             info.id == process_id && info.parent_id == 0 &&
             info.address_space_root == Memory::Virtual::active_root() &&
             info.address_space_root != process_test_parent_root;
+
+        uint64_t sender_process_id = 0;
+        const bool sender_created = Process::create_kernel_process(
+            process_test_ipc_sender, nullptr, &sender_process_id);
+        int32_t sender_exit_code = -1;
+        const bool sender_waited = sender_created &&
+            Process::wait_for_process(sender_process_id, &sender_exit_code);
+        IPC::Message message{};
+        process_test_ipc_delivered = sender_waited &&
+            sender_exit_code == 0x4321 &&
+            Process::receive_message(&message) &&
+            message.sender == sender_process_id && message.type == 0x495043 &&
+            message.size == 3 && message.payload[0] == 'I' &&
+            message.payload[1] == 'P' && message.payload[2] == 'C' &&
+            !Process::receive_message(&message);
         return 0x1234;
     }
 
@@ -548,6 +584,45 @@ namespace Process
         return true;
     }
 
+    bool send_message(uint64_t recipient_id, const IPC::Message* message)
+    {
+        if (!process_table_initialized || !recipient_id || !message ||
+            message->size > IPC::MESSAGE_PAYLOAD_CAPACITY)
+            return false;
+
+        const uint64_t sender_id = Scheduler::current_process_id();
+        const uint64_t flags = save_and_disable_interrupts();
+        ProcessControlBlock* const sender = sender_id
+            ? find_process(sender_id) : nullptr;
+        ProcessControlBlock* const recipient = find_process(recipient_id);
+        if ((sender_id && (!sender || sender->state == State::Exited)) ||
+            !recipient || recipient->state == State::Exited)
+        {
+            restore_interrupts(flags);
+            return false;
+        }
+
+        IPC::Message queued = *message;
+        queued.sender = sender_id;
+        const bool sent = recipient->mailbox.try_send(queued);
+        restore_interrupts(flags);
+        return sent;
+    }
+
+    bool receive_message(IPC::Message* message)
+    {
+        const uint64_t process_id = Scheduler::current_process_id();
+        if (!process_table_initialized || !process_id || !message)
+            return false;
+
+        const uint64_t flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(process_id);
+        const bool received = process && process->state != State::Exited &&
+            process->mailbox.try_receive(message);
+        restore_interrupts(flags);
+        return received;
+    }
+
     bool self_test()
     {
         if (!process_table_initialized)
@@ -568,6 +643,8 @@ namespace Process
         process_test_user_process_exit_code = -1;
         process_test_user_pages_before = 0;
         process_test_user_pages_after = 0;
+        process_test_ipc_delivered = false;
+        process_test_ipc_sender_ran = false;
 
         bool passed = Scheduler::create_kernel_thread(
             process_test_driver, nullptr);
@@ -580,6 +657,7 @@ namespace Process
                  process_test_process_info_valid &&
                  process_test_child_identity_valid &&
                  process_test_parent_root_restored &&
+                 process_test_ipc_sender_ran && process_test_ipc_delivered &&
                  process_test_exit_code == 0x1234 &&
                  process_test_user_process_passed;
 
