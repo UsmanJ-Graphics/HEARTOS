@@ -9,9 +9,10 @@ The kernel API supports create/open, bounded read and write, seek, truncate,
 and close. Handles include a generation so using one after close is rejected.
 Each process receives a private table of eight file descriptors, starting at
 descriptor 3, and open files are closed automatically when the process exits.
-User syscalls expose these operations; the ring-3 shell provides `touch`,
-`write`, and `cat` commands. Each file syscall transfers at most 256 bytes per
-call. Operations disable local interrupts while updating shared filesystem
+User syscalls expose these operations; the ring-3 shell provides `Htouch`,
+`write`, and `Hcat` commands (command names ignore letter case). Each file
+syscall transfers at most 256 bytes per call. Operations disable local
+interrupts while updating shared filesystem
 state; this is intended for the current single-core kernel and is not an SMP
 lock. Errors use negative errno-style values. File contents live only in RAM
 and are lost on reboot. Directory listing and persistent storage are future

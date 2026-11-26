@@ -99,6 +99,13 @@ static size_t string_length(const char* text)
     return length;
 }
 
+static char ascii_lower(char character)
+{
+    if (character >= 'A' && character <= 'Z')
+        return (char)(character - 'A' + 'a');
+    return character;
+}
+
 static void write_text(const char* text)
 {
     write_bytes(text, string_length(text));
@@ -106,7 +113,8 @@ static void write_text(const char* text)
 
 static int string_equals(const char* left, const char* right)
 {
-    while (*left != '\0' && *right != '\0' && *left == *right)
+    while (*left != '\0' && *right != '\0' &&
+           ascii_lower(*left) == ascii_lower(*right))
     {
         ++left;
         ++right;
@@ -118,7 +126,7 @@ static int starts_with(const char* text, const char* prefix)
 {
     while (*prefix != '\0')
     {
-        if (*text != *prefix)
+        if (ascii_lower(*text) != ascii_lower(*prefix))
             return 0;
         ++text;
         ++prefix;
@@ -168,7 +176,7 @@ static void execute_touch(const char* name)
     char path[HEARTOS_MAX_FILE_PATH_LENGTH + 1];
     if (!make_root_path(name, length, path))
     {
-        write_text("Usage: touch <filename>\r\n");
+        write_text("Usage: Htouch <filename>\r\n");
         return;
     }
     const int32_t descriptor = open_file(
@@ -224,7 +232,7 @@ static void execute_cat(const char* name)
     char path[HEARTOS_MAX_FILE_PATH_LENGTH + 1];
     if (!make_root_path(name, length, path))
     {
-        write_text("Usage: cat <filename>\r\n");
+        write_text("Usage: Hcat <filename>\r\n");
         return;
     }
     const int32_t descriptor = open_file(path, FILE_OPEN_READ);
@@ -295,7 +303,7 @@ static void execute_command(const char* command)
 
     if (string_equals(command, "help"))
     {
-        write_text("Commands: help, ticks, mem, echo text, touch name, write name text, cat name\r\n");
+        write_text("Commands: help, ticks, mem, echo text, Htouch name, write name text, Hcat name\r\n");
     }
     else if (string_equals(command, "ticks"))
     {
@@ -317,17 +325,17 @@ static void execute_command(const char* command)
         write_text(command + 5);
         write_text("\r\n");
     }
-    else if (starts_with(command, "touch "))
+    else if (starts_with(command, "Htouch "))
     {
-        execute_touch(command + 6);
+        execute_touch(command + 7);
     }
     else if (starts_with(command, "write "))
     {
         execute_write(command + 6);
     }
-    else if (starts_with(command, "cat "))
+    else if (starts_with(command, "Hcat "))
     {
-        execute_cat(command + 4);
+        execute_cat(command + 5);
     }
     else
     {
