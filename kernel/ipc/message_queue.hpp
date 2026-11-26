@@ -2,19 +2,16 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "../../include/heartos_ipc.h"
 
 namespace IPC
 {
     constexpr size_t MESSAGE_QUEUE_CAPACITY = 8;
-    constexpr size_t MESSAGE_PAYLOAD_CAPACITY = 32;
+    constexpr size_t MESSAGE_PAYLOAD_CAPACITY =
+        HEARTOS_IPC_MESSAGE_PAYLOAD_CAPACITY;
 
-    struct Message
-    {
-        uint64_t sender;
-        uint32_t type;
-        uint32_t size;
-        uint8_t payload[MESSAGE_PAYLOAD_CAPACITY];
-    };
+    using Message = HeartOSIPCMessage;
+    static_assert(sizeof(Message) == 48, "HeartOS IPC message ABI changed");
 
     class MessageQueue
     {

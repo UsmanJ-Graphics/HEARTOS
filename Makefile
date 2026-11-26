@@ -52,7 +52,7 @@ $(BUILD)/kernel_main.o: kernel/core/kernel_main.cpp kernel/core/logger.hpp kerne
 $(BUILD)/kernel_main_uefi.o: kernel/core/kernel_main.cpp kernel/core/logger.hpp kernel/core/shell.hpp kernel/cpu/segments.hpp kernel/cpu/user_mode.hpp kernel/interrupts/interrupts.hpp kernel/drivers/keyboard.hpp kernel/memory/physical.hpp kernel/memory/heap.hpp kernel/memory/virtual.hpp kernel/process/scheduler.hpp kernel/process/process.hpp kernel/process/user_shell.hpp kernel/ipc/message_queue.hpp include/heartos_boot.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -DHEARTOS_ENABLE_USER_SHELL -c $< -o $@
 
-$(BUILD)/user_shell.o: user/shell/main.c | $(BUILD)
+$(BUILD)/user_shell.o: user/shell/main.c include/heartos_syscall.h include/heartos_ipc.h | $(BUILD)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
 $(BUILD)/user_shell.elf: $(BUILD)/user_shell.o user/shell/linker.ld
@@ -67,10 +67,10 @@ $(BUILD)/user_shell_blob.o: $(BUILD)/user_shell.bin
 $(BUILD)/segments.o: kernel/cpu/segments.cpp kernel/cpu/segments.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/user_mode.o: kernel/cpu/user_mode.cpp kernel/cpu/user_mode.hpp kernel/cpu/segments.hpp kernel/core/logger.hpp kernel/interrupts/interrupts.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp kernel/process/scheduler.hpp kernel/syscall/syscall.hpp | $(BUILD)
+$(BUILD)/user_mode.o: kernel/cpu/user_mode.cpp kernel/cpu/user_mode.hpp kernel/cpu/segments.hpp kernel/core/logger.hpp kernel/interrupts/interrupts.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp kernel/process/scheduler.hpp kernel/syscall/syscall.hpp include/heartos_syscall.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/syscall.o: kernel/syscall/syscall.cpp kernel/syscall/syscall.hpp kernel/interrupts/interrupts.hpp kernel/memory/virtual.hpp kernel/memory/physical.hpp kernel/drivers/serial.hpp kernel/drivers/vga.hpp kernel/drivers/keyboard.hpp kernel/process/scheduler.hpp | $(BUILD)
+$(BUILD)/syscall.o: kernel/syscall/syscall.cpp kernel/syscall/syscall.hpp kernel/interrupts/interrupts.hpp kernel/memory/virtual.hpp kernel/memory/physical.hpp kernel/drivers/serial.hpp kernel/drivers/vga.hpp kernel/drivers/keyboard.hpp kernel/process/scheduler.hpp kernel/process/process.hpp kernel/ipc/message_queue.hpp include/heartos_syscall.h include/heartos_ipc.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/user_mode_entry.o: kernel/cpu/user_mode.asm | $(BUILD)
@@ -109,10 +109,10 @@ $(BUILD)/keyboard.o: kernel/drivers/keyboard.cpp kernel/drivers/keyboard.hpp ker
 $(BUILD)/scheduler.o: kernel/process/scheduler.cpp kernel/process/scheduler.hpp kernel/memory/heap.hpp kernel/memory/virtual.hpp kernel/cpu/segments.hpp kernel/interrupts/interrupts.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/process.o: kernel/process/process.cpp kernel/process/process.hpp kernel/process/scheduler.hpp kernel/memory/virtual.hpp kernel/memory/physical.hpp kernel/cpu/user_mode.hpp kernel/interrupts/interrupts.hpp kernel/syscall/syscall.hpp kernel/core/logger.hpp kernel/ipc/message_queue.hpp | $(BUILD)
+$(BUILD)/process.o: kernel/process/process.cpp kernel/process/process.hpp kernel/process/scheduler.hpp kernel/memory/virtual.hpp kernel/memory/physical.hpp kernel/cpu/user_mode.hpp kernel/interrupts/interrupts.hpp kernel/syscall/syscall.hpp kernel/core/logger.hpp kernel/ipc/message_queue.hpp include/heartos_ipc.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/message_queue.o: kernel/ipc/message_queue.cpp kernel/ipc/message_queue.hpp | $(BUILD)
+$(BUILD)/message_queue.o: kernel/ipc/message_queue.cpp kernel/ipc/message_queue.hpp include/heartos_ipc.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/user_shell_loader.o: kernel/process/user_shell.cpp kernel/process/user_shell.hpp kernel/process/process.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp | $(BUILD)

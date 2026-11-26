@@ -1,12 +1,16 @@
 #include <stddef.h>
 #include <stdint.h>
+#include "../../include/heartos_ipc.h"
+#include "../../include/heartos_syscall.h"
 
 enum
 {
-    SYS_GET_TICKS = 0,
-    SYS_WRITE = 1,
-    SYS_READ_CHAR = 3,
-    SYS_GET_FREE_PAGES = 4,
+    SYS_GET_TICKS = HEARTOS_SYSCALL_GET_TICKS,
+    SYS_WRITE = HEARTOS_SYSCALL_WRITE,
+    SYS_READ_CHAR = HEARTOS_SYSCALL_READ_CHAR,
+    SYS_GET_FREE_PAGES = HEARTOS_SYSCALL_GET_FREE_PAGES,
+    SYS_SEND_MESSAGE = HEARTOS_SYSCALL_SEND_MESSAGE,
+    SYS_RECEIVE_MESSAGE = HEARTOS_SYSCALL_RECEIVE_MESSAGE,
     LINE_CAPACITY = 128
 };
 

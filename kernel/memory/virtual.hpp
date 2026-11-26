@@ -24,6 +24,9 @@ namespace Memory
                        uint64_t* physical_address);
         bool copy_from_user(void* destination, uint64_t source,
                             size_t length);
+        bool copy_to_user(uint64_t destination, const void* source,
+                          size_t length);
+        bool user_range_writable(uint64_t destination, size_t length);
 
         /* Clone the kernel mappings into a private page-table root. */
         bool create_address_space(AddressSpace* address_space);

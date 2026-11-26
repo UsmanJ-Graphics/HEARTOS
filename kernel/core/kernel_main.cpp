@@ -321,9 +321,9 @@ extern "C" void kmain(HeartOSBootInfo* boot)
         const bool ring3_test_passed = user_mapping_test_passed &&
             Cpu::scheduled_ring3_syscall_self_test();
         if (ring3_test_passed)
-            Log::info("Scheduled ring-3 syscall task self-test passed.");
+            Log::info("Scheduled ring-3 syscall/IPC validation self-test passed.");
         else
-            Log::error("Scheduled ring-3 syscall task self-test failed.");
+            Log::error("Scheduled ring-3 syscall/IPC validation self-test failed.");
 
         const uint64_t pages_before_context_test =
             Memory::Physical::available_pages();

@@ -65,6 +65,29 @@ namespace
         0xCD, 0x80,
         0x0F, 0x0B
     };
+    constexpr size_t USER_IPC_TARGET_OFFSET = 45;
+    const uint8_t user_ipc_test_code[] = {
+        /* receive into a writable stack buffer */
+        0x48, 0xB8, static_cast<uint8_t>(Syscall::RECEIVE_MESSAGE),
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x48, 0xBF, 0xD0, 0x2F, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00,
+        0xCD, 0x80,
+        0x48, 0x85, 0xC0,             /* test rax, rax */
+        0x41, 0x0F, 0x95, 0xC4,       /* setne r12b */
+        0x45, 0x0F, 0xB6, 0xE4,       /* movzx r12d, r12b */
+        /* Reply to the parent using a message prepared at code+0x200. */
+        0x48, 0xB8, static_cast<uint8_t>(Syscall::SEND_MESSAGE),
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x48, 0xBF, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x48, 0xBE, 0x00, 0x02, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00,
+        0xCD, 0x80,
+        /* Exit status is 0 only if RECEIVE_MESSAGE succeeded. */
+        0x48, 0xB8, static_cast<uint8_t>(Syscall::EXIT),
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x4C, 0x89, 0xE7,             /* mov rdi, r12 */
+        0xCD, 0x80,
+        0x0F, 0x0B
+    };
 
     ProcessControlBlock processes[Process::MAX_PROCESSES];
     uint64_t next_process_id = 1;
@@ -189,6 +212,7 @@ namespace
     uint64_t process_test_parent_root;
     volatile bool process_test_ipc_delivered;
     volatile bool process_test_ipc_sender_ran;
+    volatile bool process_test_user_ipc_passed;
 
     static int32_t process_test_ipc_sender(void*)
     {
@@ -204,6 +228,93 @@ namespace
             Process::get_info(sender_id, &info) &&
             Process::send_message(info.parent_id, &message);
         return process_test_ipc_sender_ran ? 0x4321 : -1;
+    }
+
+    static bool process_test_user_ipc(uint64_t parent_process_id)
+    {
+        const uint64_t pages_before = Memory::Physical::available_pages();
+        Memory::Virtual::AddressSpace address_space{};
+        const bool space_created =
+            Memory::Virtual::create_address_space(&address_space);
+        const uint64_t code_page = space_created
+            ? Memory::Physical::allocate_page() : 0;
+        const uint64_t stack_page = code_page
+            ? Memory::Physical::allocate_page() : 0;
+        if (code_page)
+        {
+            volatile uint8_t* const code =
+                reinterpret_cast<volatile uint8_t*>(
+                    static_cast<uintptr_t>(code_page));
+            for (size_t index = 0; index < sizeof(user_ipc_test_code); ++index)
+                code[index] = user_ipc_test_code[index];
+            for (size_t index = 0; index < sizeof(parent_process_id); ++index)
+            {
+                code[USER_IPC_TARGET_OFFSET + index] =
+                    static_cast<uint8_t>(parent_process_id >> (index * 8));
+            }
+
+            IPC::Message response{};
+            response.type = 0x52504C59;
+            response.size = 3;
+            response.payload[0] = 'R';
+            response.payload[1] = 'P';
+            response.payload[2] = 'L';
+            const volatile uint8_t* const response_bytes =
+                reinterpret_cast<const volatile uint8_t*>(&response);
+            for (size_t index = 0; index < sizeof(response); ++index)
+                code[0x200 + index] = response_bytes[index];
+        }
+
+        const bool code_mapped = code_page &&
+            Memory::Virtual::map_user_page(
+                &address_space, USER_CODE_ADDRESS, code_page, false);
+        const bool stack_mapped = code_mapped && stack_page &&
+            Memory::Virtual::map_user_page(
+                &address_space, USER_STACK_ADDRESS, stack_page, true);
+        uint64_t user_process_id = 0;
+        const bool created = stack_mapped && Process::create_user_process(
+            &address_space, USER_CODE_ADDRESS,
+            USER_STACK_ADDRESS + Memory::Virtual::PAGE_SIZE,
+            &user_process_id);
+
+        IPC::Message request{};
+        request.type = 0x524551;
+        request.size = 3;
+        request.payload[0] = 'R';
+        request.payload[1] = 'E';
+        request.payload[2] = 'Q';
+        const bool request_queued = created &&
+            Process::send_message(user_process_id, &request);
+        int32_t user_exit_code = -1;
+        const bool waited = request_queued && Process::wait_for_process(
+            user_process_id, &user_exit_code);
+        IPC::Message reply{};
+        const bool reply_received = waited &&
+            Process::receive_message(&reply);
+        const bool message_valid = reply_received &&
+            reply.sender == user_process_id && reply.type == 0x52504C59 &&
+            reply.size == 3 && reply.payload[0] == 'R' &&
+            reply.payload[1] == 'P' && reply.payload[2] == 'L';
+
+        if (!created)
+        {
+            if (stack_mapped)
+                Memory::Virtual::unmap_user_page(
+                    &address_space, USER_STACK_ADDRESS);
+            if (code_mapped)
+                Memory::Virtual::unmap_user_page(
+                    &address_space, USER_CODE_ADDRESS);
+            if (address_space.root_physical_address)
+                Memory::Virtual::destroy_address_space(&address_space);
+        }
+        if (stack_page)
+            Memory::Physical::free_page(stack_page);
+        if (code_page)
+            Memory::Physical::free_page(code_page);
+
+        return created && request_queued && waited && user_exit_code == 0 &&
+            message_valid && Memory::Virtual::active_root() != 0 &&
+            Memory::Physical::available_pages() == pages_before;
     }
 
     static int32_t process_test_child(void*)
@@ -231,6 +342,8 @@ namespace
             message.size == 3 && message.payload[0] == 'I' &&
             message.payload[1] == 'P' && message.payload[2] == 'C' &&
             !Process::receive_message(&message);
+        process_test_user_ipc_passed = process_test_child_identity_valid &&
+            process_test_user_ipc(process_id);
         return 0x1234;
     }
 
@@ -645,6 +758,7 @@ namespace Process
         process_test_user_pages_after = 0;
         process_test_ipc_delivered = false;
         process_test_ipc_sender_ran = false;
+        process_test_user_ipc_passed = false;
 
         bool passed = Scheduler::create_kernel_thread(
             process_test_driver, nullptr);
@@ -658,6 +772,7 @@ namespace Process
                  process_test_child_identity_valid &&
                  process_test_parent_root_restored &&
                  process_test_ipc_sender_ran && process_test_ipc_delivered &&
+                 process_test_user_ipc_passed &&
                  process_test_exit_code == 0x1234 &&
                  process_test_user_process_passed;
 

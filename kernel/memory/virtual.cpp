@@ -490,6 +490,55 @@ namespace Memory
             return true;
         }
 
+        bool user_range_writable(uint64_t destination, size_t length)
+        {
+            if (length == 0)
+                return true;
+            if (!paging_initialized ||
+                destination > UINT64_MAX - (length - 1))
+            {
+                return false;
+            }
+
+            const AddressSpace active_space = { current_cr3() };
+            const uint64_t final_address = destination + length - 1;
+            uint64_t page_address = destination & ~(PAGE_SIZE - 1);
+            const uint64_t final_page = final_address & ~(PAGE_SIZE - 1);
+            for (;;)
+            {
+                if (!translate_user_in_address_space(
+                        &active_space, page_address, nullptr, true))
+                {
+                    return false;
+                }
+                if (page_address == final_page)
+                    break;
+                if (page_address > UINT64_MAX - PAGE_SIZE)
+                    return false;
+                page_address += PAGE_SIZE;
+            }
+
+            return true;
+        }
+
+        bool copy_to_user(uint64_t destination, const void* source,
+                          size_t length)
+        {
+            if (length == 0)
+                return true;
+            if (!source || !user_range_writable(destination, length))
+                return false;
+
+            const uint8_t* const kernel_bytes =
+                static_cast<const uint8_t*>(source);
+            volatile uint8_t* const user_bytes =
+                reinterpret_cast<volatile uint8_t*>(
+                    static_cast<uintptr_t>(destination));
+            for (size_t index = 0; index < length; ++index)
+                user_bytes[index] = kernel_bytes[index];
+            return true;
+        }
+
         bool create_address_space(AddressSpace* address_space)
         {
             if (!paging_initialized || !address_space)

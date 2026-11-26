@@ -1,14 +1,17 @@
 #pragma once
 
 #include <stdint.h>
+#include "../../include/heartos_syscall.h"
 
 namespace Syscall
 {
-    constexpr uint64_t GET_TICKS = 0;
-    constexpr uint64_t WRITE = 1;
-    constexpr uint64_t EXIT = 2;
-    constexpr uint64_t READ_CHAR = 3;
-    constexpr uint64_t GET_FREE_PAGES = 4;
+    constexpr uint64_t GET_TICKS = HEARTOS_SYSCALL_GET_TICKS;
+    constexpr uint64_t WRITE = HEARTOS_SYSCALL_WRITE;
+    constexpr uint64_t EXIT = HEARTOS_SYSCALL_EXIT;
+    constexpr uint64_t READ_CHAR = HEARTOS_SYSCALL_READ_CHAR;
+    constexpr uint64_t GET_FREE_PAGES = HEARTOS_SYSCALL_GET_FREE_PAGES;
+    constexpr uint64_t SEND_MESSAGE = HEARTOS_SYSCALL_SEND_MESSAGE;
+    constexpr uint64_t RECEIVE_MESSAGE = HEARTOS_SYSCALL_RECEIVE_MESSAGE;
     constexpr uint64_t TEST_COMPLETE = 0xFFFFFFFFFFFFFFFEULL;
 
     void reset_user_round_trip_test();

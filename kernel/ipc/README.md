@@ -12,7 +12,17 @@ sender from the current process; `Process::receive_message` reads the current
 process's mailbox. Both operations are nonblocking. Kernel callers running as
 process ID zero can send messages but do not have a process mailbox.
 
-Blocking send/receive and user-facing IPC syscalls are later steps.
+The initial ring-3 syscall ABI is defined in `include/heartos_syscall.h`:
+
+- `SEND_MESSAGE` (5): recipient process ID in RDI, pointer to a
+  `HeartOSIPCMessage` in RSI.
+- `RECEIVE_MESSAGE` (6): writable pointer to a `HeartOSIPCMessage` in RDI.
+
+Both return zero on success. Send returns `-EFAULT` for an invalid message
+pointer, `-EINVAL` for an invalid destination or payload size, `-ESRCH` for an
+unknown process, and `-EAGAIN` when its mailbox is full. Receive returns
+`-EFAULT` for an invalid output buffer and `-EAGAIN` when there is no current
+process mailbox or no queued message. These syscalls do not block.
 
 The boot self-test checks empty/full behavior, FIFO ordering, payload integrity,
 ring-index wraparound, and oversized-message rejection.

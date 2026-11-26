@@ -2,8 +2,9 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "../../include/heartos_ipc.h"
 
-namespace IPC { struct Message; }
+namespace IPC { using Message = HeartOSIPCMessage; }
 
 namespace Memory { namespace Virtual { struct AddressSpace; } }
 
