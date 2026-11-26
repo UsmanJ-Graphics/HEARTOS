@@ -4,6 +4,8 @@
 #include "../cpu/user_mode.hpp"
 #include "../drivers/serial.hpp"
 #include "../drivers/keyboard.hpp"
+#include "../drivers/pci.hpp"
+#include "../drivers/ahci.hpp"
 #include "../interrupts/interrupts.hpp"
 #include "../memory/physical.hpp"
 #include "../memory/heap.hpp"
@@ -88,6 +90,31 @@ extern "C" void kmain(HeartOSBootInfo* boot)
 
     Log::init(boot);
     Log::info("Kernel exception IDT installed.");
+
+    if (PCI::initialize() && PCI::self_test())
+    {
+        const PCI::Summary pci = PCI::summary();
+        Log::info("PCI bus enumeration self-test passed.");
+        Log::hex("PCI functions found", pci.devices);
+        Log::hex("PCI-to-PCI bridges found", pci.bridges);
+        Log::hex("PCI mass-storage controllers", pci.mass_storage_controllers);
+        Log::hex("PCI AHCI controllers", pci.ahci_controllers);
+        Log::hex("PCI USB controllers", pci.usb_controllers);
+        Log::hex("PCI xHCI controllers", pci.xhci_controllers);
+        if (pci.ahci.found)
+        {
+            const uint64_t bdf =
+                (static_cast<uint64_t>(pci.ahci.address.bus) << 16) |
+                (static_cast<uint64_t>(pci.ahci.address.device) << 8) |
+                pci.ahci.address.function;
+            Log::hex("AHCI controller BDF", bdf);
+            Log::hex("AHCI controller BAR5", pci.ahci.bar5 & 0xFFFFFFF0U);
+        }
+    }
+    else
+    {
+        Log::warn("PCI enumeration found no devices.");
+    }
 
     if (Cpu::initialize_segments() && Cpu::segment_self_test())
         Log::info("Kernel GDT/TSS privilege setup self-test passed.");
@@ -399,6 +426,33 @@ extern "C" void kmain(HeartOSBootInfo* boot)
             Log::info("Concurrent processes, IPC, and file descriptor self-test passed.");
         else
             Log::error("Concurrent process, IPC, and file descriptor self-test failed.");
+
+        if (AHCI::initialize())
+        {
+            const AHCI::Summary ahci = AHCI::summary();
+            Log::info("AHCI controller initialized for read-only disk access.");
+            Log::hex("AHCI implemented ports", ahci.implemented_ports);
+            Log::hex("AHCI active links", ahci.active_links);
+            Log::hex("AHCI SATA disks detected", ahci.sata_devices);
+            Log::hex("AHCI ATAPI devices detected", ahci.atapi_devices);
+            if (ahci.command_engine_ready)
+                Log::info("AHCI command engine ready.");
+            if (ahci.device_identified)
+            {
+                Log::hex("AHCI logical sector size", ahci.logical_sector_size);
+                Log::hex("AHCI disk capacity in sectors", ahci.capacity_sectors);
+                if (AHCI::self_test())
+                    Log::info("AHCI IDENTIFY and LBA0 read self-test passed.");
+                else
+                    Log::error("AHCI disk identified, but LBA0 read/blank check failed.");
+            }
+            else
+                Log::warn("AHCI did not identify a usable 512-byte SATA disk.");
+        }
+        else
+        {
+            Log::error("AHCI controller initialization failed.");
+        }
     }
 
     if (Interrupts::start_timer(100))

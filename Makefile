@@ -21,8 +21,9 @@ UEFI_DIR:=$(BUILD)/esp
 UEFI_APP:=$(UEFI_DIR)/EFI/BOOT/BOOTX64.EFI
 UEFI_KERNEL:=$(UEFI_DIR)/EFI/HEARTOS/kernel.elf
 UEFI_USB_IMAGE:=$(BUILD)/heartos-uefi-usb.img
+AHCI_TEST_DISK:=$(BUILD)/heartos-ahci-test.img
 
-.PHONY: all bios uefi usb-image run run-vga run-uefi clean check
+.PHONY: all bios uefi usb-image run run-vga run-uefi clean check prepare-ahci-test-disk
 
 all: bios uefi
 
@@ -46,10 +47,10 @@ $(BUILD)/stage2.bin: boot/HeartBoot/stage2/stage2.asm boot/HeartBoot/stage2/gdt.
 $(BUILD)/kernel_entry.o: kernel/core/kernel_entry.asm | $(BUILD)
 	$(NASM) -f elf64 $< -o $@
 
-$(BUILD)/kernel_main.o: kernel/core/kernel_main.cpp kernel/core/logger.hpp kernel/core/shell.hpp kernel/cpu/segments.hpp kernel/cpu/user_mode.hpp kernel/interrupts/interrupts.hpp kernel/drivers/keyboard.hpp kernel/memory/physical.hpp kernel/memory/heap.hpp kernel/memory/virtual.hpp kernel/process/scheduler.hpp kernel/process/process.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp include/heartos_ipc.h include/heartos_boot.h | $(BUILD)
+$(BUILD)/kernel_main.o: kernel/core/kernel_main.cpp kernel/core/logger.hpp kernel/core/shell.hpp kernel/cpu/segments.hpp kernel/cpu/user_mode.hpp kernel/interrupts/interrupts.hpp kernel/drivers/keyboard.hpp kernel/drivers/pci.hpp kernel/drivers/ahci.hpp kernel/memory/physical.hpp kernel/memory/heap.hpp kernel/memory/virtual.hpp kernel/process/scheduler.hpp kernel/process/process.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp include/heartos_ipc.h include/heartos_boot.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/kernel_main_uefi.o: kernel/core/kernel_main.cpp kernel/core/logger.hpp kernel/core/shell.hpp kernel/cpu/segments.hpp kernel/cpu/user_mode.hpp kernel/interrupts/interrupts.hpp kernel/drivers/keyboard.hpp kernel/memory/physical.hpp kernel/memory/heap.hpp kernel/memory/virtual.hpp kernel/process/scheduler.hpp kernel/process/process.hpp kernel/process/user_shell.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp include/heartos_ipc.h include/heartos_boot.h | $(BUILD)
+$(BUILD)/kernel_main_uefi.o: kernel/core/kernel_main.cpp kernel/core/logger.hpp kernel/core/shell.hpp kernel/cpu/segments.hpp kernel/cpu/user_mode.hpp kernel/interrupts/interrupts.hpp kernel/drivers/keyboard.hpp kernel/drivers/pci.hpp kernel/drivers/ahci.hpp kernel/memory/physical.hpp kernel/memory/heap.hpp kernel/memory/virtual.hpp kernel/process/scheduler.hpp kernel/process/process.hpp kernel/process/user_shell.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp include/heartos_ipc.h include/heartos_boot.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -DHEARTOS_ENABLE_USER_SHELL -c $< -o $@
 
 $(BUILD)/user_shell.o: user/shell/main.c include/heartos_syscall.h include/heartos_ipc.h | $(BUILD)
@@ -100,6 +101,12 @@ $(BUILD)/logger.o: kernel/core/logger.cpp kernel/core/logger.hpp kernel/drivers/
 $(BUILD)/vga.o: kernel/drivers/vga.cpp kernel/drivers/vga.hpp include/heartos_boot.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
+$(BUILD)/ahci.o: kernel/drivers/ahci.cpp kernel/drivers/ahci.hpp kernel/drivers/pci.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp | $(BUILD)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(BUILD)/pci.o: kernel/drivers/pci.cpp kernel/drivers/pci.hpp kernel/drivers/io.hpp | $(BUILD)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
 $(BUILD)/serial.o: kernel/drivers/serial.cpp kernel/drivers/serial.hpp kernel/drivers/io.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
@@ -124,7 +131,7 @@ $(BUILD)/user_shell_loader.o: kernel/process/user_shell.cpp kernel/process/user_
 $(BUILD)/context_switch.o: kernel/process/context_switch.S | $(BUILD)
 	$(CC) -c $< -o $@
 
-KERNEL_COMMON_OBJECTS := $(BUILD)/kernel_entry.o $(BUILD)/segments.o $(BUILD)/user_mode.o $(BUILD)/user_mode_entry.o $(BUILD)/syscall.o $(BUILD)/shell.o $(BUILD)/interrupts.o $(BUILD)/isr.o $(BUILD)/physical.o $(BUILD)/heap.o $(BUILD)/virtual.o $(BUILD)/scheduler.o $(BUILD)/process.o $(BUILD)/message_queue.o $(BUILD)/vfs.o $(BUILD)/context_switch.o $(BUILD)/logger.o $(BUILD)/vga.o $(BUILD)/serial.o $(BUILD)/keyboard.o
+KERNEL_COMMON_OBJECTS := $(BUILD)/kernel_entry.o $(BUILD)/segments.o $(BUILD)/user_mode.o $(BUILD)/user_mode_entry.o $(BUILD)/syscall.o $(BUILD)/shell.o $(BUILD)/interrupts.o $(BUILD)/isr.o $(BUILD)/physical.o $(BUILD)/heap.o $(BUILD)/virtual.o $(BUILD)/scheduler.o $(BUILD)/process.o $(BUILD)/message_queue.o $(BUILD)/vfs.o $(BUILD)/context_switch.o $(BUILD)/logger.o $(BUILD)/vga.o $(BUILD)/serial.o $(BUILD)/keyboard.o $(BUILD)/pci.o $(BUILD)/ahci.o
 
 $(BUILD)/kernel.elf: $(BUILD)/kernel_main_uefi.o $(KERNEL_COMMON_OBJECTS) $(BUILD)/user_shell_blob.o $(BUILD)/user_shell_loader.o kernel/linker.ld | $(BUILD)
 	$(LD) $(LDFLAGS) -o $@ $(BUILD)/kernel_main_uefi.o $(KERNEL_COMMON_OBJECTS) $(BUILD)/user_shell_blob.o $(BUILD)/user_shell_loader.o
@@ -149,6 +156,12 @@ $(IMAGE): $(BUILD)/stage1.bin $(BUILD)/stage2.padded $(BUILD)/kernel.padded | $(
 $(BUILD)/uefi/BOOTX64.EFI: boot/HeartBoot/uefi/x86_64/loader.c include/heartos_boot.h
 	$(MAKE) -C boot/HeartBoot/uefi/x86_64 ROOT=../../../../ OUT=../../../../$(BUILD)/uefi
 
+$(AHCI_TEST_DISK): | $(BUILD)
+	dd if=/dev/zero of=$@ bs=1M count=16 status=none
+
+prepare-ahci-test-disk: $(AHCI_TEST_DISK)
+	dd if=/dev/zero of=$(AHCI_TEST_DISK) bs=512 count=1 conv=notrunc status=none
+
 $(UEFI_APP): $(BUILD)/uefi/BOOTX64.EFI
 	mkdir -p $(@D)
 	cp $< $@
@@ -166,7 +179,7 @@ run: $(IMAGE)
 run-vga: $(IMAGE)
 	$(QEMU) -machine pc -drive if=ide,index=0,media=disk,format=raw,file=$(IMAGE) -serial null -monitor none
 
-run-uefi: uefi
+run-uefi: uefi prepare-ahci-test-disk
 	@test -f "$(OVMF_CODE)" || { echo "OVMF firmware not found: $(OVMF_CODE)"; exit 1; }
 	@test -f "$(OVMF_VARS)" || { echo "OVMF VARS not found: $(OVMF_VARS)"; exit 1; }
 	@mkdir -p $(BUILD)
@@ -176,6 +189,8 @@ run-uefi: uefi
 		-drive if=pflash,format=raw,file=$(BUILD)/OVMF_VARS_4M.fd \
 		-drive if=none,id=uefiusb,format=raw,file=fat:rw:$(UEFI_DIR) \
 		-device qemu-xhci -device usb-storage,drive=uefiusb \
+		-drive if=none,id=heartos-sata,format=raw,file=$(AHCI_TEST_DISK) \
+		-device ide-hd,drive=heartos-sata,bus=ide.0 \
 		-serial stdio -monitor none
 
 clean:
