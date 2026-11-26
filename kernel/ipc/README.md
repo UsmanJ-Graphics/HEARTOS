@@ -24,5 +24,6 @@ unknown process, and `-EAGAIN` when its mailbox is full. Receive returns
 `-EFAULT` for an invalid output buffer and `-EAGAIN` when there is no current
 process mailbox or no queued message. These syscalls do not block.
 
-The boot self-test checks empty/full behavior, FIFO ordering, payload integrity,
-ring-index wraparound, and oversized-message rejection.
+Boot self-tests check empty/full behavior, FIFO ordering, payload integrity,
+ring-index wraparound, oversized-message rejection, user-pointer validation,
+and a ring-3 child receiving a parent request and sending a reply.

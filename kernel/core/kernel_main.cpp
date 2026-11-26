@@ -390,9 +390,9 @@ extern "C" void kmain(HeartOSBootInfo* boot)
         process_test_passed = process_test_passed &&
             Memory::Physical::available_pages() == pages_before_process_test;
         if (process_test_passed)
-            Log::info("Kernel/user process and parent-child IPC self-test passed.");
+            Log::info("Kernel/user process and ring-3 IPC self-test passed.");
         else
-            Log::error("Kernel/user process address-space/wait self-test failed.");
+            Log::error("Kernel/user process and ring-3 IPC self-test failed.");
     }
 
     if (Interrupts::start_timer(100))

@@ -66,6 +66,22 @@ namespace
         0x0F, 0x0B
     };
     constexpr size_t USER_IPC_TARGET_OFFSET = 45;
+    constexpr size_t USER_IPC_PEER_TARGET_OFFSET = 12;
+    const uint8_t user_ipc_sender_code[] = {
+        0x48, 0xB8, static_cast<uint8_t>(Syscall::SEND_MESSAGE),
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x48, 0xBF, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x48, 0xBE, 0x00, 0x02, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00,
+        0xCD, 0x80,
+        0x48, 0x85, 0xC0,
+        0x41, 0x0F, 0x95, 0xC4,
+        0x45, 0x0F, 0xB6, 0xE4,
+        0x48, 0xB8, static_cast<uint8_t>(Syscall::EXIT),
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x4C, 0x89, 0xE7,
+        0xCD, 0x80,
+        0x0F, 0x0B
+    };
     const uint8_t user_ipc_test_code[] = {
         /* receive into a writable stack buffer */
         0x48, 0xB8, static_cast<uint8_t>(Syscall::RECEIVE_MESSAGE),
@@ -88,6 +104,12 @@ namespace
         0xCD, 0x80,
         0x0F, 0x0B
     };
+    static_assert(USER_IPC_TARGET_OFFSET + sizeof(uint64_t) <=
+                  sizeof(user_ipc_test_code),
+                  "User IPC target patch is outside the code blob");
+    static_assert(USER_IPC_PEER_TARGET_OFFSET + sizeof(uint64_t) <=
+                  sizeof(user_ipc_sender_code),
+                  "User IPC peer patch is outside the code blob");
 
     ProcessControlBlock processes[Process::MAX_PROCESSES];
     uint64_t next_process_id = 1;
@@ -232,6 +254,7 @@ namespace
 
     static bool process_test_user_ipc(uint64_t parent_process_id)
     {
+        const uint64_t parent_root = Memory::Virtual::active_root();
         const uint64_t pages_before = Memory::Physical::available_pages();
         Memory::Virtual::AddressSpace address_space{};
         const bool space_created =
@@ -286,7 +309,7 @@ namespace
         const bool request_queued = created &&
             Process::send_message(user_process_id, &request);
         int32_t user_exit_code = -1;
-        const bool waited = request_queued && Process::wait_for_process(
+        const bool waited = created && Process::wait_for_process(
             user_process_id, &user_exit_code);
         IPC::Message reply{};
         const bool reply_received = waited &&
@@ -307,13 +330,15 @@ namespace
             if (address_space.root_physical_address)
                 Memory::Virtual::destroy_address_space(&address_space);
         }
+        if (created && !waited)
+            return false;
         if (stack_page)
             Memory::Physical::free_page(stack_page);
         if (code_page)
             Memory::Physical::free_page(code_page);
 
         return created && request_queued && waited && user_exit_code == 0 &&
-            message_valid && Memory::Virtual::active_root() != 0 &&
+            message_valid && Memory::Virtual::active_root() == parent_root &&
             Memory::Physical::available_pages() == pages_before;
     }
 
