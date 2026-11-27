@@ -817,6 +817,36 @@ namespace
         return base_length != 0 && (!in_extension || extension_length != 0);
     }
 
+    static bool split_path_parent_and_name(
+        const char* path, char parent_path[VFS::MAX_PATH_LENGTH + 1],
+        const char** name, size_t* name_length)
+    {
+        if (!path || !parent_path || !name || !name_length || path[0] != '/')
+            return false;
+        size_t path_length = 0;
+        while (path_length <= VFS::MAX_PATH_LENGTH &&
+               path[path_length] != '\0')
+        {
+            ++path_length;
+        }
+        if (path_length < 3 || path_length > VFS::MAX_PATH_LENGTH)
+            return false;
+
+        size_t name_start = path_length;
+        while (name_start > 0 && path[name_start - 1] != '/')
+            --name_start;
+        if (name_start == 0 || name_start == path_length)
+            return false;
+
+        const size_t parent_length = name_start == 1 ? 1 : name_start - 1;
+        for (size_t index = 0; index < parent_length; ++index)
+            parent_path[index] = path[index];
+        parent_path[parent_length] = '\0';
+        *name = path + name_start;
+        *name_length = path_length - name_start;
+        return true;
+    }
+
     static EntryLookupResult find_path_entry(
         FAT32::SectorReader read_sector, const FAT32::Volume* volume,
         const char* path, DirectoryEntry* result)
@@ -1507,7 +1537,7 @@ namespace FAT32
         return VFS::refresh_read_only_file(path, contents, size);
     }
 
-    bool guarded_create_root_file(const char* path)
+    bool guarded_create_file(const char* path)
     {
         if (!guarded_read_sector || !guarded_write_sector || !guarded_flush ||
             !guarded_write_volume.mounted || !path || path[0] != '/')
@@ -1516,27 +1546,27 @@ namespace FAT32
         }
 
         WriteTransactionGuard transaction_guard;
+        char parent_path[VFS::MAX_PATH_LENGTH + 1];
+        const char* name = nullptr;
         size_t name_length = 0;
-        while (name_length < VFS::MAX_PATH_LENGTH &&
-               path[name_length + 1] != '\0')
-        {
-            if (path[name_length + 1] == '/')
-                return false;
-            ++name_length;
-        }
-        if (name_length == 0 || name_length > 12 ||
-            name_length == VFS::MAX_PATH_LENGTH ||
-            path[name_length + 1] != '\0')
+        uint32_t directory_cluster = 0;
+        if (!split_path_parent_and_name(path, parent_path, &name,
+                                        &name_length) ||
+            name_length > 12 ||
+            !resolve_directory_cluster(guarded_read_sector,
+                                       &guarded_write_volume, parent_path,
+                                       &directory_cluster))
         {
             return false;
         }
 
         char name_83[11];
-        if (!parse_short_component(path + 1, name_length, name_83))
+        if (!parse_short_component(name, name_length, name_83))
             return false;
         DirectoryEntry existing{};
-        const EntryLookupResult lookup = find_path_entry(
-            guarded_read_sector, &guarded_write_volume, path, &existing);
+        const EntryLookupResult lookup = find_directory_entry(
+            guarded_read_sector, &guarded_write_volume, directory_cluster,
+            name_83, nullptr, 0, &existing);
         if (lookup != EntryLookupResult::NotFound)
             return false;
 
@@ -1547,7 +1577,7 @@ namespace FAT32
             return false;
         }
 
-        uint32_t cluster = guarded_write_volume.root_cluster;
+        uint32_t cluster = directory_cluster;
         uint64_t free_entry_lba = 0;
         uint32_t free_entry_offset = 0;
         bool found_free_entry = false;
@@ -1648,7 +1678,7 @@ namespace FAT32
         return false;
     }
 
-    bool guarded_delete_root_file(const char* path)
+    bool guarded_delete_file(const char* path)
     {
         if (!guarded_read_sector || !guarded_write_sector || !guarded_flush ||
             !guarded_write_volume.mounted || !path || path[0] != '/')
@@ -1657,27 +1687,27 @@ namespace FAT32
         }
 
         WriteTransactionGuard transaction_guard;
+        char parent_path[VFS::MAX_PATH_LENGTH + 1];
+        const char* name = nullptr;
         size_t name_length = 0;
-        while (name_length < VFS::MAX_PATH_LENGTH &&
-               path[name_length + 1] != '\0')
-        {
-            if (path[name_length + 1] == '/')
-                return false;
-            ++name_length;
-        }
-        if (name_length == 0 || name_length > 12 ||
-            name_length == VFS::MAX_PATH_LENGTH ||
-            path[name_length + 1] != '\0')
+        uint32_t directory_cluster = 0;
+        if (!split_path_parent_and_name(path, parent_path, &name,
+                                        &name_length) ||
+            name_length > 12 ||
+            !resolve_directory_cluster(guarded_read_sector,
+                                       &guarded_write_volume, parent_path,
+                                       &directory_cluster))
         {
             return false;
         }
 
         char name_83[11];
-        if (!parse_short_component(path + 1, name_length, name_83))
+        if (!parse_short_component(name, name_length, name_83))
             return false;
         DirectoryEntry file{};
-        if (find_path_entry(guarded_read_sector, &guarded_write_volume,
-                            path, &file) != EntryLookupResult::Found ||
+        if (find_directory_entry(guarded_read_sector, &guarded_write_volume,
+                                 directory_cluster, name_83, nullptr, 0,
+                                 &file) != EntryLookupResult::Found ||
             file.has_long_name || (file.attributes & (0x01U | 0x08U | 0x10U)) ||
             file.size > MAX_WRITE_SIZE ||
             (file.size != 0 &&

@@ -659,7 +659,7 @@ int main(int argc, char** argv)
         if (ram_file)
             VFS::close(ram_file);
         passed = expect(ram_file_created &&
-                            !FAT32::guarded_create_root_file(
+                            !FAT32::guarded_create_file(
                                 "/RAMONLY.TXT"),
                         "avoid duplicate names already present in RAM VFS");
     }
@@ -668,7 +668,7 @@ int main(int argc, char** argv)
         fail_next_write_partially = true;
         size_t absent_size = 0;
         const bool failed_create_rolled_back = passed &&
-            !FAT32::guarded_create_root_file("/FAIL.TMP") &&
+            !FAT32::guarded_create_file("/FAIL.TMP") &&
             FAT32::read_file_result(read_sector, &volume, "/FAIL.TMP",
                                     nullptr, 0, &absent_size) ==
                 FAT32::FileReadResult::NotFound;
@@ -677,20 +677,18 @@ int main(int argc, char** argv)
     }
     if (passed)
     {
-        const bool created = FAT32::guarded_create_root_file("/NEWFILE.TXT");
+        const bool created = FAT32::guarded_create_file("/NEWFILE.TXT");
         size_t empty_size = 1;
         const bool empty_file_readable =
             FAT32::read_file_result(read_sector, &volume, "/newfile.txt",
                                     nullptr, 0, &empty_size) ==
                 FAT32::FileReadResult::Loaded && empty_size == 0;
         passed = expect(created && empty_file_readable &&
-                            !FAT32::guarded_create_root_file(
+                            !FAT32::guarded_create_file(
                                 "/NEWFILE.TXT") &&
-                            !FAT32::guarded_create_root_file(
-                                "/DOCS/NEWFILE.TXT") &&
-                            !FAT32::guarded_create_root_file(
+                            !FAT32::guarded_create_file(
                                 "/TOOLONGNAME.TXT") &&
-                            !FAT32::guarded_create_root_file(
+                            !FAT32::guarded_create_file(
                                 "/BAD.NAME.TXT"),
                         "create only new root-level FAT 8.3 files");
         Listing created_listing{};
@@ -726,7 +724,7 @@ int main(int argc, char** argv)
 
         fail_write_at = sector_write_count + 5;
         const bool failed_delete_rolled_back = passed &&
-            !FAT32::guarded_delete_root_file("/NEWFILE.TXT") &&
+            !FAT32::guarded_delete_file("/NEWFILE.TXT") &&
             FAT32::read_file_result(read_sector, &volume, "/NEWFILE.TXT",
                                     cached_delete_contents,
                                     sizeof(cached_delete_contents),
@@ -740,7 +738,7 @@ int main(int argc, char** argv)
 
         delete_handle = 0;
         passed = expect(
-            passed && FAT32::guarded_delete_root_file("/NEWFILE.TXT") &&
+            passed && FAT32::guarded_delete_file("/NEWFILE.TXT") &&
                 FAT32::read_file_result(
                     read_sector, &volume, "/NEWFILE.TXT",
                     cached_delete_contents, sizeof(cached_delete_contents),
@@ -768,6 +766,47 @@ int main(int argc, char** argv)
         }
         passed = expect(delete_clusters_freed,
                         "free the deleted file's clusters in both FAT copies");
+    }
+    if (passed)
+    {
+        const bool nested_created =
+            FAT32::guarded_create_file("/DOCS/NESTED.TXT");
+        static const uint8_t nested_disk_content[] =
+            "nested FAT32 file write works";
+        passed = expect(
+            nested_created && FAT32::guarded_overwrite_file(
+                                  "/DOCS/NESTED.TXT", nested_disk_content,
+                                  sizeof(nested_disk_content) - 1),
+            "create and write a file inside an existing FAT32 directory");
+
+        VFS::Handle nested_disk_handle = 0;
+        uint8_t nested_disk_readback[sizeof(nested_disk_content)]{};
+        passed = expect(
+            passed && VFS::open("/DOCS/NESTED.TXT", VFS::READ,
+                                &nested_disk_handle) == 0 &&
+                VFS::read(nested_disk_handle, nested_disk_readback,
+                          sizeof(nested_disk_readback)) ==
+                    static_cast<int64_t>(sizeof(nested_disk_content) - 1) &&
+                std::memcmp(nested_disk_readback, nested_disk_content,
+                            sizeof(nested_disk_content) - 1) == 0,
+            "read the nested disk file through the VFS");
+        if (nested_disk_handle)
+            VFS::close(nested_disk_handle);
+
+        passed = expect(passed && FAT32::guarded_delete_file(
+                                      "/DOCS/NESTED.TXT") &&
+                            FAT32::read_file_result(
+                                read_sector, &volume, "/DOCS/NESTED.TXT",
+                                nullptr, 0, &write_file_size) ==
+                                FAT32::FileReadResult::NotFound,
+                        "delete a nested file through the guarded FAT32 path");
+        Listing nested_listing_after_delete{};
+        passed = expect(
+            passed && FAT32::list_directory(
+                          read_sector, &volume, "/DOCS", collect_entry,
+                          &nested_listing_after_delete) &&
+                nested_listing_after_delete.count == 3,
+            "remove the deleted file from the nested directory listing");
     }
 
     std::fclose(disk_image);

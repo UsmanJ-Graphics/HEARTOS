@@ -91,9 +91,9 @@ namespace FAT32
                                   const Volume* volume);
     bool guarded_overwrite_file(const char* path, const uint8_t* contents,
                                 size_t size);
-    /* Creates an empty root-level 8.3 file only after the write guard passes. */
-    bool guarded_create_root_file(const char* path);
-    bool guarded_delete_root_file(const char* path);
+    /* Creates an empty 8.3 file in an existing directory after guard passes. */
+    bool guarded_create_file(const char* path);
+    bool guarded_delete_file(const char* path);
 
     /* Exposes root-level and nested FAT32 files through VFS, read-only. */
     bool attach_read_only_vfs(SectorReader read_sector,

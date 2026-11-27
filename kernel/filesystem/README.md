@@ -18,13 +18,14 @@ multi-cluster FAT32 fixture tests pass. It rejects missing files, read-only
 files, empty writes, and payloads over 4096 bytes. Host tests and the opt-in
 disposable-image boot test exercise this API. There is no write journal, so
 power loss during a multi-sector update can leave partial metadata.
-`Hcreate NAME.TXT` creates an empty root-level 8.3 file through the same guarded
-write path. It rejects existing files, nested paths, unsupported names, and a
-full root directory; directory-chain growth and long-name creation are not
-implemented yet. `Htouch` continues to create RAM-only files.
-`Hrm NAME.TXT` deletes a root-level 8.3 disk file, frees its cluster chain, and
-invalidates the VFS cache. It rejects directories, read-only files, and entries
-with associated long names. Open files must be closed before deletion.
+`Hcreate PATH/NAME.TXT` creates an empty 8.3 file in the root or an existing
+directory through the same guarded write path. It rejects existing files,
+unsupported names, and directories without a free slot. Directory-chain growth,
+directory creation, and long-name file creation are not implemented yet.
+`Htouch` continues to create RAM-only files. `Hrm PATH/NAME.TXT` deletes an 8.3
+disk file, frees its cluster chain, and invalidates the VFS cache. It rejects
+directories, read-only files, and entries with associated long names. Open files
+must be closed before deletion.
 Path lookup is case-insensitive and
 supports validated printable-ASCII FAT long names as well as 8.3 aliases.
 `Hls` lists the root; `Hls DOCS` lists a directory; and `Hcat DOCS/README.TXT`

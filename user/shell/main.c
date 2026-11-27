@@ -291,9 +291,9 @@ static void execute_hcreate(const char* name)
 {
     const size_t length = string_length(name);
     char path[HEARTOS_MAX_FILE_PATH_LENGTH + 1];
-    if (!make_root_path(name, length, path))
+    if (!make_path(name, length, path))
     {
-        write_text("Usage: Hcreate <8.3-filename>");
+        write_text("Usage: Hcreate <directory/8.3-filename>");
         write_text("\r\n");
         return;
     }
@@ -301,23 +301,23 @@ static void execute_hcreate(const char* name)
                  (uint64_t)(uintptr_t)path) == 0)
         write_text("Disk file created.\r\n");
     else
-        write_text("Hcreate failed: use a new root-level 8.3 name on the guarded test disk.\r\n");
+        write_text("Hcreate failed: use a new 8.3 name in an existing directory on the guarded test disk.\r\n");
 }
 
 static void execute_hrm(const char* name)
 {
     const size_t length = string_length(name);
     char path[HEARTOS_MAX_FILE_PATH_LENGTH + 1];
-    if (!make_root_path(name, length, path))
+    if (!make_path(name, length, path))
     {
-        write_text("Usage: Hrm <root-level-8.3-filename>\r\n");
+        write_text("Usage: Hrm <directory/8.3-filename>\r\n");
         return;
     }
     if (syscall1(SYS_GUARDED_FAT32_DELETE,
                  (uint64_t)(uintptr_t)path) == 0)
         write_text("Disk file deleted.\r\n");
     else
-        write_text("Hrm failed: close the file and use an existing root-level 8.3 file on the guarded test disk.\r\n");
+        write_text("Hrm failed: close the file and use an existing 8.3 file in an existing directory on the guarded test disk.\r\n");
 }
 
 static void execute_cat(const char* name)
@@ -456,7 +456,7 @@ static void execute_command(const char* command)
 
     if (string_equals(command, "help"))
     {
-        write_text("Commands: help, ticks, mem, echo text, Hls [path], Htouch name, Hcreate name, Hrm name, write name text, Hcat path, Hwrite path text\r\n");
+        write_text("Commands: help, ticks, mem, echo text, Hls [path], Htouch name, Hcreate path/name, Hrm path/name, write name text, Hcat path, Hwrite path text\r\n");
     }
     else if (string_equals(command, "ticks"))
     {

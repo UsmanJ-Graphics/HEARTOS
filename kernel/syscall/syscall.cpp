@@ -400,7 +400,7 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
             number = EFAULT_VALUE;
             return 0;
         }
-        number = FAT32::guarded_create_root_file(path)
+        number = FAT32::guarded_create_file(path)
             ? 0 : static_cast<uint64_t>(-13);
         return 0;
     }
@@ -414,7 +414,7 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
             number = EFAULT_VALUE;
             return 0;
         }
-        number = FAT32::guarded_delete_root_file(path)
+        number = FAT32::guarded_delete_file(path)
             ? 0 : static_cast<uint64_t>(-13);
         return 0;
     }
