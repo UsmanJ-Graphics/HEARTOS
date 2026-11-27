@@ -809,6 +809,114 @@ int main(int argc, char** argv)
             "remove the deleted file from the nested directory listing");
     }
 
+    if (passed)
+    {
+        fail_write_at = sector_write_count + 6;
+        const bool mkdir_rolled_back =
+            !FAT32::guarded_create_directory("/ROLLBACK") &&
+            FAT32::read_file_result(read_sector, &volume, "/ROLLBACK/NO.TXT",
+                                    nullptr, 0, &write_file_size) ==
+                FAT32::FileReadResult::NotFound;
+        passed = expect(mkdir_rolled_back,
+                        "roll back the new cluster and FAT32 directory entry after an I/O failure");
+    }
+    if (passed)
+    {
+        const bool created_directory =
+            FAT32::guarded_create_directory("/WORK");
+        Listing root_after_mkdir{};
+        bool found_work_directory = false;
+        if (created_directory && FAT32::list_root_files(
+                                     read_sector, &volume, collect_entry,
+                                     &root_after_mkdir))
+        {
+            for (size_t index = 0; index < root_after_mkdir.count; ++index)
+            {
+                if (std::strcmp(root_after_mkdir.names[index], "WORK") == 0 &&
+                    root_after_mkdir.directories[index])
+                    found_work_directory = true;
+            }
+        }
+        passed = expect(created_directory && found_work_directory &&
+                            !FAT32::guarded_create_directory("/WORK") &&
+                            FAT32::guarded_create_directory("/DOCS/CHILD"),
+                        "create unique root and nested FAT32 directories");
+
+        static const uint8_t child_data[] = "file inside new directory";
+        uint8_t child_readback[64]{};
+        const bool child_file_works = passed &&
+            FAT32::guarded_create_file("/WORK/CHILD.TXT") &&
+            FAT32::guarded_overwrite_file("/WORK/CHILD.TXT", child_data,
+                                          sizeof(child_data) - 1) &&
+            FAT32::read_file_result(read_sector, &volume,
+                                    "/WORK/CHILD.TXT", child_readback,
+                                    sizeof(child_readback), &write_file_size) ==
+                FAT32::FileReadResult::Loaded &&
+            write_file_size == sizeof(child_data) - 1 &&
+            std::memcmp(child_readback, child_data,
+                        sizeof(child_data) - 1) == 0;
+        Listing child_listing{};
+        passed = expect(child_file_works && FAT32::list_directory(
+                            read_sector, &volume, "/WORK", collect_entry,
+                            &child_listing) && child_listing.count == 1 &&
+                            std::strcmp(child_listing.names[0], "CHILD.TXT") == 0,
+                        "resolve and list files inside a newly allocated directory");
+
+        uint32_t allocated_cluster = 0;
+        const uint64_t root_data_lba = volume.first_data_lba +
+            static_cast<uint64_t>(volume.root_cluster - 2) *
+                volume.sectors_per_cluster;
+        uint8_t root_sector[512]{};
+        if (read_sector(root_data_lba, root_sector))
+        {
+            for (size_t offset = 0; offset < sizeof(root_sector); offset += 32)
+            {
+                if (std::memcmp(root_sector + offset, "WORK       ", 11) == 0)
+                {
+                    allocated_cluster =
+                        (static_cast<uint32_t>(root_sector[offset + 20]) << 16) |
+                        (static_cast<uint32_t>(root_sector[offset + 21]) << 24) |
+                        root_sector[offset + 26] |
+                        (static_cast<uint32_t>(root_sector[offset + 27]) << 8);
+                    break;
+                }
+            }
+        }
+        uint8_t fat_copy[512]{};
+        bool directory_fat_mirrored = allocated_cluster != 0;
+        uint8_t directory_sector[512]{};
+        const uint64_t directory_lba = volume.first_data_lba +
+            static_cast<uint64_t>(allocated_cluster - 2) *
+                volume.sectors_per_cluster;
+        const bool dot_entries_valid = allocated_cluster != 0 &&
+            read_sector(directory_lba, directory_sector) &&
+            std::memcmp(directory_sector, ".          ", 11) == 0 &&
+            directory_sector[11] == 0x10 &&
+            std::memcmp(directory_sector + 32, "..         ", 11) == 0 &&
+            directory_sector[43] == 0x10 &&
+            (((static_cast<uint32_t>(directory_sector[20]) << 16) |
+              (static_cast<uint32_t>(directory_sector[21]) << 24) |
+              directory_sector[26] |
+              (static_cast<uint32_t>(directory_sector[27]) << 8)) ==
+             allocated_cluster) && directory_sector[52] == 0 &&
+            directory_sector[53] == 0 && directory_sector[58] == 0 &&
+            directory_sector[59] == 0;
+        for (size_t copy = 0; copy < 2 && directory_fat_mirrored; ++copy)
+        {
+            const uint64_t lba = PARTITION_START + 32 + copy * 1024 +
+                                 allocated_cluster / 128;
+            const size_t offset = static_cast<size_t>(allocated_cluster % 128) * 4;
+            directory_fat_mirrored = read_sector(lba, fat_copy) &&
+                ((static_cast<uint32_t>(fat_copy[offset]) |
+                  (static_cast<uint32_t>(fat_copy[offset + 1]) << 8) |
+                  (static_cast<uint32_t>(fat_copy[offset + 2]) << 16) |
+                  (static_cast<uint32_t>(fat_copy[offset + 3]) << 24)) &
+                 0x0FFFFFFFU) >= 0x0FFFFFF8U;
+        }
+        passed = expect(passed && directory_fat_mirrored && dot_entries_valid,
+                        "initialize dot entries and mirror the directory cluster in both FATs");
+    }
+
     std::fclose(disk_image);
     if (!passed)
         return 1;

@@ -22,6 +22,7 @@ enum
     SYS_GUARDED_FAT32_OVERWRITE = HEARTOS_SYSCALL_GUARDED_FAT32_OVERWRITE,
     SYS_GUARDED_FAT32_CREATE = HEARTOS_SYSCALL_GUARDED_FAT32_CREATE,
     SYS_GUARDED_FAT32_DELETE = HEARTOS_SYSCALL_GUARDED_FAT32_DELETE,
+    SYS_GUARDED_FAT32_MKDIR = HEARTOS_SYSCALL_GUARDED_FAT32_MKDIR,
     FILE_OPEN_READ = HEARTOS_FILE_OPEN_READ,
     FILE_OPEN_WRITE = HEARTOS_FILE_OPEN_WRITE,
     FILE_OPEN_CREATE = HEARTOS_FILE_OPEN_CREATE,
@@ -320,6 +321,22 @@ static void execute_hrm(const char* name)
         write_text("Hrm failed: close the file and use an existing 8.3 file in an existing directory on the guarded test disk.\r\n");
 }
 
+static void execute_hmkdir(const char* name)
+{
+    const size_t length = string_length(name);
+    char path[HEARTOS_MAX_FILE_PATH_LENGTH + 1];
+    if (!make_path(name, length, path))
+    {
+        write_text("Usage: Hmkdir <directory/8.3-name>\r\n");
+        return;
+    }
+    if (syscall1(SYS_GUARDED_FAT32_MKDIR,
+                 (uint64_t)(uintptr_t)path) == 0)
+        write_text("Disk directory created.\r\n");
+    else
+        write_text("Hmkdir failed: use a new 8.3 name inside an existing directory on the guarded test disk.\r\n");
+}
+
 static void execute_cat(const char* name)
 {
     const size_t length = string_length(name);
@@ -456,7 +473,7 @@ static void execute_command(const char* command)
 
     if (string_equals(command, "help"))
     {
-        write_text("Commands: help, ticks, mem, echo text, Hls [path], Htouch name, Hcreate path/name, Hrm path/name, write name text, Hcat path, Hwrite path text\r\n");
+        write_text("Commands: help, ticks, mem, echo text, Hls [path], Htouch name, Hcreate path/name, Hmkdir path/name, Hrm path/name, write name text, Hcat path, Hwrite path text\r\n");
     }
     else if (string_equals(command, "ticks"))
     {
@@ -497,6 +514,10 @@ static void execute_command(const char* command)
     else if (starts_with(command, "Hrm "))
     {
         execute_hrm(command + 4);
+    }
+    else if (starts_with(command, "Hmkdir "))
+    {
+        execute_hmkdir(command + 7);
     }
     else if (starts_with(command, "Hcat "))
     {

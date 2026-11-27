@@ -93,6 +93,8 @@ namespace FAT32
                                 size_t size);
     /* Creates an empty 8.3 file in an existing directory after guard passes. */
     bool guarded_create_file(const char* path);
+    /* Creates an empty 8.3 directory inside an existing directory. */
+    bool guarded_create_directory(const char* path);
     bool guarded_delete_file(const char* path);
 
     /* Exposes root-level and nested FAT32 files through VFS, read-only. */
