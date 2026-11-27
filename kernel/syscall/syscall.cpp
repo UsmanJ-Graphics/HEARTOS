@@ -195,6 +195,39 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         return 0;
     }
 
+    if (number == Syscall::LIST_FILES)
+    {
+        if (!argument1 || argument2 == 0 ||
+            argument2 > VFS::MAX_DIRECTORY_LIST_BYTES)
+        {
+            number = EINVAL_VALUE;
+            return 0;
+        }
+        const size_t capacity = static_cast<size_t>(argument2);
+        if (!Memory::Virtual::user_range_writable(argument1, capacity))
+        {
+            number = EFAULT_VALUE;
+            return 0;
+        }
+
+        char names[VFS::MAX_DIRECTORY_LIST_BYTES];
+        const int64_t result = VFS::list_root(names, capacity);
+        if (result < 0)
+        {
+            number = static_cast<uint64_t>(result);
+            return 0;
+        }
+        if (result != 0 &&
+            !Memory::Virtual::copy_to_user(argument1, names,
+                                           static_cast<size_t>(result)))
+        {
+            number = EFAULT_VALUE;
+            return 0;
+        }
+        number = static_cast<uint64_t>(result);
+        return 0;
+    }
+
     if (number == Syscall::OPEN_FILE)
     {
         char path[VFS::MAX_PATH_LENGTH + 1];

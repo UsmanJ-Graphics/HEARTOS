@@ -17,6 +17,7 @@ enum
     SYS_SEEK_FILE = HEARTOS_SYSCALL_SEEK_FILE,
     SYS_CLOSE_FILE = HEARTOS_SYSCALL_CLOSE_FILE,
     SYS_WAIT_CHAR = HEARTOS_SYSCALL_WAIT_CHAR,
+    SYS_LIST_FILES = HEARTOS_SYSCALL_LIST_FILES,
     FILE_OPEN_READ = HEARTOS_FILE_OPEN_READ,
     FILE_OPEN_WRITE = HEARTOS_FILE_OPEN_WRITE,
     FILE_OPEN_CREATE = HEARTOS_FILE_OPEN_CREATE,
@@ -261,6 +262,54 @@ static void execute_cat(const char* name)
     write_text("\r\n");
 }
 
+static void execute_list(void)
+{
+    char names[HEARTOS_MAX_DIRECTORY_LIST_BYTES];
+    const uint64_t byte_count = syscall2(
+        SYS_LIST_FILES, (uint64_t)(uintptr_t)names, sizeof(names));
+    if (byte_count > (uint64_t)-4096)
+    {
+        write_text("Could not list files.\r\n");
+        return;
+    }
+    if (byte_count > sizeof(names))
+    {
+        write_text("Directory listing is invalid.\r\n");
+        return;
+    }
+    if (byte_count == 0)
+    {
+        write_text("No files found.\r\n");
+        return;
+    }
+
+    size_t offset = 0;
+    size_t visible_count = 0;
+    while (offset < byte_count)
+    {
+        size_t name_length = 0;
+        while (offset + name_length < byte_count &&
+               names[offset + name_length] != '\0')
+        {
+            ++name_length;
+        }
+        if (offset + name_length == byte_count)
+        {
+            write_text("Directory listing is malformed.\r\n");
+            return;
+        }
+        if (name_length != 0 && names[offset] != '.')
+        {
+            write_bytes(names + offset, name_length);
+            write_text("\r\n");
+            ++visible_count;
+        }
+        offset += name_length + 1;
+    }
+    if (visible_count == 0)
+        write_text("No visible files.\r\n");
+}
+
 static int file_syscall_self_test(void)
 {
     static const char path[] = "/.syscall-check";
@@ -303,7 +352,7 @@ static void execute_command(const char* command)
 
     if (string_equals(command, "help"))
     {
-        write_text("Commands: help, ticks, mem, echo text, Htouch name, write name text, Hcat name\r\n");
+        write_text("Commands: help, ticks, mem, echo text, Hls, Htouch name, write name text, Hcat name\r\n");
     }
     else if (string_equals(command, "ticks"))
     {
@@ -336,6 +385,10 @@ static void execute_command(const char* command)
     else if (starts_with(command, "Hcat "))
     {
         execute_cat(command + 5);
+    }
+    else if (string_equals(command, "Hls"))
+    {
+        execute_list();
     }
     else
     {

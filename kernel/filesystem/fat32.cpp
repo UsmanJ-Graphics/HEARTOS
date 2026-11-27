@@ -82,6 +82,15 @@ namespace
         return VFS::ReadOnlyLoadResult::Loaded;
     }
 
+    static bool list_vfs_root_files(VFS::RootEntryVisitor visitor,
+                                    void* context)
+    {
+        if (!visitor || !vfs_sector_reader || !vfs_volume.mounted)
+            return false;
+        return FAT32::list_root_files(vfs_sector_reader, &vfs_volume, visitor,
+                                      context);
+    }
+
     static uint16_t read_le16(const uint8_t* bytes)
     {
         return static_cast<uint16_t>(bytes[0]) |
@@ -280,6 +289,55 @@ namespace
         }
         return RootFileLookupResult::Error;
     }
+
+    static bool format_short_name(const uint8_t* entry, char* name,
+                                  size_t capacity)
+    {
+        if (!entry || !name || capacity < 13 || entry[0] == 0x05)
+            return false;
+
+        size_t base_length = 8;
+        while (base_length != 0 && entry[base_length - 1] == ' ')
+            --base_length;
+        size_t extension_length = 3;
+        while (extension_length != 0 &&
+               entry[8 + extension_length - 1] == ' ')
+        {
+            --extension_length;
+        }
+        if (base_length == 0)
+            return false;
+
+        size_t output_index = 0;
+        for (size_t index = 0; index < base_length; ++index)
+        {
+            const char character = static_cast<char>(entry[index]);
+            const bool valid_character =
+                (character >= 'A' && character <= 'Z') ||
+                (character >= '0' && character <= '9') ||
+                character == '_' || character == '-';
+            if (!valid_character)
+                return false;
+            name[output_index++] = character;
+        }
+        if (extension_length != 0)
+        {
+            name[output_index++] = '.';
+            for (size_t index = 0; index < extension_length; ++index)
+            {
+                const char character = static_cast<char>(entry[8 + index]);
+                const bool valid_character =
+                    (character >= 'A' && character <= 'Z') ||
+                    (character >= '0' && character <= '9') ||
+                    character == '_' || character == '-';
+                if (!valid_character)
+                    return false;
+                name[output_index++] = character;
+            }
+        }
+        name[output_index] = '\0';
+        return true;
+    }
 }
 
 namespace FAT32
@@ -293,6 +351,7 @@ namespace FAT32
         vfs_sector_reader = read_sector;
         vfs_volume = *volume;
         VFS::set_read_only_file_loader(load_vfs_root_file);
+        VFS::set_read_only_root_lister(list_vfs_root_files);
         return true;
     }
 
@@ -405,6 +464,64 @@ namespace FAT32
         return read_root_file_result(read_sector, volume, name_83, destination,
                                      destination_capacity, bytes_read) ==
                FileReadResult::Loaded;
+    }
+
+    bool list_root_files(SectorReader read_sector, const Volume* volume,
+                         RootEntryVisitor visitor, void* context)
+    {
+        if (!read_sector || !volume || !volume->mounted || !visitor)
+            return false;
+
+        uint32_t cluster = volume->root_cluster;
+        for (uint32_t chain_length = 0;
+             chain_length < volume->cluster_count;
+             ++chain_length)
+        {
+            if (!valid_cluster(volume, cluster))
+                return false;
+
+            for (uint32_t sector_index = 0;
+                 sector_index < volume->sectors_per_cluster;
+                 ++sector_index)
+            {
+                uint64_t relative_lba = 0;
+                uint8_t sector[SECTOR_SIZE];
+                if (!cluster_sector_lba(volume, cluster, sector_index,
+                                        &relative_lba) ||
+                    !read_volume_sector(read_sector, volume, relative_lba,
+                                        sector))
+                {
+                    return false;
+                }
+
+                for (uint32_t offset = 0; offset < SECTOR_SIZE; offset += 32)
+                {
+                    const uint8_t* const entry = sector + offset;
+                    if (entry[0] == 0)
+                        return true;
+                    if (entry[0] == 0xE5 || entry[11] == 0x0F ||
+                        (entry[11] & 0x18U) != 0)
+                    {
+                        continue;
+                    }
+
+                    char name[13];
+                    if (!format_short_name(entry, name, sizeof(name)))
+                        continue;
+                    if (!visitor(name, context))
+                        return false;
+                }
+            }
+
+            uint32_t next = 0;
+            bool at_end = false;
+            if (!next_cluster(read_sector, volume, cluster, &next, &at_end))
+                return false;
+            if (at_end)
+                return true;
+            cluster = next;
+        }
+        return false;
     }
 
     FileReadResult read_root_file_result(

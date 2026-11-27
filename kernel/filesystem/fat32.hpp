@@ -6,6 +6,7 @@
 namespace FAT32
 {
     using SectorReader = bool (*)(uint64_t lba, uint8_t* destination);
+    using RootEntryVisitor = bool (*)(const char* name, void* context);
 
     enum class FileReadResult : uint8_t
     {
@@ -44,6 +45,9 @@ namespace FAT32
         SectorReader read_sector, const Volume* volume,
         const char name_83[11], uint8_t* destination,
         size_t destination_capacity, size_t* bytes_read);
+    /* Enumerates regular root-directory files using printable 8.3 names. */
+    bool list_root_files(SectorReader read_sector, const Volume* volume,
+                         RootEntryVisitor visitor, void* context);
 
     /* Exposes root-level 8.3 files through VFS as cached read-only files. */
     bool attach_read_only_vfs(SectorReader read_sector,

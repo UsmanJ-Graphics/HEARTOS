@@ -36,6 +36,7 @@ namespace
     File files[VFS::MAX_FILES];
     OpenFile handles[VFS::MAX_HANDLES];
     VFS::ReadOnlyFileLoader read_only_file_loader = nullptr;
+    VFS::ReadOnlyRootLister read_only_root_lister = nullptr;
     uint32_t next_generation = 1;
     bool initialized = false;
 
@@ -173,6 +174,88 @@ namespace
         *handle = encode_handle(handle_index, generation);
         return 0;
     }
+
+    struct RootListState
+    {
+        char* output;
+        size_t capacity;
+        size_t bytes_used;
+        const char (*ram_names)[VFS::MAX_PATH_LENGTH + 1];
+        size_t ram_name_count;
+        bool output_full;
+        bool invalid_entry;
+    };
+
+    static char ascii_lower(char character)
+    {
+        return character >= 'A' && character <= 'Z'
+            ? static_cast<char>(character - 'A' + 'a') : character;
+    }
+
+    static bool matches_ram_name(const char* name, const char* ram_name)
+    {
+        if (!name || !ram_name)
+            return false;
+
+        size_t index = 0;
+        while (name[index] != '\0' && ram_name[index] != '\0' &&
+               ascii_lower(name[index]) == ascii_lower(ram_name[index]))
+        {
+            ++index;
+        }
+        return name[index] == '\0' && ram_name[index] == '\0';
+    }
+
+    static bool append_root_name(RootListState* state, const char* name)
+    {
+        if (!state || !name)
+            return false;
+
+        size_t length = 0;
+        while (length <= VFS::MAX_PATH_LENGTH && name[length] != '\0')
+        {
+            const char character = name[length];
+            if (!((character >= 'a' && character <= 'z') ||
+                  (character >= 'A' && character <= 'Z') ||
+                  (character >= '0' && character <= '9') ||
+                  character == '.' || character == '_' || character == '-'))
+            {
+                state->invalid_entry = true;
+                return false;
+            }
+            ++length;
+        }
+        if (length == 0 || length > VFS::MAX_PATH_LENGTH)
+        {
+            state->invalid_entry = true;
+            return false;
+        }
+
+        /* Every entry is NUL-terminated; the syscall copies this packed list. */
+        if (length >= state->capacity - state->bytes_used)
+        {
+            state->output_full = true;
+            return false;
+        }
+        for (size_t index = 0; index < length; ++index)
+            state->output[state->bytes_used + index] = name[index];
+        state->output[state->bytes_used + length] = '\0';
+        state->bytes_used += length + 1;
+        return true;
+    }
+
+    static bool append_disk_root_name(const char* name, void* context)
+    {
+        RootListState* const state = static_cast<RootListState*>(context);
+        if (!state || !name)
+            return false;
+        for (size_t index = 0; index < state->ram_name_count; ++index)
+        {
+            if (matches_ram_name(name, state->ram_names[index]))
+                return true;
+        }
+        return append_root_name(state, name);
+    }
 }
 
 namespace VFS
@@ -196,6 +279,64 @@ namespace VFS
         const uint64_t saved_flags = save_and_disable_interrupts();
         read_only_file_loader = loader;
         restore_interrupts(saved_flags);
+    }
+
+    void set_read_only_root_lister(ReadOnlyRootLister lister)
+    {
+        const uint64_t saved_flags = save_and_disable_interrupts();
+        read_only_root_lister = lister;
+        restore_interrupts(saved_flags);
+    }
+
+    int64_t list_root(char* output, size_t capacity)
+    {
+        if (!output || capacity == 0)
+            return EINVAL_VALUE;
+        output[0] = '\0';
+
+        char ram_names[MAX_FILES][MAX_PATH_LENGTH + 1] = {};
+        size_t ram_name_count = 0;
+        const uint64_t saved_flags = save_and_disable_interrupts();
+        if (!initialized)
+        {
+            restore_interrupts(saved_flags);
+            return EINVAL_VALUE;
+        }
+        for (size_t file_index = 0; file_index < MAX_FILES; ++file_index)
+        {
+            if (!files[file_index].used)
+                continue;
+            size_t name_index = 0;
+            while (name_index < MAX_PATH_LENGTH &&
+                   files[file_index].name[name_index + 1] != '\0')
+            {
+                ram_names[ram_name_count][name_index] =
+                    files[file_index].name[name_index + 1];
+                ++name_index;
+            }
+            ++ram_name_count;
+        }
+        const ReadOnlyRootLister lister = read_only_root_lister;
+        restore_interrupts(saved_flags);
+
+        RootListState state{
+            output, capacity, 0, ram_names, ram_name_count, false, false
+        };
+        for (size_t index = 0; index < ram_name_count; ++index)
+        {
+            if (!append_root_name(&state, ram_names[index]))
+                return state.output_full ? ENOSPC_VALUE : EIO_VALUE;
+        }
+
+        if (lister && !lister(append_disk_root_name, &state))
+        {
+            if (state.output_full)
+                return ENOSPC_VALUE;
+            return EIO_VALUE;
+        }
+        if (state.invalid_entry)
+            return EIO_VALUE;
+        return static_cast<int64_t>(state.bytes_used);
     }
 
     int32_t open(const char* path, uint32_t flags, Handle* handle)

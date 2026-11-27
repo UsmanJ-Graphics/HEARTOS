@@ -516,6 +516,26 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                     Log::info("Read-only FAT32 VFS file self-test passed.");
                                 else
                                     Log::error("Read-only FAT32 VFS file self-test failed.");
+
+                                char listed_names[32];
+                                const char expected_name[] = "HELLO.TXT";
+                                const int64_t listed_bytes = VFS::list_root(
+                                    listed_names, sizeof(listed_names));
+                                bool listing_test_passed =
+                                    listed_bytes ==
+                                        static_cast<int64_t>(sizeof(expected_name));
+                                for (size_t index = 0;
+                                     listing_test_passed &&
+                                         index < sizeof(expected_name);
+                                     ++index)
+                                {
+                                    listing_test_passed =
+                                        listed_names[index] == expected_name[index];
+                                }
+                                if (listing_test_passed)
+                                    Log::info("FAT32/VFS root listing self-test passed.");
+                                else
+                                    Log::error("FAT32/VFS root listing self-test failed.");
                             }
                             else
                             {

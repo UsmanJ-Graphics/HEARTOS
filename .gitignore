@@ -3,7 +3,5 @@ build/
 *.bin
 *.elf
 *.o
-docs
-!docs/
-docs/*
-!docs/UEFI_ARCHITECTURE.md
+docs/
+HeartOS_Progress_Review.docx
