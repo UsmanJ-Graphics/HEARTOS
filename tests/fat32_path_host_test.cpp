@@ -970,6 +970,37 @@ int main(int argc, char** argv)
                         "omit a removed nested directory from the listing");
     }
 
+    if (passed)
+    {
+        bool filled_new_directory =
+            FAT32::guarded_create_directory("/FULL");
+        char path[32];
+        for (unsigned index = 0; index < 14 && filled_new_directory; ++index)
+        {
+            std::snprintf(path, sizeof(path), "/FULL/F%02u.TMP", index);
+            filled_new_directory = FAT32::guarded_create_file(path);
+        }
+        passed = expect(filled_new_directory,
+                        "fill every initial slot in a new FAT32 directory");
+
+        fail_write_at = sector_write_count + 5;
+        const bool failed_extension_rolled_back = passed &&
+            !FAT32::guarded_create_file("/FULL/EXT.TMP") &&
+            FAT32::read_file_result(read_sector, &volume, "/FULL/EXT.TMP",
+                                    nullptr, 0, &write_file_size) ==
+                FAT32::FileReadResult::NotFound;
+        passed = expect(failed_extension_rolled_back,
+                        "roll back directory growth after a metadata write failure");
+
+        const bool extension_succeeded = passed &&
+            FAT32::guarded_create_file("/FULL/EXT.TMP");
+        Listing extended_listing{};
+        passed = expect(extension_succeeded && FAT32::list_directory(
+                            read_sector, &volume, "/FULL", collect_entry,
+                            &extended_listing) && extended_listing.count == 15,
+                        "extend a full FAT32 directory by one cluster");
+    }
+
     std::fclose(disk_image);
     if (!passed)
         return 1;

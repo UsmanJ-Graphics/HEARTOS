@@ -19,14 +19,15 @@ files, empty writes, and payloads over 4096 bytes. Host tests and the opt-in
 disposable-image boot test exercise this API. There is no write journal, so
 power loss during a multi-sector update can leave partial metadata.
 `Hcreate PATH/NAME.TXT` creates an empty 8.3 file in the root or an existing
-directory through the same guarded write path. `Hmkdir PATH/NAME` creates an
+directory through the same guarded write path. If that directory is full,
+`Hcreate` allocates and links one zeroed cluster transactionally; this is
+limited to clusters of at most eight sectors. `Hmkdir PATH/NAME` creates an
 8.3 subdirectory in the root or an existing directory, allocating one cluster
-and initializing its `.` and `..` entries. Both commands reject collisions,
-unsupported names, and parents with no free entry; child-directory allocation
-is limited to clusters of at most eight sectors. `Hrmdir PATH/NAME` removes an
-empty, single-cluster 8.3 directory and releases its cluster; it rejects
-non-empty and multi-cluster directories. Directory-chain growth and long-name
-file or directory creation are not implemented.
+and initializing its `.` and `..` entries. `Hmkdir` still requires a free parent
+entry. Both commands reject name collisions and unsupported names. `Hrmdir
+PATH/NAME` removes an empty, single-cluster 8.3 directory and releases its
+cluster; it rejects non-empty and multi-cluster directories. Directory growth
+for `Hmkdir` and long-name file or directory creation are not implemented.
 `Htouch` continues to create RAM-only files. `Hrm PATH/NAME.TXT` deletes an 8.3
 disk file, frees its cluster chain, and invalidates the VFS cache. It rejects
 directories, read-only files, and entries with associated long names. Open files
