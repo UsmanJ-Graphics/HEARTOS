@@ -1820,6 +1820,11 @@ namespace FAT32
         uint32_t free_entry_offset = 0;
         uint32_t directory_cluster = parent_cluster;
         bool found_free_entry = false;
+        bool reached_chain_end = false;
+        bool extending_parent = false;
+        uint32_t parent_extension_cluster = 0;
+        SectorMutation* const mutations = write_mutations;
+        size_t mutation_count = 0;
         for (uint32_t chain_index = 0;
              chain_index < volume->cluster_count && !found_free_entry;
              ++chain_index)
@@ -1841,6 +1846,9 @@ namespace FAT32
                 {
                     if (sector[offset] == 0 || sector[offset] == 0xE5)
                     {
+                        if (volume->partition_start_lba >
+                            UINT64_MAX - relative_lba)
+                            return false;
                         free_entry_lba = volume->partition_start_lba +
                                          relative_lba;
                         free_entry_offset = offset;
@@ -1857,15 +1865,63 @@ namespace FAT32
                                   directory_cluster, &next, &at_end))
                     return false;
                 if (at_end)
+                {
+                    reached_chain_end = true;
                     break;
+                }
                 directory_cluster = next;
             }
         }
         if (!found_free_entry)
-            return false; /* Directory-chain growth is not enabled. */
+        {
+            if (!reached_chain_end)
+                return false;
+            for (uint32_t candidate = 2;
+                 candidate <= volume->cluster_count + 1;
+                 ++candidate)
+            {
+                if (candidate == free_cluster)
+                    continue;
+                uint32_t value = 0;
+                if (!read_fat_entry(guarded_read_sector, volume, candidate,
+                                    &value))
+                    return false;
+                if (value == 0)
+                {
+                    parent_extension_cluster = candidate;
+                    break;
+                }
+            }
+            if (parent_extension_cluster == 0)
+                return false;
 
-        SectorMutation* const mutations = write_mutations;
-        size_t mutation_count = 0;
+            for (uint32_t sector_index = 0;
+                 sector_index < volume->sectors_per_cluster; ++sector_index)
+            {
+                uint64_t relative_lba = 0;
+                if (!cluster_sector_lba(volume, parent_extension_cluster,
+                                        sector_index, &relative_lba) ||
+                    volume->partition_start_lba > UINT64_MAX - relative_lba)
+                    return false;
+                SectorMutation* mutation = nullptr;
+                if (!find_or_add_mutation(
+                        guarded_read_sector, mutations, &mutation_count,
+                        volume->partition_start_lba + relative_lba, &mutation))
+                    return false;
+                for (size_t byte = 0; byte < SECTOR_SIZE; ++byte)
+                    mutation->updated[byte] = 0;
+            }
+            uint64_t relative_lba = 0;
+            if (!cluster_sector_lba(volume, parent_extension_cluster, 0,
+                                    &relative_lba) ||
+                volume->partition_start_lba > UINT64_MAX - relative_lba)
+                return false;
+            free_entry_lba = volume->partition_start_lba + relative_lba;
+            free_entry_offset = 0;
+            extending_parent = true;
+            found_free_entry = true;
+        }
+
         uint8_t dot_sector[SECTOR_SIZE]{};
         for (uint32_t sector_index = 0;
              sector_index < volume->sectors_per_cluster; ++sector_index)
@@ -1912,7 +1968,14 @@ namespace FAT32
             }
         }
 
-        if (!stage_fat_entry(guarded_read_sector, volume, mutations,
+        if ((extending_parent &&
+             (!stage_fat_entry(guarded_read_sector, volume, mutations,
+                               &mutation_count, directory_cluster,
+                               parent_extension_cluster) ||
+              !stage_fat_entry(guarded_read_sector, volume, mutations,
+                               &mutation_count, parent_extension_cluster,
+                               FAT32_MASK))) ||
+            !stage_fat_entry(guarded_read_sector, volume, mutations,
                              &mutation_count, free_cluster, FAT32_MASK) ||
             !stage_fsinfo_updates(guarded_read_sector, volume, mutations,
                                   &mutation_count))
@@ -1923,7 +1986,8 @@ namespace FAT32
                                   &mutation_count, free_entry_lba,
                                   &parent_mutation) ||
             free_entry_offset > SECTOR_SIZE - 32 ||
-            (parent_mutation->original[free_entry_offset] != 0 &&
+            (!extending_parent &&
+             parent_mutation->original[free_entry_offset] != 0 &&
              parent_mutation->original[free_entry_offset] != 0xE5))
             return false;
         for (size_t i = 0; i < 32; ++i)
@@ -1941,30 +2005,9 @@ namespace FAT32
         parent_mutation->updated[free_entry_offset + 27] =
             static_cast<uint8_t>(free_cluster >> 8);
 
-        uint8_t observed[SECTOR_SIZE];
-        size_t attempted = 0;
-        for (size_t index = 0; index < mutation_count; ++index)
-        {
-            attempted = index + 1;
-            if (guarded_write_sector(mutations[index].lba,
-                                     mutations[index].updated) &&
-                guarded_flush() &&
-                guarded_read_sector(mutations[index].lba, observed) &&
-                sectors_equal(observed, mutations[index].updated))
-                continue;
-            while (attempted != 0)
-            {
-                --attempted;
-                (void)guarded_write_sector(mutations[attempted].lba,
-                                           mutations[attempted].original);
-                (void)guarded_flush();
-                (void)guarded_read_sector(mutations[attempted].lba,
-                                          observed);
-                (void)sectors_equal(observed, mutations[attempted].original);
-            }
-            return false;
-        }
-        return true;
+        return commit_mutations(guarded_write_sector, guarded_flush,
+                                guarded_read_sector, mutations,
+                                mutation_count);
     }
 
     bool guarded_delete_file(const char* path)

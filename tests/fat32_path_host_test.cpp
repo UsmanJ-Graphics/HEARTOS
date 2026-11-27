@@ -1001,6 +1001,55 @@ int main(int argc, char** argv)
                         "extend a full FAT32 directory by one cluster");
     }
 
+    if (passed)
+    {
+        bool filled_parent = FAT32::guarded_create_directory("/PARENT");
+        char path[36];
+        for (unsigned index = 0; index < 14 && filled_parent; ++index)
+        {
+            std::snprintf(path, sizeof(path), "/PARENT/P%02u.TMP", index);
+            filled_parent = FAT32::guarded_create_file(path);
+        }
+        passed = expect(filled_parent,
+                        "fill the parent directory before creating a child directory");
+
+        fail_write_at = sector_write_count + 6;
+        const bool failed_mkdir_rolled_back = passed &&
+            !FAT32::guarded_create_directory("/PARENT/CHILD");
+        Listing parent_after_failed_mkdir{};
+        passed = expect(
+            failed_mkdir_rolled_back && FAT32::list_directory(
+                                            read_sector, &volume, "/PARENT",
+                                            collect_entry,
+                                            &parent_after_failed_mkdir) &&
+                parent_after_failed_mkdir.count == 14,
+            "roll back parent-directory growth and child allocation after an I/O failure");
+
+        const bool child_created = passed &&
+            FAT32::guarded_create_directory("/PARENT/CHILD");
+        Listing parent_after_mkdir{};
+        Listing new_child_listing{};
+        bool child_is_directory = false;
+        if (child_created && FAT32::list_directory(
+                                 read_sector, &volume, "/PARENT",
+                                 collect_entry, &parent_after_mkdir))
+        {
+            for (size_t index = 0; index < parent_after_mkdir.count; ++index)
+            {
+                if (std::strcmp(parent_after_mkdir.names[index], "CHILD") == 0 &&
+                    parent_after_mkdir.directories[index])
+                    child_is_directory = true;
+            }
+        }
+        passed = expect(child_created && child_is_directory &&
+                            parent_after_mkdir.count == 15 &&
+                            FAT32::list_directory(
+                                read_sector, &volume, "/PARENT/CHILD",
+                                collect_entry, &new_child_listing) &&
+                            new_child_listing.count == 0,
+                        "extend a full parent directory to create and resolve a child directory");
+    }
+
     std::fclose(disk_image);
     if (!passed)
         return 1;

@@ -23,11 +23,12 @@ directory through the same guarded write path. If that directory is full,
 `Hcreate` allocates and links one zeroed cluster transactionally; this is
 limited to clusters of at most eight sectors. `Hmkdir PATH/NAME` creates an
 8.3 subdirectory in the root or an existing directory, allocating one cluster
-and initializing its `.` and `..` entries. `Hmkdir` still requires a free parent
-entry. Both commands reject name collisions and unsupported names. `Hrmdir
+and initializing its `.` and `..` entries. If the parent is full, `Hmkdir`
+allocates a second cluster for the parent and includes it in the same guarded
+transaction. Both commands reject name collisions and unsupported names. `Hrmdir
 PATH/NAME` removes an empty, single-cluster 8.3 directory and releases its
-cluster; it rejects non-empty and multi-cluster directories. Directory growth
-for `Hmkdir` and long-name file or directory creation are not implemented.
+cluster; it rejects non-empty and multi-cluster directories. Long-name file or
+directory creation is not implemented.
 `Htouch` continues to create RAM-only files. `Hrm PATH/NAME.TXT` deletes an 8.3
 disk file, frees its cluster chain, and invalidates the VFS cache. It rejects
 directories, read-only files, and entries with associated long names. Open files
