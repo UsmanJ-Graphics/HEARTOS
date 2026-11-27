@@ -14,6 +14,7 @@
 #include "../process/process.hpp"
 #include "../ipc/message_queue.hpp"
 #include "../filesystem/vfs.hpp"
+#include "../filesystem/partition_table.hpp"
 #if defined(HEARTOS_ENABLE_USER_SHELL)
 #include "../process/user_shell.hpp"
 #endif
@@ -442,9 +443,31 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                 Log::hex("AHCI logical sector size", ahci.logical_sector_size);
                 Log::hex("AHCI disk capacity in sectors", ahci.capacity_sectors);
                 if (AHCI::self_test())
-                    Log::info("AHCI IDENTIFY and LBA0 read self-test passed.");
+                {
+                    Log::info("AHCI DMA sector read self-test passed.");
+                    PartitionTable::Summary partitions{};
+                    if (PartitionTable::scan_primary(
+                            AHCI::read_sector, ahci.capacity_sectors,
+                            &partitions))
+                    {
+                        Log::info("GPT primary header and entry CRCs validated.");
+                        Log::hex("GPT partitions detected",
+                                 partitions.partition_count);
+                        if (partitions.partition_count != 0)
+                        {
+                            Log::hex("GPT first partition start LBA",
+                                     partitions.first_partition_start_lba);
+                            Log::hex("GPT first partition end LBA",
+                                     partitions.first_partition_end_lba);
+                        }
+                    }
+                    else
+                    {
+                        Log::warn("No valid primary GPT was found on the SATA disk.");
+                    }
+                }
                 else
-                    Log::error("AHCI disk identified, but LBA0 read/blank check failed.");
+                    Log::error("AHCI disk identified, but its DMA sector read failed.");
             }
             else
                 Log::warn("AHCI did not identify a usable 512-byte SATA disk.");

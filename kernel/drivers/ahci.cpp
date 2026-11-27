@@ -584,14 +584,7 @@ namespace AHCI
         }
 
         uint8_t sector[SECTOR_SIZE];
-        if (!read_sector(0, sector))
-            return false;
-        for (uint32_t index = 0; index < SECTOR_SIZE; ++index)
-        {
-            if (sector[index] != 0)
-                return false;
-        }
-        return true;
+        return read_sector(0, sector);
     }
 
     Summary summary()
