@@ -23,8 +23,10 @@ directory through the same guarded write path. `Hmkdir PATH/NAME` creates an
 8.3 subdirectory in the root or an existing directory, allocating one cluster
 and initializing its `.` and `..` entries. Both commands reject collisions,
 unsupported names, and parents with no free entry; child-directory allocation
-is limited to clusters of at most eight sectors. Directory-chain growth,
-directory deletion, and long-name file or directory creation are not implemented.
+is limited to clusters of at most eight sectors. `Hrmdir PATH/NAME` removes an
+empty, single-cluster 8.3 directory and releases its cluster; it rejects
+non-empty and multi-cluster directories. Directory-chain growth and long-name
+file or directory creation are not implemented.
 `Htouch` continues to create RAM-only files. `Hrm PATH/NAME.TXT` deletes an 8.3
 disk file, frees its cluster chain, and invalidates the VFS cache. It rejects
 directories, read-only files, and entries with associated long names. Open files
@@ -54,7 +56,8 @@ interrupts while updating shared filesystem state; this is intended for the
 current single-core kernel and is not an SMP lock. Disk reads happen outside
 that critical section and the loaded contents are cached in RAM. Errors use
 negative errno-style values. RAM file contents are lost on reboot. Persistent
-disk writes and creating directories are future work. Unicode long names and
+general-purpose persistent disk storage and directory-chain growth are future
+work. Unicode long names and
 names longer than the current path limit are not yet exposed through the shell.
 
 Boot self-tests check create/write/read including a zero byte, independent

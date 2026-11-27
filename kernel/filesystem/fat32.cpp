@@ -1056,6 +1056,8 @@ namespace
         }
         return false;
     }
+
+
 }
 
 namespace FAT32
@@ -2004,6 +2006,156 @@ namespace FAT32
                 continue;
             }
 
+            while (attempted != 0)
+            {
+                --attempted;
+                (void)guarded_write_sector(mutations[attempted].lba,
+                                           mutations[attempted].original);
+                (void)guarded_flush();
+                (void)guarded_read_sector(mutations[attempted].lba, observed);
+                (void)sectors_equal(observed,
+                                    mutations[attempted].original);
+            }
+            return false;
+        }
+        return true;
+    }
+
+    bool guarded_delete_directory(const char* path)
+    {
+        const Volume* volume = &guarded_write_volume;
+        if (!guarded_read_sector || !guarded_write_sector || !guarded_flush ||
+            !volume->mounted || !path || path[0] != '/' ||
+            volume->sectors_per_cluster > MAX_WRITE_SECTORS)
+            return false;
+
+        WriteTransactionGuard transaction_guard;
+        char parent_path[VFS::MAX_PATH_LENGTH + 1];
+        const char* name = nullptr;
+        size_t name_length = 0;
+        uint32_t parent_cluster = 0;
+        if (!split_path_parent_and_name(path, parent_path, &name,
+                                        &name_length) ||
+            !resolve_directory_cluster(guarded_read_sector, volume,
+                                       parent_path, &parent_cluster))
+            return false;
+        char name_83[11];
+        if (!parse_short_component(name, name_length, name_83))
+            return false;
+
+        DirectoryEntry directory{};
+        if (find_directory_entry(guarded_read_sector, volume, parent_cluster,
+                                 name_83, nullptr, 0, &directory) !=
+                EntryLookupResult::Found ||
+            directory.has_long_name || !(directory.attributes & 0x10U) ||
+            !valid_cluster(volume, directory.first_cluster) ||
+            directory.sector_offset > SECTOR_SIZE - 32)
+            return false;
+
+        uint32_t fat_value = 0;
+        if (!read_fat_entry(guarded_read_sector, volume,
+                            directory.first_cluster, &fat_value) ||
+            fat_value < FAT32_EOC_MIN)
+            return false; /* This operation only frees single-cluster dirs. */
+
+        bool saw_dot = false;
+        bool saw_dotdot = false;
+        for (uint32_t sector_index = 0;
+             sector_index < volume->sectors_per_cluster; ++sector_index)
+        {
+            uint64_t relative_lba = 0;
+            uint8_t sector[SECTOR_SIZE];
+            if (!cluster_sector_lba(volume, directory.first_cluster,
+                                    sector_index, &relative_lba) ||
+                !read_volume_sector(guarded_read_sector, volume,
+                                    relative_lba, sector))
+                return false;
+            for (uint32_t offset = 0; offset < SECTOR_SIZE; offset += 32)
+            {
+                const uint8_t* entry = sector + offset;
+                if (entry[0] == 0)
+                    break;
+                if (entry[0] == 0xE5)
+                    continue;
+
+                bool dot_padding = true;
+                bool dotdot_padding = true;
+                for (size_t name_index = 2; name_index < 11; ++name_index)
+                {
+                    dot_padding = dot_padding && entry[name_index] == ' ';
+                    dotdot_padding = dotdot_padding &&
+                                     entry[name_index] == ' ';
+                }
+                const bool is_dot = entry[0] == '.' && entry[1] == ' ' &&
+                                    dot_padding;
+                const bool is_dotdot = entry[0] == '.' && entry[1] == '.' &&
+                                       dotdot_padding;
+                if (entry[11] == 0x0F || (!is_dot && !is_dotdot) ||
+                    !(entry[11] & 0x10U))
+                    return false; /* Any live ordinary entry means non-empty. */
+
+                const uint32_t entry_cluster =
+                    (static_cast<uint32_t>(entry[20]) << 16) |
+                    (static_cast<uint32_t>(entry[21]) << 24) |
+                    entry[26] | (static_cast<uint32_t>(entry[27]) << 8);
+                if (is_dot)
+                {
+                    if (saw_dot || entry_cluster != directory.first_cluster)
+                        return false;
+                    saw_dot = true;
+                }
+                else
+                {
+                    const uint32_t expected_parent =
+                        parent_cluster == volume->root_cluster
+                            ? 0 : parent_cluster;
+                    if (saw_dotdot || entry_cluster != expected_parent)
+                        return false;
+                    saw_dotdot = true;
+                }
+            }
+        }
+        if (!saw_dot || !saw_dotdot)
+            return false;
+
+        SectorMutation* const mutations = write_mutations;
+        size_t mutation_count = 0;
+        if (!stage_fat_entry(guarded_read_sector, volume, mutations,
+                             &mutation_count, directory.first_cluster, 0) ||
+            !stage_fsinfo_updates(guarded_read_sector, volume, mutations,
+                                  &mutation_count))
+            return false;
+
+        SectorMutation* parent_mutation = nullptr;
+        if (!find_or_add_mutation(guarded_read_sector, mutations,
+                                  &mutation_count, directory.sector_lba,
+                                  &parent_mutation))
+            return false;
+        bool name_matches = true;
+        for (size_t index = 0; index < sizeof(name_83); ++index)
+        {
+            if (static_cast<uint8_t>(name_83[index]) !=
+                parent_mutation->original[directory.sector_offset + index])
+            {
+                name_matches = false;
+                break;
+            }
+        }
+        if (!name_matches)
+            return false;
+        parent_mutation->updated[directory.sector_offset] = 0xE5;
+
+        uint8_t observed[SECTOR_SIZE];
+        size_t attempted = 0;
+        for (size_t index = 0; index < mutation_count; ++index)
+        {
+            attempted = index + 1;
+            if (guarded_write_sector(mutations[index].lba,
+                                     mutations[index].updated) &&
+                guarded_flush() &&
+                guarded_read_sector(mutations[index].lba, observed) &&
+                sectors_equal(observed, mutations[index].updated))
+                continue;
             while (attempted != 0)
             {
                 --attempted;

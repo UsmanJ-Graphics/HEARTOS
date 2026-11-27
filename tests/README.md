@@ -6,7 +6,8 @@ image, then checks case-insensitive nested file reads, root and subdirectory
 listings, VFS integration, validated multi-entry LFN reads, short-alias
 fallback, guarded multi-cluster FAT32 rewrite/rollback/restore, guarded empty
 root and nested file creation/rollback, guarded directory creation and rollback
-with nested child-file access, guarded multi-cluster deletion/rollback, FSInfo
+with nested child-file access, empty-directory deletion/refusal/rollback,
+guarded multi-cluster file deletion/rollback, FSInfo
 hint invalidation, cluster reclamation after shrink/delete, and read-only VFS
 write rejection and cache refresh. The fixture contains `HELLO.TXT`, `RWTEST.TXT`,
 `DOCS/README.TXT`, and `DOCS/Long Notes File.txt`. The write test uses only the

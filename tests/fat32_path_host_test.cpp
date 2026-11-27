@@ -915,11 +915,64 @@ int main(int argc, char** argv)
         }
         passed = expect(passed && directory_fat_mirrored && dot_entries_valid,
                         "initialize dot entries and mirror the directory cluster in both FATs");
+
+        passed = expect(passed &&
+                            !FAT32::guarded_delete_directory("/WORK"),
+                        "refuse to remove a directory that contains a file");
+        const bool deleted_child_file = passed &&
+            FAT32::guarded_delete_file("/WORK/CHILD.TXT");
+        passed = expect(deleted_child_file,
+                        "delete a file before removing its parent directory");
+
+        const bool work_removed = passed &&
+            FAT32::guarded_delete_directory("/WORK");
+        Listing root_after_rmdir{};
+        bool work_still_listed = false;
+        if (work_removed && FAT32::list_root_files(
+                                read_sector, &volume, collect_entry,
+                                &root_after_rmdir))
+        {
+            for (size_t index = 0; index < root_after_rmdir.count; ++index)
+                work_still_listed = work_still_listed ||
+                    std::strcmp(root_after_rmdir.names[index], "WORK") == 0;
+        }
+        bool work_cluster_freed = work_removed && !work_still_listed;
+        for (size_t copy = 0; copy < 2 && work_cluster_freed; ++copy)
+        {
+            const uint64_t lba = PARTITION_START + 32 + copy * 1024 +
+                                 allocated_cluster / 128;
+            const size_t offset = static_cast<size_t>(allocated_cluster % 128) * 4;
+            work_cluster_freed = read_sector(lba, fat_copy) &&
+                fat_copy[offset] == 0 && fat_copy[offset + 1] == 0 &&
+                fat_copy[offset + 2] == 0 && fat_copy[offset + 3] == 0;
+        }
+        passed = expect(passed && work_removed && work_cluster_freed,
+                        "remove an empty directory and free its cluster in both FAT copies");
+
+        fail_write_at = sector_write_count + 5;
+        const bool rmdir_rolled_back = passed &&
+            !FAT32::guarded_delete_directory("/DOCS/CHILD");
+        Listing docs_after_failed_rmdir{};
+        passed = expect(
+            rmdir_rolled_back && FAT32::list_directory(
+                                      read_sector, &volume, "/DOCS",
+                                      collect_entry,
+                                      &docs_after_failed_rmdir) &&
+                docs_after_failed_rmdir.count == 4,
+            "restore the directory entry and FAT after an rmdir write failure");
+        passed = expect(passed &&
+                            FAT32::guarded_delete_directory("/DOCS/CHILD"),
+                        "remove an empty nested directory");
+        Listing docs_after_rmdir{};
+        passed = expect(passed && FAT32::list_directory(
+                            read_sector, &volume, "/DOCS", collect_entry,
+                            &docs_after_rmdir) && docs_after_rmdir.count == 3,
+                        "omit a removed nested directory from the listing");
     }
 
     std::fclose(disk_image);
     if (!passed)
         return 1;
-    std::puts("PASS: FAT32 paths/LFNs, guarded multi-cluster rewrite/rollback, and read-only policy");
+    std::puts("PASS: FAT32 paths/LFNs, guarded file and directory operations/rollback, and read-only policy");
     return 0;
 }
