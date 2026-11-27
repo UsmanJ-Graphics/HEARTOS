@@ -18,6 +18,7 @@ enum
     SYS_CLOSE_FILE = HEARTOS_SYSCALL_CLOSE_FILE,
     SYS_WAIT_CHAR = HEARTOS_SYSCALL_WAIT_CHAR,
     SYS_LIST_FILES = HEARTOS_SYSCALL_LIST_FILES,
+    SYS_LIST_DIRECTORY = HEARTOS_SYSCALL_LIST_DIRECTORY,
     FILE_OPEN_READ = HEARTOS_FILE_OPEN_READ,
     FILE_OPEN_WRITE = HEARTOS_FILE_OPEN_WRITE,
     FILE_OPEN_CREATE = HEARTOS_FILE_OPEN_CREATE,
@@ -161,6 +162,29 @@ static int make_root_path(const char* name, size_t length,
     return 1;
 }
 
+static int make_path(const char* input, size_t length,
+                     char path[HEARTOS_MAX_FILE_PATH_LENGTH + 1])
+{
+    if (!input || length == 0 || length > HEARTOS_MAX_FILE_PATH_LENGTH)
+        return 0;
+    if (input[0] == '/')
+    {
+        if (length > HEARTOS_MAX_FILE_PATH_LENGTH)
+            return 0;
+        for (size_t index = 0; index < length; ++index)
+            path[index] = input[index];
+        path[length] = '\0';
+        return 1;
+    }
+    if (length >= HEARTOS_MAX_FILE_PATH_LENGTH)
+        return 0;
+    path[0] = '/';
+    for (size_t index = 0; index < length; ++index)
+        path[index + 1] = input[index];
+    path[length + 1] = '\0';
+    return 1;
+}
+
 static int32_t open_file(const char* path, uint32_t flags)
 {
     return (int32_t)syscall2(SYS_OPEN_FILE, (uint64_t)(uintptr_t)path, flags);
@@ -231,7 +255,7 @@ static void execute_cat(const char* name)
 {
     const size_t length = string_length(name);
     char path[HEARTOS_MAX_FILE_PATH_LENGTH + 1];
-    if (!make_root_path(name, length, path))
+    if (!make_path(name, length, path))
     {
         write_text("Usage: Hcat <filename>\r\n");
         return;
@@ -262,11 +286,22 @@ static void execute_cat(const char* name)
     write_text("\r\n");
 }
 
-static void execute_list(void)
+static void execute_list(const char* directory)
 {
+    char path[HEARTOS_MAX_FILE_PATH_LENGTH + 1];
+    if (!directory || directory[0] == '\0')
+        directory = "/";
+    const size_t path_length = string_length(directory);
+    if (!make_path(directory, path_length, path))
+    {
+        write_text("Usage: Hls [directory path]\r\n");
+        return;
+    }
+
     char names[HEARTOS_MAX_DIRECTORY_LIST_BYTES];
-    const uint64_t byte_count = syscall2(
-        SYS_LIST_FILES, (uint64_t)(uintptr_t)names, sizeof(names));
+    const uint64_t byte_count = syscall3(
+        SYS_LIST_DIRECTORY, (uint64_t)(uintptr_t)path,
+        (uint64_t)(uintptr_t)names, sizeof(names));
     if (byte_count > (uint64_t)-4096)
     {
         write_text("Could not list files.\r\n");
@@ -352,7 +387,7 @@ static void execute_command(const char* command)
 
     if (string_equals(command, "help"))
     {
-        write_text("Commands: help, ticks, mem, echo text, Hls, Htouch name, write name text, Hcat name\r\n");
+        write_text("Commands: help, ticks, mem, echo text, Hls [path], Htouch name, write name text, Hcat path\r\n");
     }
     else if (string_equals(command, "ticks"))
     {
@@ -386,9 +421,13 @@ static void execute_command(const char* command)
     {
         execute_cat(command + 5);
     }
+    else if (starts_with(command, "Hls "))
+    {
+        execute_list(command + 4);
+    }
     else if (string_equals(command, "Hls"))
     {
-        execute_list();
+        execute_list("/");
     }
     else
     {

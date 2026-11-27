@@ -19,6 +19,7 @@ namespace Syscall
     constexpr uint64_t CLOSE_FILE = HEARTOS_SYSCALL_CLOSE_FILE;
     constexpr uint64_t WAIT_CHAR = HEARTOS_SYSCALL_WAIT_CHAR;
     constexpr uint64_t LIST_FILES = HEARTOS_SYSCALL_LIST_FILES;
+    constexpr uint64_t LIST_DIRECTORY = HEARTOS_SYSCALL_LIST_DIRECTORY;
     constexpr uint64_t TEST_COMPLETE = 0xFFFFFFFFFFFFFFFEULL;
 
     void reset_user_round_trip_test();

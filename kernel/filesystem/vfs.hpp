@@ -30,9 +30,11 @@ namespace VFS
     using ReadOnlyFileLoader = ReadOnlyLoadResult (*)(
         const char* path, uint8_t* buffer, size_t capacity,
         size_t* file_size);
-    using RootEntryVisitor = bool (*)(const char* name, void* context);
-    using ReadOnlyRootLister = bool (*)(RootEntryVisitor visitor,
-                                        void* context);
+    using DirectoryEntryVisitor = bool (*)(const char* name,
+                                           bool is_directory,
+                                           void* context);
+    using ReadOnlyDirectoryLister = bool (*)(
+        const char* path, DirectoryEntryVisitor visitor, void* context);
 
     /* Handle zero is invalid. Handles become stale after close. */
     using Handle = uint32_t;
@@ -40,10 +42,12 @@ namespace VFS
     bool initialize();
     /* Installs an optional, read-only file source used when RAM lookup misses. */
     void set_read_only_file_loader(ReadOnlyFileLoader loader);
-    /* Installs an optional read-only provider for root directory entries. */
-    void set_read_only_root_lister(ReadOnlyRootLister lister);
-    /* Writes NUL-delimited root filenames; returns bytes used or negative errno. */
+    /* Installs an optional read-only provider for directory entries. */
+    void set_read_only_directory_lister(ReadOnlyDirectoryLister lister);
+    /* Writes NUL-delimited root entries; directory names end in '/'. */
     int64_t list_root(char* output, size_t capacity);
+    /* Writes NUL-delimited entries; directory names end in '/'. */
+    int64_t list_directory(const char* path, char* output, size_t capacity);
     int32_t open(const char* path, uint32_t flags, Handle* handle);
     int64_t read(Handle handle, void* buffer, size_t length);
     int64_t write(Handle handle, const void* buffer, size_t length);

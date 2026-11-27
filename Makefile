@@ -24,7 +24,7 @@ UEFI_KERNEL:=$(UEFI_DIR)/EFI/HEARTOS/kernel.elf
 UEFI_USB_IMAGE:=$(BUILD)/heartos-uefi-usb.img
 AHCI_TEST_DISK:=$(BUILD)/heartos-ahci-test.img
 
-.PHONY: all bios uefi usb-image run run-vga run-uefi clean check prepare-ahci-test-disk
+.PHONY: all bios uefi usb-image run run-vga run-uefi clean check prepare-ahci-test-disk test-filesystem
 
 all: bios uefi
 
@@ -165,6 +165,14 @@ $(BUILD)/uefi/BOOTX64.EFI: boot/HeartBoot/uefi/x86_64/loader.c include/heartos_b
 
 prepare-ahci-test-disk: | $(BUILD)
 	$(PYTHON) scripts/create_ahci_test_disk.py $(AHCI_TEST_DISK)
+
+$(BUILD)/fat32_path_host_test: tests/fat32_path_host_test.cpp kernel/filesystem/fat32.cpp kernel/filesystem/vfs.cpp kernel/filesystem/fat32.hpp kernel/filesystem/vfs.hpp | $(BUILD)
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \
+		tests/fat32_path_host_test.cpp kernel/filesystem/fat32.cpp \
+		kernel/filesystem/vfs.cpp -o $@
+
+test-filesystem: $(BUILD)/fat32_path_host_test prepare-ahci-test-disk
+	$(BUILD)/fat32_path_host_test $(AHCI_TEST_DISK)
 
 $(UEFI_APP): $(BUILD)/uefi/BOOTX64.EFI
 	mkdir -p $(@D)

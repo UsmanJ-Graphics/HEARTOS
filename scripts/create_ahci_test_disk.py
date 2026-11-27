@@ -20,6 +20,7 @@ FAT32_COUNT = 2
 FAT32_SIZE_SECTORS = 1024
 TEST_FILE_PHRASE = b"HeartOS disk-backed FAT32 read works.\r\n"
 TEST_FILE_CONTENT = TEST_FILE_PHRASE * 16
+NESTED_FILE_CONTENT = b"HeartOS nested FAT32 path read works.\r\n"
 
 
 def make_header(current_lba: int, backup_lba: int, entries_lba: int,
@@ -46,6 +47,17 @@ def make_header(current_lba: int, backup_lba: int, entries_lba: int,
     header_crc = zlib.crc32(header[:92]) & 0xFFFFFFFF
     struct.pack_into("<I", header, 16, header_crc)
     return bytes(header)
+
+
+def make_directory_entry(name: bytes, attributes: int,
+                         first_cluster: int = 0, size: int = 0) -> bytes:
+    entry = bytearray(32)
+    entry[0:11] = name
+    entry[11] = attributes
+    struct.pack_into("<H", entry, 20, (first_cluster >> 16) & 0xFFFF)
+    struct.pack_into("<H", entry, 26, first_cluster & 0xFFFF)
+    struct.pack_into("<I", entry, 28, size)
+    return bytes(entry)
 
 
 def main() -> None:
@@ -123,15 +135,21 @@ def main() -> None:
     struct.pack_into("<I", fat, 2 * 4, 0x0FFFFFFF)
     struct.pack_into("<I", fat, 3 * 4, 4)
     struct.pack_into("<I", fat, 4 * 4, 0x0FFFFFFF)
+    struct.pack_into("<I", fat, 5 * 4, 0x0FFFFFFF)
+    struct.pack_into("<I", fat, 6 * 4, 0x0FFFFFFF)
 
     root_directory = bytearray(SECTOR_SIZE)
-    file_entry = bytearray(32)
-    file_entry[0:11] = b"HELLO   TXT"
-    file_entry[11] = 0x20
-    struct.pack_into("<H", file_entry, 20, 0)
-    struct.pack_into("<H", file_entry, 26, 3)
-    struct.pack_into("<I", file_entry, 28, len(TEST_FILE_CONTENT))
-    root_directory[0:32] = file_entry
+    root_directory[0:32] = make_directory_entry(
+        b"HELLO   TXT", 0x20, 3, len(TEST_FILE_CONTENT)
+    )
+    root_directory[32:64] = make_directory_entry(b"DOCS       ", 0x10, 5)
+
+    docs_directory = bytearray(SECTOR_SIZE)
+    docs_directory[0:32] = make_directory_entry(b".          ", 0x10, 5)
+    docs_directory[32:64] = make_directory_entry(b"..         ", 0x10, 2)
+    docs_directory[64:96] = make_directory_entry(
+        b"README  TXT", 0x20, 6, len(NESTED_FILE_CONTENT)
+    )
 
     first_fat_lba = PARTITION_START + FAT32_RESERVED_SECTORS
     second_fat_lba = first_fat_lba + FAT32_SIZE_SECTORS
@@ -166,11 +184,15 @@ def main() -> None:
         image.write(fat)
         image.seek(first_data_lba * SECTOR_SIZE)
         image.write(root_directory)
+        image.seek((first_data_lba + 3) * SECTOR_SIZE)
+        image.write(docs_directory)
+        image.seek((first_data_lba + 4) * SECTOR_SIZE)
+        image.write(NESTED_FILE_CONTENT)
         image.seek((first_data_lba + 1) * SECTOR_SIZE)
         image.write(TEST_FILE_CONTENT[:SECTOR_SIZE])
         image.write(TEST_FILE_CONTENT[SECTOR_SIZE:])
 
-    print(f"Created {image_path} with one FAT32 GPT partition and HELLO.TXT.")
+    print(f"Created {image_path} with HELLO.TXT and DOCS/README.TXT.")
 
 
 if __name__ == "__main__":

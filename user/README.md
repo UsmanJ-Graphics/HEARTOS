@@ -3,9 +3,10 @@
 The current x86-64 user program is the UEFI ring-3 HeartOS shell embedded in
 the kernel image. It uses the `int 0x80` syscall ABI for keyboard input,
 console output, ticks, free memory, and per-process RAM-file descriptors.
-Available file commands are `Htouch <name>`, `write <name> <text>`, and
-`Hcat <name>`. Command names ignore letter case, and files remain in memory
-only until reboot.
+Available file commands are `Htouch <name>`, `write <name> <text>`,
+`Hcat <path>`, and `Hls [directory]`. The FAT32 test volume can be browsed and
+read using root or nested 8.3 paths; disk writes are refused. Files created by
+`Htouch` and `write` remain in RAM until reboot.
 
 There is no ELF program loader or general application launcher yet. User
 programs must currently be linked and embedded as part of the kernel build.

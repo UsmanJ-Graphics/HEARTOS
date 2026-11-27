@@ -15,9 +15,13 @@ returns its byte value in `RAX`. It is nonblocking and returns `-11`
 value in `RAX`. It blocks the calling thread when another thread can run, or
 halts until an interrupt when it cannot; use it for interactive input instead
 of repeatedly polling `READ_CHAR`.
+`LIST_FILES` (number `13`) lists root entries for compatibility. The new
+`LIST_DIRECTORY` syscall (number `14`) takes an absolute path, writable output
+buffer, and capacity in `RDI`, `RSI`, and `RDX`. It returns a packed sequence of
+NUL-terminated entry names; directory names end in `/`.
 `GET_FREE_PAGES` (number `4`) returns the number of free physical pages below
 4 GiB in `RAX`.
-`OPEN_FILE` (number `7`) takes a NUL-terminated root path in `RDI` and open
+`OPEN_FILE` (number `7`) takes a NUL-terminated absolute path in `RDI` and open
 flags in `RSI`, returning a process-local descriptor in `RAX`. The flags are
 `HEARTOS_FILE_OPEN_READ`, `HEARTOS_FILE_OPEN_WRITE`,
 `HEARTOS_FILE_OPEN_CREATE`, and `HEARTOS_FILE_OPEN_TRUNCATE` from
@@ -33,6 +37,7 @@ Unknown numbers return `-38` (`ENOSYS`). Invalid buffers return `-14`
 self-test also uses a private completion number to leave its test routine;
 that number is not part of the user ABI.
 
-Process exit is available through syscall 2. The file syscalls currently use
-the volatile in-memory VFS; a filesystem-based program loader and disk-backed
-storage are not implemented yet.
+Process exit is available through syscall 2. File paths can read root or nested
+read-only FAT32 8.3 files through the VFS. File creation remains root-only and
+RAM-backed; the kernel does not write to disk. A filesystem-based program loader
+is not implemented yet.

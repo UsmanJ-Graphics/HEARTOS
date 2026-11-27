@@ -517,20 +517,84 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                 else
                                     Log::error("Read-only FAT32 VFS file self-test failed.");
 
-                                char listed_names[32];
-                                const char expected_name[] = "HELLO.TXT";
+                                const char nested_expected[] =
+                                    "HeartOS nested FAT32 path read works.\r\n";
+                                uint8_t nested_data[sizeof(nested_expected) - 1];
+                                VFS::Handle nested_handle = 0;
+                                bool nested_file_test_passed =
+                                    VFS::open("/docs/readme.txt", VFS::READ,
+                                              &nested_handle) == 0 &&
+                                    VFS::read(nested_handle, nested_data,
+                                              sizeof(nested_data)) ==
+                                        static_cast<int64_t>(
+                                            sizeof(nested_data));
+                                for (size_t index = 0;
+                                     nested_file_test_passed &&
+                                         index < sizeof(nested_data);
+                                     ++index)
+                                {
+                                    nested_file_test_passed =
+                                        nested_data[index] ==
+                                        static_cast<uint8_t>(
+                                            nested_expected[index]);
+                                }
+                                if (nested_handle)
+                                {
+                                    nested_file_test_passed =
+                                        VFS::close(nested_handle) == 0 &&
+                                        nested_file_test_passed;
+                                }
+                                VFS::Handle nested_write_handle = 0;
+                                nested_file_test_passed =
+                                    nested_file_test_passed &&
+                                    VFS::open("/DOCS/README.TXT",
+                                              VFS::READ | VFS::WRITE,
+                                              &nested_write_handle) == -13;
+                                if (nested_file_test_passed)
+                                    Log::info("Nested read-only FAT32 VFS file self-test passed.");
+                                else
+                                    Log::error("Nested read-only FAT32 VFS file self-test failed.");
+
+                                char nested_names[32];
+                                const char nested_name[] = "README.TXT";
+                                const int64_t nested_listed_bytes =
+                                    VFS::list_directory("/DOCS", nested_names,
+                                                        sizeof(nested_names));
+                                bool nested_listing_test_passed =
+                                    nested_listed_bytes ==
+                                        static_cast<int64_t>(
+                                            sizeof(nested_name));
+                                for (size_t index = 0;
+                                     nested_listing_test_passed &&
+                                         index < sizeof(nested_name);
+                                     ++index)
+                                {
+                                    nested_listing_test_passed =
+                                        nested_names[index] ==
+                                        nested_name[index];
+                                }
+                                if (nested_listing_test_passed)
+                                    Log::info("FAT32/VFS nested directory listing self-test passed.");
+                                else
+                                    Log::error("FAT32/VFS nested directory listing self-test failed.");
+
+                                char listed_names[64];
+                                const char expected_names[] =
+                                    "HELLO.TXT\0DOCS/\0";
                                 const int64_t listed_bytes = VFS::list_root(
                                     listed_names, sizeof(listed_names));
                                 bool listing_test_passed =
                                     listed_bytes ==
-                                        static_cast<int64_t>(sizeof(expected_name));
+                                        static_cast<int64_t>(
+                                            sizeof(expected_names) - 1);
                                 for (size_t index = 0;
                                      listing_test_passed &&
-                                         index < sizeof(expected_name);
+                                         index < sizeof(expected_names) - 1;
                                      ++index)
                                 {
                                     listing_test_passed =
-                                        listed_names[index] == expected_name[index];
+                                        listed_names[index] ==
+                                        expected_names[index];
                                 }
                                 if (listing_test_passed)
                                     Log::info("FAT32/VFS root listing self-test passed.");

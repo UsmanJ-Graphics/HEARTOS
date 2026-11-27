@@ -36,7 +36,7 @@ namespace
     File files[VFS::MAX_FILES];
     OpenFile handles[VFS::MAX_HANDLES];
     VFS::ReadOnlyFileLoader read_only_file_loader = nullptr;
-    VFS::ReadOnlyRootLister read_only_root_lister = nullptr;
+    VFS::ReadOnlyDirectoryLister read_only_directory_lister = nullptr;
     uint32_t next_generation = 1;
     bool initialized = false;
 
@@ -71,11 +71,25 @@ namespace
         if (count < 2 || count > VFS::MAX_PATH_LENGTH)
             return false;
 
-        for (size_t index = 1; index < count; ++index)
+        size_t component_start = 1;
+        for (size_t index = 1; index <= count; ++index)
         {
+            if (index == count || path[index] == '/')
+            {
+                const size_t component_length = index - component_start;
+                if (component_length == 0 ||
+                    (component_length == 1 && path[component_start] == '.') ||
+                    (component_length == 2 && path[component_start] == '.' &&
+                     path[component_start + 1] == '.'))
+                {
+                    return false;
+                }
+                component_start = index + 1;
+                continue;
+            }
+
             const char ch = path[index];
-            if (ch == '/' || ch == '\\' || ch == ' ' ||
-                (ch == '.' && index + 1 == count))
+            if (ch == '\\' || ch == ' ')
                 return false;
             if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
                   (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' ||
@@ -87,6 +101,8 @@ namespace
         return true;
     }
 
+    static char ascii_lower(char character);
+
     static int find_file(const char* path)
     {
         for (size_t file_index = 0; file_index < VFS::MAX_FILES; ++file_index)
@@ -96,7 +112,9 @@ namespace
 
             size_t name_index = 0;
             while (files[file_index].name[name_index] != '\0' &&
-                   path[name_index] == files[file_index].name[name_index])
+                   path[name_index] != '\0' &&
+                   ascii_lower(path[name_index]) ==
+                       ascii_lower(files[file_index].name[name_index]))
                 ++name_index;
             if (path[name_index] == '\0' &&
                 files[file_index].name[name_index] == '\0')
@@ -175,7 +193,58 @@ namespace
         return 0;
     }
 
-    struct RootListState
+    static char ascii_lower(char character)
+    {
+        return character >= 'A' && character <= 'Z'
+            ? static_cast<char>(character - 'A' + 'a') : character;
+    }
+
+    static bool is_direct_child(const char* file_path,
+                                const char* directory_path,
+                                const char** basename)
+    {
+        if (!file_path || !directory_path || !basename ||
+            file_path[0] != '/' || directory_path[0] != '/')
+        {
+            return false;
+        }
+
+        size_t directory_length = 0;
+        while (directory_path[directory_length] != '\0')
+            ++directory_length;
+        const char* child = nullptr;
+        if (directory_length == 1 && directory_path[0] == '/')
+        {
+            child = file_path + 1;
+        }
+        else
+        {
+            for (size_t index = 0; index < directory_length; ++index)
+            {
+                if (file_path[index] == '\0' ||
+                    ascii_lower(file_path[index]) !=
+                        ascii_lower(directory_path[index]))
+                {
+                    return false;
+                }
+            }
+            if (file_path[directory_length] != '/')
+                return false;
+            child = file_path + directory_length + 1;
+        }
+
+        if (!child || child[0] == '\0')
+            return false;
+        for (size_t index = 0; child[index] != '\0'; ++index)
+        {
+            if (child[index] == '/')
+                return false;
+        }
+        *basename = child;
+        return true;
+    }
+
+    struct DirectoryListState
     {
         char* output;
         size_t capacity;
@@ -185,12 +254,6 @@ namespace
         bool output_full;
         bool invalid_entry;
     };
-
-    static char ascii_lower(char character)
-    {
-        return character >= 'A' && character <= 'Z'
-            ? static_cast<char>(character - 'A' + 'a') : character;
-    }
 
     static bool matches_ram_name(const char* name, const char* ram_name)
     {
@@ -206,7 +269,9 @@ namespace
         return name[index] == '\0' && ram_name[index] == '\0';
     }
 
-    static bool append_root_name(RootListState* state, const char* name)
+    static bool append_directory_entry(DirectoryListState* state,
+                                       const char* name,
+                                       bool is_directory)
     {
         if (!state || !name)
             return false;
@@ -231,31 +296,41 @@ namespace
             return false;
         }
 
-        /* Every entry is NUL-terminated; the syscall copies this packed list. */
-        if (length >= state->capacity - state->bytes_used)
+        const size_t required = length + (is_directory ? 2 : 1);
+        if (state->bytes_used > state->capacity ||
+            required > state->capacity - state->bytes_used)
         {
             state->output_full = true;
             return false;
         }
         for (size_t index = 0; index < length; ++index)
             state->output[state->bytes_used + index] = name[index];
-        state->output[state->bytes_used + length] = '\0';
-        state->bytes_used += length + 1;
+        state->bytes_used += length;
+        if (is_directory)
+            state->output[state->bytes_used++] = '/';
+        state->output[state->bytes_used++] = '\0';
         return true;
     }
 
-    static bool append_disk_root_name(const char* name, void* context)
+    static bool append_disk_directory_entry(const char* name,
+                                           bool is_directory,
+                                           void* context)
     {
-        RootListState* const state = static_cast<RootListState*>(context);
+        DirectoryListState* const state =
+            static_cast<DirectoryListState*>(context);
         if (!state || !name)
             return false;
-        for (size_t index = 0; index < state->ram_name_count; ++index)
+        if (!is_directory)
         {
-            if (matches_ram_name(name, state->ram_names[index]))
-                return true;
+            for (size_t index = 0; index < state->ram_name_count; ++index)
+            {
+                if (matches_ram_name(name, state->ram_names[index]))
+                    return true;
+            }
         }
-        return append_root_name(state, name);
+        return append_directory_entry(state, name, is_directory);
     }
+
 }
 
 namespace VFS
@@ -281,18 +356,27 @@ namespace VFS
         restore_interrupts(saved_flags);
     }
 
-    void set_read_only_root_lister(ReadOnlyRootLister lister)
+    void set_read_only_directory_lister(ReadOnlyDirectoryLister lister)
     {
         const uint64_t saved_flags = save_and_disable_interrupts();
-        read_only_root_lister = lister;
+        read_only_directory_lister = lister;
         restore_interrupts(saved_flags);
     }
 
     int64_t list_root(char* output, size_t capacity)
     {
+        return list_directory("/", output, capacity);
+    }
+
+    int64_t list_directory(const char* path, char* output, size_t capacity)
+    {
+        size_t path_length = 0;
+        const bool is_root = path && path[0] == '/' && path[1] == '\0';
         if (!output || capacity == 0)
             return EINVAL_VALUE;
         output[0] = '\0';
+        if (!is_root && !valid_path(path, &path_length))
+            return EINVAL_VALUE;
 
         char ram_names[MAX_FILES][MAX_PATH_LENGTH + 1] = {};
         size_t ram_name_count = 0;
@@ -304,31 +388,32 @@ namespace VFS
         }
         for (size_t file_index = 0; file_index < MAX_FILES; ++file_index)
         {
-            if (!files[file_index].used)
+            if (!files[file_index].used || files[file_index].read_only)
+                continue;
+            const char* basename = nullptr;
+            if (!is_direct_child(files[file_index].name, path, &basename))
                 continue;
             size_t name_index = 0;
-            while (name_index < MAX_PATH_LENGTH &&
-                   files[file_index].name[name_index + 1] != '\0')
+            while (name_index < MAX_PATH_LENGTH && basename[name_index] != '\0')
             {
-                ram_names[ram_name_count][name_index] =
-                    files[file_index].name[name_index + 1];
+                ram_names[ram_name_count][name_index] = basename[name_index];
                 ++name_index;
             }
             ++ram_name_count;
         }
-        const ReadOnlyRootLister lister = read_only_root_lister;
+        const ReadOnlyDirectoryLister lister = read_only_directory_lister;
         restore_interrupts(saved_flags);
 
-        RootListState state{
+        DirectoryListState state{
             output, capacity, 0, ram_names, ram_name_count, false, false
         };
         for (size_t index = 0; index < ram_name_count; ++index)
         {
-            if (!append_root_name(&state, ram_names[index]))
+            if (!append_directory_entry(&state, ram_names[index], false))
                 return state.output_full ? ENOSPC_VALUE : EIO_VALUE;
         }
 
-        if (lister && !lister(append_disk_root_name, &state))
+        if (lister && !lister(path, append_disk_directory_entry, &state))
         {
             if (state.output_full)
                 return ENOSPC_VALUE;
@@ -411,6 +496,11 @@ namespace VFS
 
         if (!(flags & CREATE))
             return ENOENT_VALUE;
+        for (size_t index = 1; path[index] != '\0'; ++index)
+        {
+            if (path[index] == '/')
+                return ENOENT_VALUE;
+        }
 
         saved_flags = save_and_disable_interrupts();
         if (!initialized)
@@ -565,6 +655,8 @@ namespace VFS
         passed = passed && seek(reader, sizeof(expected) + 1) == EINVAL_VALUE;
         passed = passed && open("/missing", READ, &reader) == ENOENT_VALUE;
         passed = passed && open("/bad/name", READ | CREATE, &reader) ==
+                                ENOENT_VALUE;
+        passed = passed && open("/bad//name", READ | CREATE, &reader) ==
                                 EINVAL_VALUE;
         passed = passed && close(writer) == 0;
         passed = passed && read(writer, received, 1) == EBADF_VALUE;

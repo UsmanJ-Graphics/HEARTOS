@@ -6,7 +6,9 @@
 namespace FAT32
 {
     using SectorReader = bool (*)(uint64_t lba, uint8_t* destination);
-    using RootEntryVisitor = bool (*)(const char* name, void* context);
+    using DirectoryEntryVisitor = bool (*)(const char* name,
+                                           bool is_directory,
+                                           void* context);
 
     enum class FileReadResult : uint8_t
     {
@@ -37,7 +39,7 @@ namespace FAT32
                uint64_t partition_start_lba,
                uint64_t partition_sector_count, Volume* volume);
 
-    /* Finds an uppercase, space-padded 8.3 name in the root directory. */
+    /* Finds a root-level uppercase, space-padded 8.3 name. */
     bool read_root_file(SectorReader read_sector, const Volume* volume,
                         const char name_83[11], uint8_t* destination,
                         size_t destination_capacity, size_t* bytes_read);
@@ -45,11 +47,21 @@ namespace FAT32
         SectorReader read_sector, const Volume* volume,
         const char name_83[11], uint8_t* destination,
         size_t destination_capacity, size_t* bytes_read);
-    /* Enumerates regular root-directory files using printable 8.3 names. */
-    bool list_root_files(SectorReader read_sector, const Volume* volume,
-                         RootEntryVisitor visitor, void* context);
+    /* Reads a case-insensitive absolute path of short 8.3 components. */
+    FileReadResult read_file_result(
+        SectorReader read_sector, const Volume* volume, const char* path,
+        uint8_t* destination, size_t destination_capacity, size_t* bytes_read);
 
-    /* Exposes root-level 8.3 files through VFS as cached read-only files. */
+    /* Lists one directory; returned names use printable 8.3 format. */
+    bool list_directory(SectorReader read_sector, const Volume* volume,
+                        const char* path, DirectoryEntryVisitor visitor,
+                        void* context);
+
+    /* Enumerates root entries using printable 8.3 names. */
+    bool list_root_files(SectorReader read_sector, const Volume* volume,
+                         DirectoryEntryVisitor visitor, void* context);
+
+    /* Exposes root-level and nested 8.3 files through VFS, read-only. */
     bool attach_read_only_vfs(SectorReader read_sector,
                               const Volume* volume);
 }
