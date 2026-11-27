@@ -19,6 +19,7 @@ enum
     SYS_WAIT_CHAR = HEARTOS_SYSCALL_WAIT_CHAR,
     SYS_LIST_FILES = HEARTOS_SYSCALL_LIST_FILES,
     SYS_LIST_DIRECTORY = HEARTOS_SYSCALL_LIST_DIRECTORY,
+    SYS_GUARDED_FAT32_OVERWRITE = HEARTOS_SYSCALL_GUARDED_FAT32_OVERWRITE,
     FILE_OPEN_READ = HEARTOS_FILE_OPEN_READ,
     FILE_OPEN_WRITE = HEARTOS_FILE_OPEN_WRITE,
     FILE_OPEN_CREATE = HEARTOS_FILE_OPEN_CREATE,
@@ -251,6 +252,39 @@ static void execute_write(const char* arguments)
         write_text("File write failed.\r\n");
 }
 
+static void execute_hwrite(const char* arguments)
+{
+    size_t name_length = 0;
+    while (arguments[name_length] != '\0' && arguments[name_length] != ' ')
+        ++name_length;
+    if (arguments[name_length] != ' ' || arguments[name_length + 1] == '\0')
+    {
+        write_text("Usage: Hwrite <existing-file> <same-size text>\r\n");
+        return;
+    }
+
+    char path[HEARTOS_MAX_FILE_PATH_LENGTH + 1];
+    if (!make_path(arguments, name_length, path))
+    {
+        write_text("Invalid file path.\r\n");
+        return;
+    }
+    const char* const contents = arguments + name_length + 1;
+    const size_t content_length = string_length(contents);
+    if (content_length > 512)
+    {
+        write_text("Hwrite supports at most 512 bytes.\r\n");
+        return;
+    }
+    const uint64_t result = syscall3(
+        SYS_GUARDED_FAT32_OVERWRITE, (uint64_t)(uintptr_t)path,
+        (uint64_t)(uintptr_t)contents, content_length);
+    if (result == content_length)
+        write_text("Disk file overwritten.\r\n");
+    else
+        write_text("Hwrite failed: file must exist and keep the same size (guarded test disk only).\r\n");
+}
+
 static void execute_cat(const char* name)
 {
     const size_t length = string_length(name);
@@ -387,7 +421,7 @@ static void execute_command(const char* command)
 
     if (string_equals(command, "help"))
     {
-        write_text("Commands: help, ticks, mem, echo text, Hls [path], Htouch name, write name text, Hcat path\r\n");
+        write_text("Commands: help, ticks, mem, echo text, Hls [path], Htouch name, write name text, Hcat path, Hwrite path same-size-text\r\n");
     }
     else if (string_equals(command, "ticks"))
     {
@@ -416,6 +450,10 @@ static void execute_command(const char* command)
     else if (starts_with(command, "write "))
     {
         execute_write(command + 6);
+    }
+    else if (starts_with(command, "Hwrite "))
+    {
+        execute_hwrite(command + 7);
     }
     else if (starts_with(command, "Hcat "))
     {

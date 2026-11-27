@@ -35,5 +35,7 @@ make FAT32_WRITE_SELF_TEST=1 run-uefi
 The tests check a unique marker at unpartitioned LBA 40 before writing, then
 flush and read back the pattern before restoring, flushing, and verifying the
 original sector. The FAT32 test is allowed only after that scratch-sector guard
-passes and the expected disposable GPT layout is found. Both tests are disabled
-in ordinary builds.
+passes and the expected disposable GPT layout is found. In this opt-in build,
+`Hwrite RWTEST.TXT <same-size-text>` can then overwrite an existing test-volume
+file; `Hcat RWTEST.TXT` sees the refreshed contents. Both write paths are
+disabled in ordinary builds.

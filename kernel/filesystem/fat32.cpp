@@ -16,6 +16,10 @@ namespace
 
     FAT32::SectorReader vfs_sector_reader = nullptr;
     FAT32::Volume vfs_volume{};
+    FAT32::SectorReader guarded_read_sector = nullptr;
+    FAT32::SectorWriter guarded_write_sector = nullptr;
+    FAT32::SectorFlusher guarded_flush = nullptr;
+    FAT32::Volume guarded_write_volume{};
 
     static VFS::ReadOnlyLoadResult load_vfs_file(
         const char* path, uint8_t* destination, size_t capacity,
@@ -1049,5 +1053,36 @@ namespace FAT32
         (void)flush();
         (void)read_volume_sector(read_sector, volume, relative_lba, observed);
         return false;
+    }
+
+    bool enable_guarded_overwrite(SectorReader read_sector,
+                                  SectorWriter write_sector,
+                                  SectorFlusher flush,
+                                  const Volume* volume)
+    {
+        if (!read_sector || !write_sector || !flush || !volume ||
+            !volume->mounted)
+        {
+            return false;
+        }
+        guarded_read_sector = read_sector;
+        guarded_write_sector = write_sector;
+        guarded_flush = flush;
+        guarded_write_volume = *volume;
+        return true;
+    }
+
+    bool guarded_overwrite_file(const char* path, const uint8_t* contents,
+                                size_t size)
+    {
+        if (!guarded_read_sector || !guarded_write_sector || !guarded_flush ||
+            !guarded_write_volume.mounted ||
+            !overwrite_single_sector_file(
+                guarded_read_sector, guarded_write_sector, guarded_flush,
+                &guarded_write_volume, path, contents, size))
+        {
+            return false;
+        }
+        return VFS::refresh_read_only_file(path, contents, size);
     }
 }

@@ -53,6 +53,9 @@ namespace VFS
     int64_t write(Handle handle, const void* buffer, size_t length);
     int32_t seek(Handle handle, size_t offset);
     int32_t close(Handle handle);
+    /* Refreshes an already cached read-only file after a guarded disk write. */
+    bool refresh_read_only_file(const char* path, const uint8_t* contents,
+                                size_t size);
 
     /* Runs deterministic VFS checks and leaves the filesystem empty. */
     bool self_test();

@@ -5,6 +5,6 @@ Boot, memory, CPU, driver and kernel tests.
 image, then checks case-insensitive nested file reads, root and subdirectory
 listings, VFS integration, validated multi-entry LFN reads, short-alias
 fallback, guarded same-size one-sector overwrite and restore, and read-only VFS
-write rejection. The fixture contains `HELLO.TXT`, `RWTEST.TXT`,
+write rejection and cache refresh. The fixture contains `HELLO.TXT`, `RWTEST.TXT`,
 `DOCS/README.TXT`, and `DOCS/Long Notes File.txt`. The write test uses only the
 disposable host image and restores its original fixture bytes.

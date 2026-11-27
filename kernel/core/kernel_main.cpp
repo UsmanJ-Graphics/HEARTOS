@@ -501,6 +501,7 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                          volume.cluster_count);
 
 #if defined(HEARTOS_FAT32_WRITE_SELF_TEST)
+                                bool fat32_guarded_overwrite_test_passed = false;
                                 if (guarded_ahci_write_test_passed)
                                 {
                                     const char original[] =
@@ -606,6 +607,23 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                         modified_fixture_valid &&
                                         restore_passed &&
                                         restored_fixture_valid)
+                                    {
+                                        fat32_guarded_overwrite_test_passed =
+                                            FAT32::enable_guarded_overwrite(
+                                                AHCI::read_sector,
+                                                AHCI::write_sector,
+                                                AHCI::flush_cache, &volume);
+                                        if (!fat32_guarded_overwrite_test_passed)
+                                        {
+                                            Log::error("FAT32 guarded overwrite syscall setup failed.");
+                                        }
+                                    }
+                                    if (original_fixture_valid &&
+                                        overwrite_passed &&
+                                        modified_fixture_valid &&
+                                        restore_passed &&
+                                        restored_fixture_valid &&
+                                        fat32_guarded_overwrite_test_passed)
                                     {
                                         Log::info("FAT32 guarded same-size file overwrite/restore self-test passed.");
                                     }

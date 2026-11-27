@@ -628,6 +628,35 @@ namespace VFS
         return 0;
     }
 
+    bool refresh_read_only_file(const char* path, const uint8_t* contents,
+                                size_t size)
+    {
+        size_t path_length = 0;
+        if (!contents || !valid_path(path, &path_length) ||
+            size > MAX_FILE_SIZE)
+        {
+            return false;
+        }
+        (void)path_length;
+        const uint64_t interrupt_flags = save_and_disable_interrupts();
+        const int index = find_file(path);
+        if (index < 0)
+        {
+            restore_interrupts(interrupt_flags);
+            return true;
+        }
+        File& file = files[index];
+        if (!file.read_only || file.size != size)
+        {
+            restore_interrupts(interrupt_flags);
+            return false;
+        }
+        for (size_t byte = 0; byte < size; ++byte)
+            file.bytes[byte] = contents[byte];
+        restore_interrupts(interrupt_flags);
+        return true;
+    }
+
     bool self_test()
     {
         bool passed = initialize();

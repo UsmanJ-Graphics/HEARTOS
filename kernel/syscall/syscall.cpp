@@ -9,6 +9,7 @@
 #include "../process/scheduler.hpp"
 #include "../process/process.hpp"
 #include "../ipc/message_queue.hpp"
+#include "../filesystem/fat32.hpp"
 
 namespace
 {
@@ -335,6 +336,32 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         number = static_cast<uint64_t>(Process::write_file(
             static_cast<uint32_t>(argument1), buffer,
             static_cast<size_t>(argument3)));
+        return 0;
+    }
+
+    if (number == Syscall::GUARDED_FAT32_OVERWRITE)
+    {
+        if (argument3 == 0 || argument3 > 512)
+        {
+            number = EINVAL_VALUE;
+            return 0;
+        }
+        char path[VFS::MAX_PATH_LENGTH + 1];
+        if (!copy_user_path(path, argument1))
+        {
+            number = EFAULT_VALUE;
+            return 0;
+        }
+        uint8_t contents[512];
+        if (!Memory::Virtual::copy_from_user(
+                contents, argument2, static_cast<size_t>(argument3)))
+        {
+            number = EFAULT_VALUE;
+            return 0;
+        }
+        number = FAT32::guarded_overwrite_file(
+            path, contents, static_cast<size_t>(argument3))
+            ? argument3 : static_cast<uint64_t>(-13);
         return 0;
     }
 

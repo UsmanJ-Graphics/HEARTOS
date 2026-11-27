@@ -73,6 +73,14 @@ namespace FAT32
         SectorFlusher flush, const Volume* volume, const char* path,
         const uint8_t* contents, size_t size);
 
+    /* Enables user-requested overwrites after the AHCI scratch guard passes. */
+    bool enable_guarded_overwrite(SectorReader read_sector,
+                                  SectorWriter write_sector,
+                                  SectorFlusher flush,
+                                  const Volume* volume);
+    bool guarded_overwrite_file(const char* path, const uint8_t* contents,
+                                size_t size);
+
     /* Exposes root-level and nested FAT32 files through VFS, read-only. */
     bool attach_read_only_vfs(SectorReader read_sector,
                               const Volume* volume);

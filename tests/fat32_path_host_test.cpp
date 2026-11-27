@@ -309,6 +309,53 @@ int main(int argc, char** argv)
                         "attach FAT32 to VFS");
     }
 
+    if (passed)
+    {
+        VFS::Handle cached_write_file = 0;
+        uint8_t cached_contents[sizeof(write_original)]{};
+        passed = expect(
+            VFS::open("/RWTEST.TXT", VFS::READ, &cached_write_file) == 0 &&
+                VFS::read(cached_write_file, cached_contents,
+                          sizeof(cached_contents)) ==
+                    static_cast<int64_t>(sizeof(write_original) - 1) &&
+                std::memcmp(cached_contents, write_original,
+                            sizeof(write_original) - 1) == 0,
+            "cache the guarded FAT32 file through VFS");
+        if (cached_write_file)
+            VFS::close(cached_write_file);
+
+        const bool disk_updated = passed &&
+            FAT32::overwrite_single_sector_file(
+                read_sector, write_sector, flush_disk, &volume, "/RWTEST.TXT",
+                write_modified, sizeof(write_modified) - 1);
+        passed = expect(disk_updated &&
+                            VFS::refresh_read_only_file(
+                                "/RWTEST.TXT", write_modified,
+                                sizeof(write_modified) - 1),
+                        "refresh VFS cache after guarded overwrite");
+
+        cached_write_file = 0;
+        std::memset(cached_contents, 0, sizeof(cached_contents));
+        passed = passed &&
+            VFS::open("/RWTEST.TXT", VFS::READ, &cached_write_file) == 0 &&
+            VFS::read(cached_write_file, cached_contents,
+                      sizeof(cached_contents)) ==
+                static_cast<int64_t>(sizeof(write_modified) - 1) &&
+            std::memcmp(cached_contents, write_modified,
+                        sizeof(write_modified) - 1) == 0;
+        if (cached_write_file)
+            VFS::close(cached_write_file);
+
+        const bool disk_restored = FAT32::overwrite_single_sector_file(
+            read_sector, write_sector, flush_disk, &volume, "/RWTEST.TXT",
+            write_original, sizeof(write_original) - 1);
+        passed = expect(passed && disk_restored &&
+                            VFS::refresh_read_only_file(
+                                "/RWTEST.TXT", write_original,
+                                sizeof(write_original) - 1),
+                        "restore disk fixture and its VFS cache");
+    }
+
     char entries[VFS::MAX_DIRECTORY_LIST_BYTES]{};
     if (passed)
     {

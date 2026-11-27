@@ -10,8 +10,12 @@ root and nested files to VFS on demand. A separate low-level test API can
 overwrite an existing, non-read-only file only when its unchanged size is 1–512
 bytes; it writes one data sector, flushes, verifies the full sector, and tries
 to restore the original sector on failure. It does not change FAT metadata,
-and the VFS and shell remain read-only for disk-backed files. Host tests and an
-opt-in disposable-image boot test exercise this API. Path lookup is case-insensitive and
+and the VFS remains read-only for disk-backed files. In the opt-in guarded
+QEMU build, `Hwrite path same-size-text` exposes this operation through a
+separate syscall after the disposable disk marker and FAT32 fixture tests pass.
+It rejects missing files, size changes, read-only files, and payloads over 512
+bytes. Host tests and the opt-in disposable-image boot test exercise this API.
+Path lookup is case-insensitive and
 supports validated printable-ASCII FAT long names as well as 8.3 aliases.
 `Hls` lists the root; `Hls DOCS` lists a directory; and `Hcat DOCS/README.TXT`
 reads a nested file. Long names with spaces can be listed and opened, for
