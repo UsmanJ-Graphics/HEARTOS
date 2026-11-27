@@ -19,6 +19,7 @@ namespace
     uint64_t last_written_lba = UINT64_MAX;
     uint64_t written_lbas[64]{};
     bool fail_next_write_partially = false;
+    size_t fail_write_at = 0;
     bool fail_next_flush = false;
 
     bool read_sector(uint64_t lba, uint8_t* destination)
@@ -46,9 +47,10 @@ namespace
         last_written_lba = lba;
         if (sector_write_count <= 64)
             written_lbas[sector_write_count - 1] = lba;
-        if (fail_next_write_partially)
+        if (fail_next_write_partially || sector_write_count == fail_write_at)
         {
             fail_next_write_partially = false;
+            fail_write_at = 0;
             (void)std::fwrite(source, 1, 64, disk_image);
             return false;
         }
@@ -159,7 +161,7 @@ int main(int argc, char** argv)
     }
     if (passed)
     {
-        uint8_t too_large[513]{};
+        uint8_t too_large[FAT32::MAX_WRITE_SIZE + 1]{};
         passed = expect(
                 !FAT32::overwrite_single_sector_file(
                     read_sector, write_sector, flush_disk, &volume, "/RWTEST.TXT",
@@ -172,7 +174,7 @@ int main(int argc, char** argv)
                     read_sector, write_sector, flush_disk, &volume,
                     "/RWTEST.TXT", too_large, sizeof(too_large)) &&
                 sector_write_count == 0 && sector_flush_count == 0,
-            "reject empty, missing-file, and multi-sector FAT32 writes");
+            "reject empty, missing-file, and over-limit FAT32 writes");
     }
     if (passed)
     {
@@ -253,6 +255,100 @@ int main(int argc, char** argv)
     }
     if (passed)
     {
+        uint8_t multi_cluster_contents[1300]{};
+        for (size_t index = 0; index < sizeof(multi_cluster_contents); ++index)
+            multi_cluster_contents[index] = static_cast<uint8_t>(
+                (index * 37U + 0x5AU) & 0xFFU);
+        fail_write_at = sector_write_count + 6; // directory update after data + FAT
+        const bool failed_metadata_update = !FAT32::rewrite_file(
+            read_sector, write_sector, flush_disk, &volume, "/RWTEST.TXT",
+            multi_cluster_contents, sizeof(multi_cluster_contents));
+        size_t rollback_size = 0;
+        uint8_t rollback_contents[sizeof(write_original)]{};
+        bool allocation_rolled_back = true;
+        uint8_t allocation_fat[512]{};
+        for (size_t copy = 0; copy < 2; ++copy)
+        {
+            const uint64_t fat_lba = PARTITION_START + 32 + copy * 1024;
+            allocation_rolled_back = allocation_rolled_back &&
+                read_sector(fat_lba, allocation_fat) &&
+                allocation_fat[9 * 4] == 0 &&
+                allocation_fat[9 * 4 + 1] == 0 &&
+                allocation_fat[10 * 4] == 0 &&
+                allocation_fat[10 * 4 + 1] == 0;
+        }
+        passed = expect(
+            failed_metadata_update && allocation_rolled_back &&
+                FAT32::read_file_result(
+                    read_sector, &volume, "/RWTEST.TXT", rollback_contents,
+                    sizeof(rollback_contents), &rollback_size) ==
+                    FAT32::FileReadResult::Loaded &&
+                rollback_size == sizeof(write_original) - 1 &&
+                std::memcmp(rollback_contents, write_original,
+                            sizeof(write_original) - 1) == 0,
+            "rollback data, FAT links, and directory after metadata write failure");
+    }
+    if (passed)
+    {
+        uint8_t multi_cluster_contents[1300]{};
+        uint8_t multi_cluster_readback[sizeof(multi_cluster_contents)]{};
+        for (size_t index = 0; index < sizeof(multi_cluster_contents); ++index)
+            multi_cluster_contents[index] = static_cast<uint8_t>(
+                (index * 37U + 0x5AU) & 0xFFU);
+        passed = expect(
+            FAT32::rewrite_file(read_sector, write_sector, flush_disk, &volume,
+                                "/RWTEST.TXT", multi_cluster_contents,
+                                sizeof(multi_cluster_contents)),
+            "allocate clusters and write a multi-cluster FAT32 file");
+        size_t multi_cluster_size = 0;
+        passed = expect(
+            passed && FAT32::read_file_result(
+                          read_sector, &volume, "/RWTEST.TXT",
+                          multi_cluster_readback,
+                          sizeof(multi_cluster_readback),
+                          &multi_cluster_size) == FAT32::FileReadResult::Loaded &&
+                multi_cluster_size == sizeof(multi_cluster_contents) &&
+                std::memcmp(multi_cluster_readback, multi_cluster_contents,
+                            sizeof(multi_cluster_contents)) == 0,
+            "read back all bytes from a multi-cluster FAT32 file");
+
+        uint8_t fat_sector[512]{};
+        const uint64_t first_fat = PARTITION_START + 32;
+        const uint64_t second_fat = first_fat + 1024;
+        const uint32_t allocated_chain[] = {8, 9, 10};
+        const uint32_t expected_next[] = {9, 10, 0x0FFFFFFF};
+        for (size_t index = 0; passed && index < 2; ++index)
+        {
+            const uint64_t fat_lba = index == 0 ? first_fat : second_fat;
+            passed = read_sector(fat_lba, fat_sector);
+            for (size_t cluster = 0; passed && cluster < 3; ++cluster)
+            {
+                const size_t offset = allocated_chain[cluster] * 4;
+                const uint32_t next = static_cast<uint32_t>(fat_sector[offset]) |
+                    (static_cast<uint32_t>(fat_sector[offset + 1]) << 8) |
+                    (static_cast<uint32_t>(fat_sector[offset + 2]) << 16) |
+                    (static_cast<uint32_t>(fat_sector[offset + 3]) << 24);
+                passed = (next & 0x0FFFFFFFU) == expected_next[cluster];
+            }
+        }
+        passed = expect(passed,
+                        "mirror allocated FAT entries to both FAT copies");
+        passed = expect(
+            passed && FAT32::rewrite_file(
+                          read_sector, write_sector, flush_disk, &volume,
+                          "/RWTEST.TXT", write_original,
+                          sizeof(write_original) - 1) &&
+                FAT32::read_file_result(
+                    read_sector, &volume, "/RWTEST.TXT", write_file_data,
+                    sizeof(write_file_data), &write_file_size) ==
+                    FAT32::FileReadResult::Loaded &&
+                write_file_size == sizeof(write_original) - 1 &&
+                std::memcmp(write_file_data, write_original,
+                            sizeof(write_original) - 1) == 0,
+            "shrink multi-cluster file and restore its original contents");
+    }
+    if (passed)
+    {
         fail_next_write_partially = true;
         const size_t writes_before_failure = sector_write_count;
         const size_t flushes_before_failure = sector_flush_count;
@@ -264,8 +360,8 @@ int main(int argc, char** argv)
         std::memset(write_file_data, 0, sizeof(write_file_data));
         passed = expect(
             failed_write_reported &&
-                sector_write_count == writes_before_failure + 3 &&
-                sector_flush_count == flushes_before_failure + 2 &&
+                sector_write_count == writes_before_failure + 2 &&
+                sector_flush_count == flushes_before_failure + 1 &&
                 FAT32::read_file_result(read_sector, &volume, "/RWTEST.TXT",
                                         write_file_data,
                                         sizeof(write_file_data),
@@ -289,8 +385,8 @@ int main(int argc, char** argv)
         std::memset(write_file_data, 0, sizeof(write_file_data));
         passed = expect(
             failed_flush_reported &&
-                sector_write_count == writes_before_failure + 3 &&
-                sector_flush_count == flushes_before_failure + 2 &&
+                sector_write_count == writes_before_failure + 2 &&
+                sector_flush_count == flushes_before_failure + 1 &&
                 FAT32::read_file_result(read_sector, &volume, "/RWTEST.TXT",
                                         write_file_data,
                                         sizeof(write_file_data),
@@ -509,6 +605,6 @@ int main(int argc, char** argv)
     std::fclose(disk_image);
     if (!passed)
         return 1;
-    std::puts("PASS: FAT32 paths/LFNs, guarded single-sector overwrite/restore, and read-only policy");
+    std::puts("PASS: FAT32 paths/LFNs, guarded multi-cluster rewrite/rollback, and read-only policy");
     return 0;
 }

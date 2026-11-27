@@ -14,6 +14,7 @@ namespace
 {
     constexpr uint64_t USER_IMAGE_BASE = 0x4000000000ULL;
     constexpr uint64_t USER_STACK_BASE = USER_IMAGE_BASE + 0x200000ULL;
+    constexpr size_t USER_STACK_PAGES = 3;
     constexpr size_t MAX_USER_IMAGE_SIZE = 0x100000;
     constexpr size_t MAX_USER_IMAGE_PAGES =
         MAX_USER_IMAGE_SIZE / Memory::Virtual::PAGE_SIZE;
@@ -32,11 +33,15 @@ namespace
     }
 
     static void cleanup_image(Memory::Virtual::AddressSpace* space,
-                              size_t mapped_pages, bool stack_mapped,
-                              uint64_t stack_page)
+                              size_t mapped_pages,
+                              uint64_t* stack_pages,
+                              size_t mapped_stack_pages)
     {
-        if (stack_mapped)
-            Memory::Virtual::unmap_user_page(space, USER_STACK_BASE);
+        for (size_t index = 0; index < mapped_stack_pages; ++index)
+        {
+            Memory::Virtual::unmap_user_page(
+                space, USER_STACK_BASE - index * Memory::Virtual::PAGE_SIZE);
+        }
         for (size_t index = 0; index < mapped_pages; ++index)
         {
             Memory::Virtual::unmap_user_page(
@@ -45,8 +50,11 @@ namespace
         }
         if (space->root_physical_address)
             Memory::Virtual::destroy_address_space(space);
-        if (stack_page)
-            Memory::Physical::free_page(stack_page);
+        for (size_t index = 0; index < mapped_stack_pages; ++index)
+        {
+            if (stack_pages[index])
+                Memory::Physical::free_page(stack_pages[index]);
+        }
         for (size_t index = 0; index < mapped_pages; ++index)
         {
             if (image_pages[index])
@@ -80,8 +88,8 @@ namespace UserShell
             return false;
 
         size_t mapped_pages = 0;
-        uint64_t stack_page = 0;
-        bool stack_mapped = false;
+        uint64_t stack_pages[USER_STACK_PAGES]{};
+        size_t mapped_stack_pages = 0;
         const uint8_t* const image = _binary_user_shell_bin_start;
         for (; mapped_pages < page_count; ++mapped_pages)
         {
@@ -106,13 +114,30 @@ namespace UserShell
 
         if (mapped_pages == page_count)
         {
-            stack_page = Memory::Physical::allocate_page();
-            stack_mapped = stack_page && Memory::Virtual::map_user_page(
-                &space, USER_STACK_BASE, stack_page, true);
+            for (; mapped_stack_pages < USER_STACK_PAGES;
+                 ++mapped_stack_pages)
+            {
+                stack_pages[mapped_stack_pages] =
+                    Memory::Physical::allocate_page();
+                if (!stack_pages[mapped_stack_pages] ||
+                    !Memory::Virtual::map_user_page(
+                        &space,
+                        USER_STACK_BASE - mapped_stack_pages *
+                                              Memory::Virtual::PAGE_SIZE,
+                        stack_pages[mapped_stack_pages], true))
+                {
+                    if (stack_pages[mapped_stack_pages])
+                        Memory::Physical::free_page(
+                            stack_pages[mapped_stack_pages]);
+                    stack_pages[mapped_stack_pages] = 0;
+                    break;
+                }
+            }
         }
 
         uint64_t process_id = 0;
-        const bool created = mapped_pages == page_count && stack_mapped &&
+        const bool created = mapped_pages == page_count &&
+            mapped_stack_pages == USER_STACK_PAGES &&
             Process::create_user_process(
                 &space, USER_IMAGE_BASE,
                 USER_STACK_BASE + Memory::Virtual::PAGE_SIZE - 8,
@@ -123,7 +148,8 @@ namespace UserShell
             const size_t owned_pages = mapped_pages < page_count
                 ? mapped_pages + (image_pages[mapped_pages] ? 1 : 0)
                 : mapped_pages;
-            cleanup_image(&space, owned_pages, stack_mapped, stack_page);
+            cleanup_image(&space, owned_pages, stack_pages,
+                          mapped_stack_pages);
             return false;
         }
 

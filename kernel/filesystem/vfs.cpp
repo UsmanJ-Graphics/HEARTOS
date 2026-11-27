@@ -646,7 +646,7 @@ namespace VFS
             return true;
         }
         File& file = files[index];
-        if (!file.read_only || size > 512)
+        if (!file.read_only || size > MAX_FILE_SIZE)
         {
             restore_interrupts(interrupt_flags);
             return false;

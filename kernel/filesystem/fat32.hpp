@@ -5,6 +5,7 @@
 
 namespace FAT32
 {
+    constexpr size_t MAX_WRITE_SIZE = 4096;
     using SectorReader = bool (*)(uint64_t lba, uint8_t* destination);
     using SectorWriter = bool (*)(uint64_t lba, const uint8_t* source);
     using SectorFlusher = bool (*)();
@@ -33,6 +34,7 @@ namespace FAT32
         uint32_t active_fat;
         uint32_t root_cluster;
         uint32_t cluster_count;
+        bool fat_mirroring_enabled;
         bool mounted;
     };
 
@@ -64,12 +66,16 @@ namespace FAT32
                          DirectoryEntryVisitor visitor, void* context);
 
     /*
-     * Replaces an existing file's bytes when both old and new sizes fit in one
-     * sector. It updates the directory size, flushes and verifies both sectors,
-     * and tries to restore both originals if the update fails. It allocates no
-     * clusters; a power failure between sector writes can still leave a partial
-     * update.
+     * Rewrites an existing file up to MAX_WRITE_SIZE, allocating and linking
+     * additional clusters as needed. Shrinking retains the allocated tail for
+     * future growth. Each changed sector is flushed and verified, with a best
+     * effort rollback on I/O failure; power loss can still leave partial state.
      */
+    bool rewrite_file(
+        SectorReader read_sector, SectorWriter write_sector,
+        SectorFlusher flush, const Volume* volume, const char* path,
+        const uint8_t* contents, size_t size);
+    /* Compatibility wrapper; rewrite_file also supports cluster allocation. */
     bool overwrite_single_sector_file(
         SectorReader read_sector, SectorWriter write_sector,
         SectorFlusher flush, const Volume* volume, const char* path,

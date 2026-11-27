@@ -7,17 +7,16 @@ supported yet.
 
 The FAT32 driver mounts the disposable QEMU test partition read-only and exposes
 root and nested files to VFS on demand. A separate low-level test API can
-rewrite an existing, non-read-only file when both its old and new sizes fit
-within 512 bytes. It updates the data and directory sectors, flushes and verifies
-them, and tries to restore both originals on failure. It does not allocate or
-free clusters, and the VFS remains read-only for disk-backed files. In the opt-in guarded
-QEMU build, `Hwrite path text` exposes this operation through a
-separate syscall after the disposable disk marker and FAT32 fixture tests pass.
-It can change an existing file's size as long as both old and new contents fit
-in one 512-byte sector. It rejects missing files, read-only files, empty writes,
-and payloads over 512 bytes. Host tests and the opt-in disposable-image boot test
-exercise this API. The driver updates only the file data sector and directory
-entry; it does not allocate or free clusters.
+rewrite an existing, non-read-only file up to 4096 bytes. It allocates and links
+clusters when needed, mirrors FAT updates when enabled, flushes and verifies
+changed sectors, and attempts to restore originals after I/O failure. Shrinking
+retains allocated clusters for later growth. The VFS remains read-only for
+disk-backed files. In the opt-in guarded QEMU build, `Hwrite path text` exposes
+this operation through a separate syscall after the disposable disk marker and
+multi-cluster FAT32 fixture tests pass. It rejects missing files, read-only
+files, empty writes, and payloads over 4096 bytes. Host tests and the opt-in
+disposable-image boot test exercise this API. There is no write journal, so
+power loss during a multi-sector update can leave partial metadata.
 Path lookup is case-insensitive and
 supports validated printable-ASCII FAT long names as well as 8.3 aliases.
 `Hls` lists the root; `Hls DOCS` lists a directory; and `Hcat DOCS/README.TXT`

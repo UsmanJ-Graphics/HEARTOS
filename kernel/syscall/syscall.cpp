@@ -22,6 +22,30 @@ namespace
     constexpr size_t MAX_FILE_IO_LENGTH = 256;
     constexpr uint64_t TEST_WRITE_LENGTH = 18;
 
+    uint8_t guarded_fat32_write_buffer[FAT32::MAX_WRITE_SIZE];
+    uint8_t guarded_fat32_write_lock = 0;
+
+    class GuardedFat32WriteGuard
+    {
+    public:
+        GuardedFat32WriteGuard()
+        {
+            while (__atomic_test_and_set(&guarded_fat32_write_lock,
+                                         __ATOMIC_ACQUIRE))
+            {
+                __asm__ __volatile__("pause");
+            }
+        }
+
+        ~GuardedFat32WriteGuard()
+        {
+            __atomic_clear(&guarded_fat32_write_lock, __ATOMIC_RELEASE);
+        }
+
+        GuardedFat32WriteGuard(const GuardedFat32WriteGuard&) = delete;
+        GuardedFat32WriteGuard& operator=(const GuardedFat32WriteGuard&) = delete;
+    };
+
     volatile bool user_test_saw_ticks = false;
     volatile bool user_test_write_passed = false;
     volatile bool user_test_completed = false;
@@ -341,7 +365,8 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
 
     if (number == Syscall::GUARDED_FAT32_OVERWRITE)
     {
-        if (argument3 == 0 || argument3 > 512)
+        GuardedFat32WriteGuard write_guard;
+        if (argument3 == 0 || argument3 > FAT32::MAX_WRITE_SIZE)
         {
             number = EINVAL_VALUE;
             return 0;
@@ -352,15 +377,16 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
             number = EFAULT_VALUE;
             return 0;
         }
-        uint8_t contents[512];
         if (!Memory::Virtual::copy_from_user(
-                contents, argument2, static_cast<size_t>(argument3)))
+                guarded_fat32_write_buffer, argument2,
+                static_cast<size_t>(argument3)))
         {
             number = EFAULT_VALUE;
             return 0;
         }
         number = FAT32::guarded_overwrite_file(
-            path, contents, static_cast<size_t>(argument3))
+            path, guarded_fat32_write_buffer,
+            static_cast<size_t>(argument3))
             ? argument3 : static_cast<uint64_t>(-13);
         return 0;
     }

@@ -24,7 +24,7 @@ enum
     FILE_OPEN_WRITE = HEARTOS_FILE_OPEN_WRITE,
     FILE_OPEN_CREATE = HEARTOS_FILE_OPEN_CREATE,
     FILE_OPEN_TRUNCATE = HEARTOS_FILE_OPEN_TRUNCATE,
-    LINE_CAPACITY = 128
+    LINE_CAPACITY = HEARTOS_MAX_FAT32_WRITE_SIZE + 64
 };
 
 static uint64_t syscall0(uint64_t number)
@@ -271,9 +271,9 @@ static void execute_hwrite(const char* arguments)
     }
     const char* const contents = arguments + name_length + 1;
     const size_t content_length = string_length(contents);
-    if (content_length > 512)
+    if (content_length > HEARTOS_MAX_FAT32_WRITE_SIZE)
     {
-        write_text("Hwrite supports at most 512 bytes.\r\n");
+        write_text("Hwrite supports at most 4096 bytes.\r\n");
         return;
     }
     const uint64_t result = syscall3(
@@ -282,7 +282,7 @@ static void execute_hwrite(const char* arguments)
     if (result == content_length)
         write_text("Disk file overwritten.\r\n");
     else
-        write_text("Hwrite failed: file must exist and fit within one sector on the guarded test disk.\r\n");
+        write_text("Hwrite failed: file must exist and fit within 4096 bytes on the guarded test disk.\r\n");
 }
 
 static void execute_cat(const char* name)

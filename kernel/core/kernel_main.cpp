@@ -506,9 +506,15 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                 {
                                     const char original[] =
                                         "HeartOS write test fixture: ORIGINAL.\r\n";
-                                    const char modified[] =
-                                        "HeartOS write test fixture: UPDATED.\r\n";
-                                    uint8_t observed[sizeof(original) - 1];
+                                    constexpr size_t modified_size = 1300;
+                                    uint8_t modified[modified_size];
+                                    for (size_t index = 0;
+                                         index < sizeof(modified); ++index)
+                                    {
+                                        modified[index] = static_cast<uint8_t>(
+                                            (index * 37U + 0x5AU) & 0xFFU);
+                                    }
+                                    uint8_t observed[modified_size];
                                     size_t observed_size = 0;
                                     bool original_fixture_valid =
                                         FAT32::read_file_result(
@@ -516,10 +522,10 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                             "/RWTEST.TXT", observed,
                                             sizeof(observed), &observed_size) ==
                                             FAT32::FileReadResult::Loaded &&
-                                        observed_size == sizeof(observed);
+                                        observed_size == sizeof(original) - 1;
                                     for (size_t index = 0;
                                          original_fixture_valid &&
-                                             index < sizeof(observed);
+                                             index < sizeof(original) - 1;
                                          ++index)
                                     {
                                         original_fixture_valid =
@@ -534,14 +540,14 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                     if (original_fixture_valid)
                                     {
                                         overwrite_passed =
-                                            FAT32::overwrite_single_sector_file(
+                                            FAT32::rewrite_file(
                                                 AHCI::read_sector,
                                                 AHCI::write_sector,
                                                 AHCI::flush_cache, &volume,
                                                 "/RWTEST.TXT",
                                                 reinterpret_cast<const uint8_t*>(
                                                     modified),
-                                                sizeof(modified) - 1);
+                                                sizeof(modified));
                                         if (overwrite_passed)
                                         {
                                             observed_size = 0;
@@ -552,11 +558,11 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                                     sizeof(observed),
                                                     &observed_size) ==
                                                     FAT32::FileReadResult::Loaded &&
-                                                observed_size ==
-                                                    sizeof(modified) - 1;
+                                                    observed_size ==
+                                                    sizeof(modified);
                                             for (size_t index = 0;
                                                  modified_fixture_valid &&
-                                                     index < sizeof(modified) - 1;
+                                                     index < sizeof(modified);
                                                  ++index)
                                             {
                                                 modified_fixture_valid =
@@ -568,7 +574,7 @@ extern "C" void kmain(HeartOSBootInfo* boot)
 
                                         /* Restore the fixture even if verification failed. */
                                         restore_passed =
-                                            FAT32::overwrite_single_sector_file(
+                                            FAT32::rewrite_file(
                                                 AHCI::read_sector,
                                                 AHCI::write_sector,
                                                 AHCI::flush_cache, &volume,
@@ -586,10 +592,10 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                                     sizeof(observed),
                                                     &observed_size) ==
                                                     FAT32::FileReadResult::Loaded &&
-                                                observed_size == sizeof(observed);
+                                                observed_size == sizeof(original) - 1;
                                             for (size_t index = 0;
                                                  restored_fixture_valid &&
-                                                     index < sizeof(observed);
+                                                     index < sizeof(original) - 1;
                                                  ++index)
                                             {
                                                 restored_fixture_valid =
@@ -623,11 +629,11 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                         restored_fixture_valid &&
                                         fat32_guarded_overwrite_test_passed)
                                     {
-                                        Log::info("FAT32 guarded file resize/restore self-test passed.");
+                                        Log::info("FAT32 guarded multi-cluster rewrite/restore self-test passed.");
                                     }
                                     else
                                     {
-                                        Log::error("FAT32 guarded file resize/restore self-test failed.");
+                                        Log::error("FAT32 guarded multi-cluster rewrite/restore self-test failed.");
                                     }
                                 }
                                 else
