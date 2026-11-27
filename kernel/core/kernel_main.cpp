@@ -432,7 +432,10 @@ extern "C" void kmain(HeartOSBootInfo* boot)
         if (AHCI::initialize())
         {
             const AHCI::Summary ahci = AHCI::summary();
-            Log::info("AHCI controller initialized for read-only disk access.");
+#if defined(HEARTOS_FAT32_WRITE_SELF_TEST)
+            bool guarded_ahci_write_test_passed = false;
+#endif
+            Log::info("AHCI controller initialized.");
             Log::hex("AHCI implemented ports", ahci.implemented_ports);
             Log::hex("AHCI active links", ahci.active_links);
             Log::hex("AHCI SATA disks detected", ahci.sata_devices);
@@ -454,6 +457,29 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                         Log::info("GPT primary header and entry CRCs validated.");
                         Log::hex("GPT partitions detected",
                                  partitions.partition_count);
+#if defined(HEARTOS_AHCI_WRITE_SELF_TEST)
+                        if (ahci.capacity_sectors == 0x20000 &&
+                            partitions.partition_count == 1 &&
+                            partitions.first_partition_start_lba == 2048 &&
+                            partitions.first_partition_end_lba ==
+                                ahci.capacity_sectors - 34)
+                        {
+                            const bool guarded_write_test_passed =
+                                AHCI::write_sector_self_test();
+#if defined(HEARTOS_FAT32_WRITE_SELF_TEST)
+                            guarded_ahci_write_test_passed =
+                                guarded_write_test_passed;
+#endif
+                            if (guarded_write_test_passed)
+                                Log::info("AHCI guarded sector write/flush/restore self-test passed.");
+                            else
+                                Log::error("AHCI guarded sector write/flush/restore self-test failed.");
+                        }
+                        else
+                        {
+                            Log::warn("AHCI guarded write test skipped; disposable disk layout not detected.");
+                        }
+#endif
                         if (partitions.partition_count != 0)
                         {
                             Log::hex("GPT first partition start LBA",
@@ -473,6 +499,126 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                 Log::info("FAT32 test volume mounted read-only.");
                                 Log::hex("FAT32 data clusters",
                                          volume.cluster_count);
+
+#if defined(HEARTOS_FAT32_WRITE_SELF_TEST)
+                                if (guarded_ahci_write_test_passed)
+                                {
+                                    const char original[] =
+                                        "HeartOS write test fixture: ORIGINAL.\r\n";
+                                    const char modified[] =
+                                        "HeartOS write test fixture: MODIFIED.\r\n";
+                                    static_assert(sizeof(original) ==
+                                                      sizeof(modified),
+                                                  "write test must keep file size unchanged");
+                                    uint8_t observed[sizeof(original) - 1];
+                                    size_t observed_size = 0;
+                                    bool original_fixture_valid =
+                                        FAT32::read_file_result(
+                                            AHCI::read_sector, &volume,
+                                            "/RWTEST.TXT", observed,
+                                            sizeof(observed), &observed_size) ==
+                                            FAT32::FileReadResult::Loaded &&
+                                        observed_size == sizeof(observed);
+                                    for (size_t index = 0;
+                                         original_fixture_valid &&
+                                             index < sizeof(observed);
+                                         ++index)
+                                    {
+                                        original_fixture_valid =
+                                            observed[index] ==
+                                            static_cast<uint8_t>(original[index]);
+                                    }
+
+                                    bool overwrite_passed = false;
+                                    bool modified_fixture_valid = false;
+                                    bool restore_passed = false;
+                                    bool restored_fixture_valid = false;
+                                    if (original_fixture_valid)
+                                    {
+                                        overwrite_passed =
+                                            FAT32::overwrite_single_sector_file(
+                                                AHCI::read_sector,
+                                                AHCI::write_sector,
+                                                AHCI::flush_cache, &volume,
+                                                "/RWTEST.TXT",
+                                                reinterpret_cast<const uint8_t*>(
+                                                    modified),
+                                                sizeof(modified) - 1);
+                                        if (overwrite_passed)
+                                        {
+                                            observed_size = 0;
+                                            modified_fixture_valid =
+                                                FAT32::read_file_result(
+                                                    AHCI::read_sector, &volume,
+                                                    "/RWTEST.TXT", observed,
+                                                    sizeof(observed),
+                                                    &observed_size) ==
+                                                    FAT32::FileReadResult::Loaded &&
+                                                observed_size == sizeof(observed);
+                                            for (size_t index = 0;
+                                                 modified_fixture_valid &&
+                                                     index < sizeof(observed);
+                                                 ++index)
+                                            {
+                                                modified_fixture_valid =
+                                                    observed[index] ==
+                                                    static_cast<uint8_t>(
+                                                        modified[index]);
+                                            }
+                                        }
+
+                                        /* Restore the fixture even if verification failed. */
+                                        restore_passed =
+                                            FAT32::overwrite_single_sector_file(
+                                                AHCI::read_sector,
+                                                AHCI::write_sector,
+                                                AHCI::flush_cache, &volume,
+                                                "/RWTEST.TXT",
+                                                reinterpret_cast<const uint8_t*>(
+                                                    original),
+                                                sizeof(original) - 1);
+                                        if (restore_passed)
+                                        {
+                                            observed_size = 0;
+                                            restored_fixture_valid =
+                                                FAT32::read_file_result(
+                                                    AHCI::read_sector, &volume,
+                                                    "/RWTEST.TXT", observed,
+                                                    sizeof(observed),
+                                                    &observed_size) ==
+                                                    FAT32::FileReadResult::Loaded &&
+                                                observed_size == sizeof(observed);
+                                            for (size_t index = 0;
+                                                 restored_fixture_valid &&
+                                                     index < sizeof(observed);
+                                                 ++index)
+                                            {
+                                                restored_fixture_valid =
+                                                    observed[index] ==
+                                                    static_cast<uint8_t>(
+                                                        original[index]);
+                                            }
+                                        }
+                                    }
+
+                                    if (original_fixture_valid &&
+                                        overwrite_passed &&
+                                        modified_fixture_valid &&
+                                        restore_passed &&
+                                        restored_fixture_valid)
+                                    {
+                                        Log::info("FAT32 guarded same-size file overwrite/restore self-test passed.");
+                                    }
+                                    else
+                                    {
+                                        Log::error("FAT32 guarded same-size file overwrite/restore self-test failed.");
+                                    }
+                                }
+                                else
+                                {
+                                    Log::warn("FAT32 guarded overwrite test skipped; AHCI scratch write guard did not pass.");
+                                }
+#endif
 
                                 const char expected_phrase[] =
                                     "HeartOS disk-backed FAT32 read works.\r\n";
@@ -637,7 +783,7 @@ extern "C" void kmain(HeartOSBootInfo* boot)
 
                                 char listed_names[64];
                                 const char expected_names[] =
-                                    "HELLO.TXT\0DOCS/\0";
+                                    "HELLO.TXT\0DOCS/\0RWTEST.TXT\0";
                                 const int64_t listed_bytes = VFS::list_root(
                                     listed_names, sizeof(listed_names));
                                 bool listing_test_passed =

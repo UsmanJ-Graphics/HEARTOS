@@ -14,6 +14,11 @@ namespace
         PARTITION_END - PARTITION_START + 1;
 
     FILE* disk_image = nullptr;
+    size_t sector_write_count = 0;
+    size_t sector_flush_count = 0;
+    uint64_t last_written_lba = UINT64_MAX;
+    bool fail_next_write_partially = false;
+    bool fail_next_flush = false;
 
     bool read_sector(uint64_t lba, uint8_t* destination)
     {
@@ -25,6 +30,44 @@ namespace
         if (std::fseek(disk_image, static_cast<long>(lba * 512), SEEK_SET) != 0)
             return false;
         return std::fread(destination, 1, 512, disk_image) == 512;
+    }
+
+    bool write_sector(uint64_t lba, const uint8_t* source)
+    {
+        if (!disk_image || !source || lba >= DISK_SECTORS ||
+            lba > static_cast<uint64_t>(LONG_MAX) / 512)
+        {
+            return false;
+        }
+        if (std::fseek(disk_image, static_cast<long>(lba * 512), SEEK_SET) != 0)
+            return false;
+        ++sector_write_count;
+        last_written_lba = lba;
+        if (fail_next_write_partially)
+        {
+            fail_next_write_partially = false;
+            (void)std::fwrite(source, 1, 64, disk_image);
+            return false;
+        }
+        if (std::fwrite(source, 1, 512, disk_image) != 512)
+            return false;
+        return true;
+    }
+
+    bool flush_disk()
+    {
+        if (!disk_image)
+            return false;
+        if (fail_next_flush)
+        {
+            fail_next_flush = false;
+            (void)std::fflush(disk_image);
+            return false;
+        }
+        if (std::fflush(disk_image) != 0)
+            return false;
+        ++sector_flush_count;
+        return true;
     }
 
     struct Listing
@@ -63,7 +106,7 @@ int main(int argc, char** argv)
         return 2;
     }
 
-    disk_image = std::fopen(argv[1], "rb");
+    disk_image = std::fopen(argv[1], "rb+");
     if (!disk_image)
     {
         std::perror("opening disk image");
@@ -75,6 +118,153 @@ int main(int argc, char** argv)
         FAT32::mount(read_sector, DISK_SECTORS, PARTITION_START,
                      PARTITION_SECTORS, &volume),
         "mount FAT32 test volume");
+    if (passed)
+    {
+        static const char marker[] = "HEARTOS AHCI WRITE TEST V1";
+        uint8_t scratch_sector[512]{};
+        passed = expect(read_sector(40, scratch_sector),
+                        "read guarded AHCI write-test scratch sector");
+        for (size_t index = 0; passed && index < sizeof(scratch_sector); ++index)
+        {
+            const uint8_t expected = index < sizeof(marker) - 1
+                ? static_cast<uint8_t>(marker[index]) : 0;
+            passed = scratch_sector[index] == expected;
+        }
+        passed = expect(passed,
+                        "disposable image contains the required scratch marker");
+    }
+
+    static const uint8_t write_original[] =
+        "HeartOS write test fixture: ORIGINAL.\r\n";
+    static const uint8_t write_modified[] =
+        "HeartOS write test fixture: MODIFIED.\r\n";
+    static_assert(sizeof(write_original) == sizeof(write_modified),
+                  "the disk write test must preserve file size");
+    uint8_t write_file_data[sizeof(write_original)]{};
+    size_t write_file_size = 0;
+    if (passed)
+    {
+        passed = expect(
+            FAT32::read_file_result(read_sector, &volume, "/RWTEST.TXT",
+                                    write_file_data, sizeof(write_file_data),
+                                    &write_file_size) ==
+                    FAT32::FileReadResult::Loaded &&
+                write_file_size == sizeof(write_original) - 1 &&
+                std::memcmp(write_file_data, write_original,
+                            sizeof(write_original) - 1) == 0,
+            "read initial one-sector FAT32 write fixture");
+    }
+    if (passed)
+    {
+        uint8_t too_large[513]{};
+        passed = expect(
+            !FAT32::overwrite_single_sector_file(
+                read_sector, write_sector, flush_disk, &volume, "/RWTEST.TXT",
+                write_modified, sizeof(write_modified) - 2) &&
+                !FAT32::overwrite_single_sector_file(
+                    read_sector, write_sector, flush_disk, &volume, "/RWTEST.TXT",
+                    too_large, sizeof(too_large)) &&
+                sector_write_count == 0 && sector_flush_count == 0,
+            "reject size-changing and multi-sector FAT32 overwrites");
+    }
+    if (passed)
+    {
+        passed = expect(
+            FAT32::overwrite_single_sector_file(
+                read_sector, write_sector, flush_disk, &volume, "/RWTEST.TXT",
+                write_modified, sizeof(write_modified) - 1) &&
+                sector_write_count == 1 && sector_flush_count == 1 &&
+                last_written_lba == PARTITION_START + 32 + 1024 * 2 + 6,
+            "overwrite one existing FAT32 file data sector only");
+    }
+    if (passed)
+    {
+        write_file_size = 0;
+        std::memset(write_file_data, 0, sizeof(write_file_data));
+        passed = expect(
+            FAT32::read_file_result(read_sector, &volume, "/RWTEST.TXT",
+                                    write_file_data, sizeof(write_file_data),
+                                    &write_file_size) ==
+                    FAT32::FileReadResult::Loaded &&
+                write_file_size == sizeof(write_modified) - 1 &&
+                std::memcmp(write_file_data, write_modified,
+                            sizeof(write_modified) - 1) == 0,
+            "read back same-size FAT32 file overwrite");
+    }
+    if (passed)
+    {
+        passed = expect(
+            FAT32::overwrite_single_sector_file(
+                read_sector, write_sector, flush_disk, &volume, "/RWTEST.TXT",
+                write_original, sizeof(write_original) - 1) &&
+                sector_write_count == 2 && sector_flush_count == 2 &&
+                last_written_lba == PARTITION_START + 32 + 1024 * 2 + 6,
+            "restore FAT32 write fixture with one data-sector write");
+    }
+    if (passed)
+    {
+        write_file_size = 0;
+        std::memset(write_file_data, 0, sizeof(write_file_data));
+        passed = expect(
+            FAT32::read_file_result(read_sector, &volume, "/RWTEST.TXT",
+                                    write_file_data, sizeof(write_file_data),
+                                    &write_file_size) ==
+                    FAT32::FileReadResult::Loaded &&
+                write_file_size == sizeof(write_original) - 1 &&
+                std::memcmp(write_file_data, write_original,
+                            sizeof(write_original) - 1) == 0,
+            "verify original FAT32 fixture was restored");
+    }
+    if (passed)
+    {
+        fail_next_write_partially = true;
+        const size_t writes_before_failure = sector_write_count;
+        const size_t flushes_before_failure = sector_flush_count;
+        const bool failed_write_reported =
+            !FAT32::overwrite_single_sector_file(
+                read_sector, write_sector, flush_disk, &volume, "/RWTEST.TXT",
+                write_modified, sizeof(write_modified) - 1);
+        write_file_size = 0;
+        std::memset(write_file_data, 0, sizeof(write_file_data));
+        passed = expect(
+            failed_write_reported &&
+                sector_write_count == writes_before_failure + 2 &&
+                sector_flush_count == flushes_before_failure + 1 &&
+                FAT32::read_file_result(read_sector, &volume, "/RWTEST.TXT",
+                                        write_file_data,
+                                        sizeof(write_file_data),
+                                        &write_file_size) ==
+                    FAT32::FileReadResult::Loaded &&
+                write_file_size == sizeof(write_original) - 1 &&
+                std::memcmp(write_file_data, write_original,
+                            sizeof(write_original) - 1) == 0,
+            "restore the original sector after a partial DMA write failure");
+    }
+    if (passed)
+    {
+        fail_next_flush = true;
+        const size_t writes_before_failure = sector_write_count;
+        const size_t flushes_before_failure = sector_flush_count;
+        const bool failed_flush_reported =
+            !FAT32::overwrite_single_sector_file(
+                read_sector, write_sector, flush_disk, &volume, "/RWTEST.TXT",
+                write_modified, sizeof(write_modified) - 1);
+        write_file_size = 0;
+        std::memset(write_file_data, 0, sizeof(write_file_data));
+        passed = expect(
+            failed_flush_reported &&
+                sector_write_count == writes_before_failure + 2 &&
+                sector_flush_count == flushes_before_failure + 1 &&
+                FAT32::read_file_result(read_sector, &volume, "/RWTEST.TXT",
+                                        write_file_data,
+                                        sizeof(write_file_data),
+                                        &write_file_size) ==
+                    FAT32::FileReadResult::Loaded &&
+                write_file_size == sizeof(write_original) - 1 &&
+                std::memcmp(write_file_data, write_original,
+                            sizeof(write_original) - 1) == 0,
+            "restore the original sector after a flush failure");
+    }
 
     static const char nested_expected[] =
         "HeartOS nested FAT32 path read works.\r\n";
@@ -124,7 +314,8 @@ int main(int argc, char** argv)
     {
         const int64_t length = VFS::list_directory(
             "/", entries, sizeof(entries));
-        static const char expected_root[] = "HELLO.TXT\0DOCS/\0";
+        static const char expected_root[] =
+            "HELLO.TXT\0DOCS/\0RWTEST.TXT\0";
         passed = expect(length == sizeof(expected_root) - 1 &&
                             std::memcmp(entries, expected_root,
                                         sizeof(expected_root) - 1) == 0,
@@ -234,6 +425,6 @@ int main(int argc, char** argv)
     std::fclose(disk_image);
     if (!passed)
         return 1;
-    std::puts("PASS: FAT32 paths, validated LFNs, alias fallback, and read-only policy");
+    std::puts("PASS: FAT32 paths/LFNs, guarded single-sector overwrite/restore, and read-only policy");
     return 0;
 }

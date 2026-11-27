@@ -44,6 +44,11 @@ namespace
     constexpr uint8_t ATA_CMD_IDENTIFY = 0xEC;
     constexpr uint8_t ATA_CMD_READ_DMA = 0xC8;
     constexpr uint8_t ATA_CMD_READ_DMA_EXT = 0x25;
+    constexpr uint8_t ATA_CMD_WRITE_DMA = 0xCA;
+    constexpr uint8_t ATA_CMD_WRITE_DMA_EXT = 0x35;
+    constexpr uint8_t ATA_CMD_FLUSH_CACHE = 0xE7;
+    constexpr uint8_t ATA_CMD_FLUSH_CACHE_EXT = 0xEA;
+    constexpr uint64_t WRITE_TEST_LBA = 40;
 
     constexpr uint64_t PAGE_SIZE = 0x1000;
     constexpr uint32_t SECTOR_SIZE = 512;
@@ -276,8 +281,8 @@ namespace
         return true;
     }
 
-    static bool issue_read_command(uint8_t command, uint64_t lba,
-                                   bool use_lba48)
+    static bool issue_dma_command(uint8_t command, uint64_t lba,
+                                  bool use_lba48, bool is_write)
     {
         if (!disk_port.ready)
             return false;
@@ -316,7 +321,8 @@ namespace
             reinterpret_cast<RegisterFisH2D*>(table->command_fis);
 
         headers[0] = {};
-        headers[0].flags_and_prdt_length = 5U | (1U << 16);
+        headers[0].flags_and_prdt_length =
+            5U | (1U << 16) | (is_write ? (1U << 6) : 0U);
         headers[0].command_table_low =
             static_cast<uint32_t>(disk_port.command_table_page);
         headers[0].command_table_high = 0;
@@ -381,9 +387,88 @@ namespace
         return (task_file & (1U | busy_mask)) == 0;
     }
 
+    static bool issue_flush_cache_command(uint8_t command)
+    {
+        if (!disk_port.ready)
+            return false;
+
+        const uint32_t busy_mask = (1U << 7) | (1U << 3);
+        bool task_file_ready = false;
+        for (uint32_t spin = 0; spin < POLL_LIMIT; ++spin)
+        {
+            const uint32_t task_file = read_register(
+                disk_port.registers, PORT_TASK_FILE_DATA);
+            if (task_file & 1U)
+                return false;
+            if ((task_file & busy_mask) == 0)
+            {
+                task_file_ready = true;
+                break;
+            }
+            __asm__ __volatile__("pause");
+        }
+        if (!task_file_ready)
+            return false;
+
+        const uint32_t command_bit = 1U;
+        if ((read_register(disk_port.registers, PORT_COMMAND_ISSUE) &
+             command_bit) != 0 ||
+            (read_register(disk_port.registers, PORT_ACTIVE) & command_bit) != 0)
+        {
+            return false;
+        }
+
+        CommandHeader* const headers = reinterpret_cast<CommandHeader*>(
+            static_cast<uintptr_t>(disk_port.command_list_page));
+        CommandTable* const table = reinterpret_cast<CommandTable*>(
+            static_cast<uintptr_t>(disk_port.command_table_page));
+        *table = {};
+        headers[0] = {};
+        headers[0].flags_and_prdt_length = 5U;
+        headers[0].command_table_low =
+            static_cast<uint32_t>(disk_port.command_table_page);
+        headers[0].command_table_high = 0;
+
+        RegisterFisH2D* const fis =
+            reinterpret_cast<RegisterFisH2D*>(table->command_fis);
+        fis->type = FIS_TYPE_REG_H2D;
+        fis->flags = 1U << 7;
+        fis->command = command;
+
+        write_register(disk_port.registers, PORT_INTERRUPT_STATUS,
+                       0xFFFFFFFFU);
+        write_register(disk_port.registers, PORT_ERROR, 0xFFFFFFFFU);
+        __asm__ __volatile__("sfence" ::: "memory");
+        write_register(disk_port.registers, PORT_COMMAND_ISSUE, command_bit);
+
+        bool command_completed = false;
+        for (uint32_t spin = 0; spin < POLL_LIMIT; ++spin)
+        {
+            if ((read_register(disk_port.registers, PORT_INTERRUPT_STATUS) &
+                 PORT_IS_TASK_FILE_ERROR) != 0)
+            {
+                return false;
+            }
+            if ((read_register(disk_port.registers, PORT_COMMAND_ISSUE) &
+                 command_bit) == 0)
+            {
+                command_completed = true;
+                break;
+            }
+            __asm__ __volatile__("pause");
+        }
+        if (!command_completed)
+            return false;
+
+        __asm__ __volatile__("mfence" ::: "memory");
+        const uint32_t task_file = read_register(
+            disk_port.registers, PORT_TASK_FILE_DATA);
+        return (task_file & (1U | busy_mask)) == 0;
+    }
+
     static bool identify_disk()
     {
-        if (!issue_read_command(ATA_CMD_IDENTIFY, 0, false))
+        if (!issue_dma_command(ATA_CMD_IDENTIFY, 0, false, false))
             return false;
 
         const volatile uint16_t* const identify =
@@ -564,7 +649,7 @@ namespace AHCI
             command = ATA_CMD_READ_DMA;
         }
 
-        if (!issue_read_command(command, lba, lba48_supported))
+        if (!issue_dma_command(command, lba, lba48_supported, false))
             return false;
 
         const volatile uint8_t* const source =
@@ -573,6 +658,96 @@ namespace AHCI
         for (uint32_t index = 0; index < SECTOR_SIZE; ++index)
             destination[index] = source[index];
         return true;
+    }
+
+    bool write_sector(uint64_t lba, const uint8_t* source)
+    {
+        if (!source || !controller_initialized || !disk_port.ready ||
+            !controller_summary.device_identified ||
+            lba >= controller_summary.capacity_sectors)
+        {
+            return false;
+        }
+
+        uint8_t command = ATA_CMD_WRITE_DMA_EXT;
+        if (lba48_supported)
+        {
+            if (lba >= (1ULL << 48))
+                return false;
+        }
+        else
+        {
+            if (lba > 0x0FFFFFFFULL)
+                return false;
+            command = ATA_CMD_WRITE_DMA;
+        }
+
+        volatile uint8_t* const destination =
+            reinterpret_cast<volatile uint8_t*>(
+                static_cast<uintptr_t>(disk_port.data_page));
+        for (uint32_t index = 0; index < SECTOR_SIZE; ++index)
+            destination[index] = source[index];
+
+        return issue_dma_command(command, lba, lba48_supported, true);
+    }
+
+    bool flush_cache()
+    {
+        if (!controller_initialized || !disk_port.ready ||
+            !controller_summary.device_identified)
+        {
+            return false;
+        }
+        return issue_flush_cache_command(
+            lba48_supported ? ATA_CMD_FLUSH_CACHE_EXT : ATA_CMD_FLUSH_CACHE);
+    }
+
+    bool write_sector_self_test()
+    {
+        if (controller_summary.capacity_sectors != 0x20000)
+            return false;
+
+        static const char marker[] = "HEARTOS AHCI WRITE TEST V1";
+        uint8_t original[SECTOR_SIZE];
+        uint8_t expected[SECTOR_SIZE]{};
+        uint8_t pattern[SECTOR_SIZE];
+        uint8_t observed[SECTOR_SIZE];
+        for (uint32_t index = 0; index < sizeof(marker) - 1; ++index)
+            expected[index] = static_cast<uint8_t>(marker[index]);
+
+        if (!read_sector(WRITE_TEST_LBA, original))
+            return false;
+        for (uint32_t index = 0; index < SECTOR_SIZE; ++index)
+        {
+            if (original[index] != expected[index])
+                return false;
+            pattern[index] = static_cast<uint8_t>(
+                (index * 37U + 0xA5U) & 0xFFU);
+        }
+
+        const bool write_completed =
+            write_sector(WRITE_TEST_LBA, pattern) && flush_cache();
+        bool pattern_verified = write_completed &&
+                                read_sector(WRITE_TEST_LBA, observed);
+        for (uint32_t index = 0;
+             pattern_verified && index < SECTOR_SIZE;
+             ++index)
+        {
+            pattern_verified = observed[index] == pattern[index];
+        }
+
+        /* Restore even if the write or read-back check failed. */
+        const bool restore_completed =
+            write_sector(WRITE_TEST_LBA, original) && flush_cache();
+        bool original_restored = restore_completed &&
+                                 read_sector(WRITE_TEST_LBA, observed);
+        for (uint32_t index = 0;
+             original_restored && index < SECTOR_SIZE;
+             ++index)
+        {
+            original_restored = observed[index] == original[index];
+        }
+        return pattern_verified && original_restored;
     }
 
     bool self_test()

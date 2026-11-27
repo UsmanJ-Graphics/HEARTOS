@@ -6,15 +6,21 @@ contain multiple simple components, but creating files below the root is not
 supported yet.
 
 The FAT32 driver mounts the disposable QEMU test partition read-only and exposes
-root and nested files to VFS on demand. Path lookup is case-insensitive and
+root and nested files to VFS on demand. A separate low-level test API can
+overwrite an existing, non-read-only file only when its unchanged size is 1–512
+bytes; it writes one data sector, flushes, verifies the full sector, and tries
+to restore the original sector on failure. It does not change FAT metadata,
+and the VFS and shell remain read-only for disk-backed files. Host tests and an
+opt-in disposable-image boot test exercise this API. Path lookup is case-insensitive and
 supports validated printable-ASCII FAT long names as well as 8.3 aliases.
 `Hls` lists the root; `Hls DOCS` lists a directory; and `Hcat DOCS/README.TXT`
 reads a nested file. Long names with spaces can be listed and opened, for
 example `Hcat DOCS/Long Notes File.txt`. The LFN sequence order and short-name
 checksum must validate; otherwise the driver falls back to the 8.3 alias.
 Directory names end in `/`. VFS caches disk reads in RAM
-without duplicating them in listings. Writes to disk-backed files are rejected,
-and new RAM files are still root-only. The kernel does not write disk sectors.
+without duplicating them in listings. Writes to disk-backed files are rejected
+through VFS, and new RAM files are still root-only. Normal boots do not write
+disk sectors.
 Unicode LFN characters are not decoded yet; names that exceed the current
 31-byte path limit or contain unsupported characters remain accessible by
 their 8.3 alias.

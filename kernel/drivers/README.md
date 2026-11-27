@@ -6,13 +6,34 @@ PCI-to-PCI bridges during startup. It reports mass-storage, AHCI, USB, and
 xHCI controller counts for later storage-driver work.
 
 PCI enumeration does not yet route PCI interrupts. The AHCI driver enables
-the controller, identifies the first SATA disk, and reads one 512-byte sector
-using DMA. `make run-uefi` creates a disposable 64 MiB SATA image containing a
-GPT partition formatted with a small FAT32 test volume. HeartOS validates the
-primary GPT, mounts the FAT32 volume read-only, and exposes root and nested
-short-name and printable-ASCII long-name paths through VFS. `Hls [path]` lists
+the controller, identifies the first SATA disk, and supports single-sector
+512-byte DMA reads and writes plus ATA cache flush. Normal boots only read the
+disk; VFS and shell writes to FAT32 remain disabled. An opt-in QEMU self-test
+writes a guarded scratch sector, flushes and verifies it, then restores and
+verifies its original marker. A second opt-in test overwrites the disposable
+volume's existing `RWTEST.TXT` with same-size content, flushes and reads it
+back, then restores and verifies the original bytes. The FAT32 test changes no
+allocation or directory metadata.
+`make run-uefi` creates a disposable 64 MiB SATA image
+containing a GPT partition formatted with a small FAT32 test volume. HeartOS
+validates the primary GPT, mounts the FAT32 volume read-only, and exposes root
+and nested short-name and printable-ASCII long-name paths through VFS. `Hls [path]` lists
 the selected directory and `Hcat path` reads a file; directory entries end in
 `/`. LFN order and alias checksums are validated, with fallback to the 8.3
 alias for unsupported or invalid long names. The first VFS read caches a file
 in RAM; attempts to open a disk-backed file for writing are rejected. New VFS
-files are still RAM-only, and the kernel does not write disk sectors.
+files are still RAM-only.
+
+Run the AHCI sector write and FAT32 file overwrite tests with:
+
+```sh
+make clean
+make FAT32_WRITE_SELF_TEST=1 uefi
+make FAT32_WRITE_SELF_TEST=1 run-uefi
+```
+
+The tests check a unique marker at unpartitioned LBA 40 before writing, then
+flush and read back the pattern before restoring, flushing, and verifying the
+original sector. The FAT32 test is allowed only after that scratch-sector guard
+passes and the expected disposable GPT layout is found. Both tests are disabled
+in ordinary builds.

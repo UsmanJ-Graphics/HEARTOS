@@ -15,6 +15,8 @@ ENTRY_SIZE = 128
 ENTRY_ARRAY_SECTORS = ENTRY_COUNT * ENTRY_SIZE // SECTOR_SIZE
 PARTITION_START = 2048
 PARTITION_END = DISK_SECTORS - 34
+AHCI_WRITE_TEST_LBA = 40
+AHCI_WRITE_TEST_MARKER = b"HEARTOS AHCI WRITE TEST V1"
 FAT32_RESERVED_SECTORS = 32
 FAT32_COUNT = 2
 FAT32_SIZE_SECTORS = 1024
@@ -22,6 +24,8 @@ TEST_FILE_PHRASE = b"HeartOS disk-backed FAT32 read works.\r\n"
 TEST_FILE_CONTENT = TEST_FILE_PHRASE * 16
 NESTED_FILE_CONTENT = b"HeartOS nested FAT32 path read works.\r\n"
 LONG_NAME_CONTENT = b"HeartOS FAT32 long filename read works.\r\n"
+FAT32_WRITE_ORIGINAL = b"HeartOS write test fixture: ORIGINAL.\r\n"
+FAT32_WRITE_MODIFIED = b"HeartOS write test fixture: MODIFIED.\r\n"
 
 
 def make_header(current_lba: int, backup_lba: int, entries_lba: int,
@@ -171,12 +175,16 @@ def main() -> None:
     struct.pack_into("<I", fat, 5 * 4, 0x0FFFFFFF)
     struct.pack_into("<I", fat, 6 * 4, 0x0FFFFFFF)
     struct.pack_into("<I", fat, 7 * 4, 0x0FFFFFFF)
+    struct.pack_into("<I", fat, 8 * 4, 0x0FFFFFFF)
 
     root_directory = bytearray(SECTOR_SIZE)
     root_directory[0:32] = make_directory_entry(
         b"HELLO   TXT", 0x20, 3, len(TEST_FILE_CONTENT)
     )
     root_directory[32:64] = make_directory_entry(b"DOCS       ", 0x10, 5)
+    root_directory[64:96] = make_directory_entry(
+        b"RWTEST  TXT", 0x20, 8, len(FAT32_WRITE_ORIGINAL)
+    )
 
     docs_directory = bytearray(SECTOR_SIZE)
     docs_directory[0:32] = make_directory_entry(b".          ", 0x10, 5)
@@ -241,6 +249,8 @@ def main() -> None:
         image.write(fat)
         image.seek(first_data_lba * SECTOR_SIZE)
         image.write(root_directory)
+        image.seek((first_data_lba + 6) * SECTOR_SIZE)
+        image.write(FAT32_WRITE_ORIGINAL)
         image.seek((first_data_lba + 3) * SECTOR_SIZE)
         image.write(docs_directory)
         image.seek((first_data_lba + 4) * SECTOR_SIZE)
@@ -250,8 +260,11 @@ def main() -> None:
         image.seek((first_data_lba + 1) * SECTOR_SIZE)
         image.write(TEST_FILE_CONTENT[:SECTOR_SIZE])
         image.write(TEST_FILE_CONTENT[SECTOR_SIZE:])
+        # LBA 40 is unpartitioned; an opt-in kernel self-test writes and restores it.
+        image.seek(AHCI_WRITE_TEST_LBA * SECTOR_SIZE)
+        image.write(AHCI_WRITE_TEST_MARKER.ljust(SECTOR_SIZE, b"\0"))
 
-    print(f"Created {image_path} with HELLO.TXT and FAT32 directory fixtures.")
+    print(f"Created {image_path} with FAT32 read and guarded-write fixtures.")
 
 
 if __name__ == "__main__":

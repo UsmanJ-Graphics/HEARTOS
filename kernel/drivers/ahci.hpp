@@ -23,8 +23,13 @@ namespace AHCI
 
     /* Enables the first AHCI HBA, scans ports, and identifies its first SATA disk. */
     bool initialize();
-    /* Reads one 512-byte logical sector into a kernel buffer; no disk writes. */
+    /* Reads or writes one sector. Call flush_cache() after writes as needed. */
     bool read_sector(uint64_t lba, uint8_t* destination);
+    bool write_sector(uint64_t lba, const uint8_t* source);
+    /* Flushes the device's volatile write cache before reporting success. */
+    bool flush_cache();
     bool self_test();
+    /* Writes only the reserved scratch sector carrying the test marker. */
+    bool write_sector_self_test();
     Summary summary();
 }

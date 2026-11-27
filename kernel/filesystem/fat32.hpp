@@ -6,6 +6,8 @@
 namespace FAT32
 {
     using SectorReader = bool (*)(uint64_t lba, uint8_t* destination);
+    using SectorWriter = bool (*)(uint64_t lba, const uint8_t* source);
+    using SectorFlusher = bool (*)();
     using DirectoryEntryVisitor = bool (*)(const char* name,
                                            bool is_directory,
                                            void* context);
@@ -60,6 +62,16 @@ namespace FAT32
     /* Enumerates root entries using valid ASCII LFNs or 8.3 aliases. */
     bool list_root_files(SectorReader read_sector, const Volume* volume,
                          DirectoryEntryVisitor visitor, void* context);
+
+    /*
+     * Replaces an existing file's bytes when its unchanged size is at most
+     * one sector. The operation flushes and verifies, and tries to restore the
+     * original sector if the update fails. It does not change FAT metadata.
+     */
+    bool overwrite_single_sector_file(
+        SectorReader read_sector, SectorWriter write_sector,
+        SectorFlusher flush, const Volume* volume, const char* path,
+        const uint8_t* contents, size_t size);
 
     /* Exposes root-level and nested FAT32 files through VFS, read-only. */
     bool attach_read_only_vfs(SectorReader read_sector,

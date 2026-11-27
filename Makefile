@@ -14,6 +14,12 @@ USER_CFLAGS:=$(CFLAGS) -mcmodel=large -fno-builtin -fno-stack-protector -fno-asy
 ifeq ($(IDT_SELF_TEST),1)
 CXXFLAGS += -DHEARTOS_IDT_SELF_TEST
 endif
+ifeq ($(AHCI_WRITE_SELF_TEST),1)
+CXXFLAGS += -DHEARTOS_AHCI_WRITE_SELF_TEST
+endif
+ifeq ($(FAT32_WRITE_SELF_TEST),1)
+CXXFLAGS += -DHEARTOS_FAT32_WRITE_SELF_TEST -DHEARTOS_AHCI_WRITE_SELF_TEST
+endif
 LDFLAGS:=-nostdlib -z max-page-size=0x1000 -T kernel/linker.ld
 
 OVMF_CODE?=/usr/share/OVMF/OVMF_CODE_4M.fd
