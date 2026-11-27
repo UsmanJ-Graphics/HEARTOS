@@ -80,7 +80,8 @@ namespace
                 if (component_length == 0 ||
                     (component_length == 1 && path[component_start] == '.') ||
                     (component_length == 2 && path[component_start] == '.' &&
-                     path[component_start + 1] == '.'))
+                     path[component_start + 1] == '.') ||
+                    path[index - 1] == ' ' || path[index - 1] == '.')
                 {
                     return false;
                 }
@@ -88,12 +89,10 @@ namespace
                 continue;
             }
 
-            const char ch = path[index];
-            if (ch == '\\' || ch == ' ')
-                return false;
-            if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-                  (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' ||
-                  ch == '-'))
+            const uint8_t ch = static_cast<uint8_t>(path[index]);
+            if (ch < 0x20 || ch > 0x7E || ch == '"' || ch == '*' ||
+                ch == ':' || ch == '<' || ch == '>' || ch == '?' ||
+                ch == '\\' || ch == '|')
                 return false;
         }
 
@@ -279,18 +278,19 @@ namespace
         size_t length = 0;
         while (length <= VFS::MAX_PATH_LENGTH && name[length] != '\0')
         {
-            const char character = name[length];
-            if (!((character >= 'a' && character <= 'z') ||
-                  (character >= 'A' && character <= 'Z') ||
-                  (character >= '0' && character <= '9') ||
-                  character == '.' || character == '_' || character == '-'))
+            const uint8_t character = static_cast<uint8_t>(name[length]);
+            if (character < 0x20 || character > 0x7E || character == '"' ||
+                character == '*' || character == '/' || character == ':' ||
+                character == '<' || character == '>' || character == '?' ||
+                character == '\\' || character == '|')
             {
                 state->invalid_entry = true;
                 return false;
             }
             ++length;
         }
-        if (length == 0 || length > VFS::MAX_PATH_LENGTH)
+        if (length == 0 || length > VFS::MAX_PATH_LENGTH ||
+            name[length - 1] == ' ' || name[length - 1] == '.')
         {
             state->invalid_entry = true;
             return false;

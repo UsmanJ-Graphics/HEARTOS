@@ -29,7 +29,7 @@ namespace
 
     struct Listing
     {
-        char names[64][13]{};
+        char names[64][VFS::MAX_PATH_LENGTH + 1]{};
         bool directories[64]{};
         size_t count = 0;
     };
@@ -39,7 +39,8 @@ namespace
         Listing* listing = static_cast<Listing*>(context);
         if (!name || !listing || listing->count >= 64)
             return false;
-        std::strncpy(listing->names[listing->count], name, 12);
+        std::strncpy(listing->names[listing->count], name,
+                     VFS::MAX_PATH_LENGTH);
         listing->directories[listing->count] = is_directory;
         ++listing->count;
         return true;
@@ -77,6 +78,9 @@ int main(int argc, char** argv)
 
     static const char nested_expected[] =
         "HeartOS nested FAT32 path read works.\r\n";
+    static const char long_name[] = "Long Notes File.txt";
+    static const char long_expected[] =
+        "HeartOS FAT32 long filename read works.\r\n";
     uint8_t nested_data[sizeof(nested_expected) - 1]{};
     size_t nested_size = 0;
     if (passed)
@@ -94,12 +98,18 @@ int main(int argc, char** argv)
     Listing fat_listing{};
     if (passed)
     {
-        passed = expect(FAT32::list_directory(read_sector, &volume, "/DOCS",
-                                              collect_entry, &fat_listing) &&
-                            fat_listing.count == 1 &&
+        const bool listed = FAT32::list_directory(
+            read_sector, &volume, "/DOCS", collect_entry, &fat_listing);
+        passed = expect(listed &&
+                            fat_listing.count == 3 &&
                             std::strcmp(fat_listing.names[0], "README.TXT") == 0 &&
-                            !fat_listing.directories[0],
-                        "nested FAT32 directory listing");
+                            !fat_listing.directories[0] &&
+                            std::strcmp(fat_listing.names[1], long_name) == 0 &&
+                            !fat_listing.directories[1] &&
+                            std::strcmp(fat_listing.names[2],
+                                        "BADCHE~1.TXT") == 0 &&
+                            !fat_listing.directories[2],
+                        "nested FAT32 listing prefers validated long names");
     }
 
     if (passed)
@@ -124,7 +134,8 @@ int main(int argc, char** argv)
     {
         const int64_t length = VFS::list_directory(
             "/docs", entries, sizeof(entries));
-        static const char expected_directory[] = "README.TXT\0";
+        static const char expected_directory[] =
+            "README.TXT\0Long Notes File.txt\0BADCHE~1.TXT\0";
         passed = expect(length == sizeof(expected_directory) - 1 &&
                             std::memcmp(entries, expected_directory,
                                         sizeof(expected_directory) - 1) == 0,
@@ -157,6 +168,63 @@ int main(int argc, char** argv)
     }
     if (passed)
     {
+        handle = 0;
+        passed = expect(VFS::open("/DOCS/Long Notes File.txt", VFS::READ,
+                                  &handle) == 0,
+                        "open nested FAT32 long filename");
+    }
+    if (passed)
+    {
+        uint8_t received[sizeof(long_expected) - 1]{};
+        passed = expect(VFS::read(handle, received, sizeof(received)) ==
+                            static_cast<int64_t>(sizeof(received)) &&
+                            std::memcmp(received, long_expected,
+                                        sizeof(received)) == 0,
+                        "read nested FAT32 long filename");
+        VFS::close(handle);
+    }
+    if (passed)
+    {
+        handle = 0;
+        passed = expect(VFS::open("/docs/longno~1.txt", VFS::READ,
+                                  &handle) == 0,
+                        "open the 8.3 alias when an LFN is present");
+        if (passed)
+        {
+            uint8_t received[sizeof(long_expected) - 1]{};
+            passed = expect(VFS::read(handle, received, sizeof(received)) ==
+                                static_cast<int64_t>(sizeof(received)) &&
+                                std::memcmp(received, long_expected,
+                                            sizeof(received)) == 0,
+                            "read through the 8.3 alias");
+            VFS::close(handle);
+        }
+    }
+    if (passed)
+    {
+        handle = 0;
+        passed = expect(VFS::open("/DOCS/Bad Checksum.txt", VFS::READ,
+                                  &handle) == -2,
+                        "reject a long name with a bad short-name checksum");
+    }
+    if (passed)
+    {
+        handle = 0;
+        passed = expect(VFS::open("/DOCS/BADCHE~1.TXT", VFS::READ,
+                                  &handle) == 0,
+                        "retain the short alias after an invalid LFN");
+        if (passed)
+            VFS::close(handle);
+    }
+    if (passed)
+    {
+        handle = 0;
+        passed = expect(VFS::open("/DOCS/Long Notes File.txt",
+                                  VFS::READ | VFS::WRITE, &handle) == -13,
+                        "reject writes through the long filename");
+    }
+    if (passed)
+    {
         passed = expect(VFS::open("/DOCS/NEW.TXT",
                                   VFS::READ | VFS::WRITE | VFS::CREATE,
                                   &handle) == -2,
@@ -166,6 +234,6 @@ int main(int argc, char** argv)
     std::fclose(disk_image);
     if (!passed)
         return 1;
-    std::puts("PASS: nested read-only FAT32 paths, listings, and write rejection");
+    std::puts("PASS: FAT32 paths, validated LFNs, alias fallback, and read-only policy");
     return 0;
 }

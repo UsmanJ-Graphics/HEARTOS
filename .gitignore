@@ -3,5 +3,6 @@ build/
 *.bin
 *.elf
 *.o
+__pycache__/
 docs/
 HeartOS_Progress_Review.docx

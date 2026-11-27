@@ -9,6 +9,10 @@ namespace
     constexpr uint32_t FAT32_EOC_MIN = 0x0FFFFFF8U;
     constexpr uint32_t FAT32_BAD_CLUSTER = 0x0FFFFFF7U;
     constexpr uint32_t FAT32_MASK = 0x0FFFFFFFU;
+    constexpr uint32_t FAT32_LFN_ENTRY_COUNT = 20;
+    constexpr uint32_t FAT32_LFN_UNITS_PER_ENTRY = 13;
+    constexpr uint32_t FAT32_LFN_MAX_UNITS =
+        FAT32_LFN_ENTRY_COUNT * FAT32_LFN_UNITS_PER_ENTRY;
 
     FAT32::SectorReader vfs_sector_reader = nullptr;
     FAT32::Volume vfs_volume{};
@@ -174,18 +178,226 @@ namespace
         Error
     };
 
+    struct LongFileNameState
+    {
+        bool active;
+        bool valid;
+        bool complete;
+        uint8_t checksum;
+        uint8_t expected_order;
+        uint8_t entry_count;
+        uint16_t characters[FAT32_LFN_MAX_UNITS];
+    };
+
+    static void reset_long_file_name(LongFileNameState* state)
+    {
+        if (!state)
+            return;
+        state->active = false;
+        state->valid = false;
+        state->complete = false;
+        state->checksum = 0;
+        state->expected_order = 0;
+        state->entry_count = 0;
+    }
+
+    static void consume_long_file_name_entry(const uint8_t* entry,
+                                             LongFileNameState* state)
+    {
+        if (!entry || !state)
+            return;
+
+        const uint8_t order = entry[0];
+        const uint8_t ordinal = order & 0x1FU;
+        const bool is_last = (order & 0x40U) != 0;
+        if (is_last)
+        {
+            reset_long_file_name(state);
+            state->active = true;
+            state->valid = (order & 0xA0U) == 0 && ordinal >= 1 &&
+                           ordinal <= FAT32_LFN_ENTRY_COUNT &&
+                           entry[11] == 0x0F && entry[12] == 0 &&
+                           entry[26] == 0 && entry[27] == 0;
+            state->checksum = entry[13];
+            state->expected_order = ordinal;
+            state->entry_count = ordinal;
+        }
+
+        if (!state->active)
+            return;
+        if (!state->valid)
+            return;
+
+        if ((!is_last && (order & 0xE0U) != 0) || entry[11] != 0x0F ||
+            entry[12] != 0 || entry[13] != state->checksum ||
+            entry[26] != 0 || entry[27] != 0 ||
+            ordinal != state->expected_order)
+        {
+            state->valid = false;
+            return;
+        }
+
+        static const uint8_t character_offsets[FAT32_LFN_UNITS_PER_ENTRY] = {
+            1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30
+        };
+        const uint32_t base =
+            static_cast<uint32_t>(ordinal - 1) * FAT32_LFN_UNITS_PER_ENTRY;
+        for (uint32_t index = 0; index < FAT32_LFN_UNITS_PER_ENTRY; ++index)
+        {
+            state->characters[base + index] = read_le16(
+                entry + character_offsets[index]);
+        }
+
+        --state->expected_order;
+        if (state->expected_order == 0)
+            state->complete = true;
+    }
+
+    static uint8_t short_name_checksum(const uint8_t* entry)
+    {
+        uint8_t checksum = 0;
+        for (uint32_t index = 0; index < 11; ++index)
+        {
+            checksum = static_cast<uint8_t>(
+                ((checksum & 1U) ? 0x80U : 0U) + (checksum >> 1) +
+                entry[index]);
+        }
+        return checksum;
+    }
+
+    static bool valid_long_file_name_character(uint16_t character)
+    {
+        if (character < 0x20 || character > 0x7E)
+            return false;
+        switch (character)
+        {
+            case '"': case '*': case '/': case ':': case '<':
+            case '>': case '?': case '\\': case '|':
+                return false;
+            default:
+                return true;
+        }
+    }
+
+    static bool format_long_file_name(const uint8_t* short_entry,
+                                      const LongFileNameState* state,
+                                      char* name, size_t capacity)
+    {
+        if (!short_entry || !state || !name || !state->active ||
+            !state->valid || !state->complete || capacity == 0 ||
+            state->checksum != short_name_checksum(short_entry))
+        {
+            return false;
+        }
+
+        const uint32_t unit_count =
+            static_cast<uint32_t>(state->entry_count) *
+            FAT32_LFN_UNITS_PER_ENTRY;
+        size_t output_index = 0;
+        bool terminated = false;
+        for (uint32_t index = 0; index < unit_count; ++index)
+        {
+            const uint16_t character = state->characters[index];
+            if (terminated)
+            {
+                if (character != 0xFFFF)
+                    return false;
+                continue;
+            }
+            if (character == 0)
+            {
+                terminated = true;
+                continue;
+            }
+            if (character == 0xFFFF ||
+                !valid_long_file_name_character(character) ||
+                output_index >= VFS::MAX_PATH_LENGTH ||
+                output_index + 1 >= capacity)
+            {
+                return false;
+            }
+            name[output_index++] = static_cast<char>(character);
+        }
+
+        if (output_index == 0 || name[output_index - 1] == ' ' ||
+            name[output_index - 1] == '.' ||
+            (output_index == 1 && name[0] == '.') ||
+            (output_index == 2 && name[0] == '.' && name[1] == '.'))
+        {
+            return false;
+        }
+        name[output_index] = '\0';
+        return true;
+    }
+
+    static char ascii_lower(char character)
+    {
+        if (character >= 'A' && character <= 'Z')
+            return static_cast<char>(character - 'A' + 'a');
+        return character;
+    }
+
+    static bool valid_path_component(const char* component, size_t length)
+    {
+        if (!component || length == 0 || length > VFS::MAX_PATH_LENGTH ||
+            (length == 1 && component[0] == '.') ||
+            (length == 2 && component[0] == '.' && component[1] == '.') ||
+            component[length - 1] == ' ' || component[length - 1] == '.')
+        {
+            return false;
+        }
+
+        for (size_t index = 0; index < length; ++index)
+        {
+            const uint8_t character = static_cast<uint8_t>(component[index]);
+            if (character < 0x20 || character > 0x7E || character == '"' ||
+                character == '*' || character == '/' || character == ':' ||
+                character == '<' || character == '>' || character == '?' ||
+                character == '\\' || character == '|')
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static bool long_file_name_matches(const uint8_t* short_entry,
+                                       const LongFileNameState* state,
+                                       const char* component,
+                                       size_t component_length)
+    {
+        char long_name[VFS::MAX_PATH_LENGTH + 1];
+        if (!component || !format_long_file_name(
+                              short_entry, state, long_name,
+                              sizeof(long_name)))
+        {
+            return false;
+        }
+
+        size_t index = 0;
+        while (index < component_length && long_name[index] != '\0' &&
+               ascii_lower(component[index]) == ascii_lower(long_name[index]))
+        {
+            ++index;
+        }
+        return index == component_length && long_name[index] == '\0';
+    }
+
     static EntryLookupResult find_directory_entry(
         FAT32::SectorReader read_sector, const FAT32::Volume* volume,
         uint32_t directory_cluster, const char name_83[11],
+        const char* component, size_t component_length,
         DirectoryEntry* result)
     {
-        if (!result || !name_83 || !volume || !volume->mounted ||
+        if (!result || (!name_83 && !component) || !volume || !volume->mounted ||
             !valid_cluster(volume, directory_cluster))
         {
             return EntryLookupResult::Error;
         }
 
         uint32_t cluster = directory_cluster;
+        LongFileNameState long_name_state{};
+        reset_long_file_name(&long_name_state);
         for (uint32_t chain_length = 0;
              chain_length < volume->cluster_count;
              ++chain_length)
@@ -212,14 +424,24 @@ namespace
                     const uint8_t* const entry = sector + offset;
                     if (entry[0] == 0)
                         return EntryLookupResult::NotFound;
-                    if (entry[0] == 0xE5 || entry[11] == 0x0F ||
-                        (entry[11] & 0x08U) != 0)
+                    if (entry[0] == 0xE5)
                     {
+                        reset_long_file_name(&long_name_state);
+                        continue;
+                    }
+                    if (entry[11] == 0x0F)
+                    {
+                        consume_long_file_name_entry(entry, &long_name_state);
+                        continue;
+                    }
+                    if ((entry[11] & 0x08U) != 0)
+                    {
+                        reset_long_file_name(&long_name_state);
                         continue;
                     }
 
-                    bool matches = true;
-                    for (uint32_t index = 0; index < 11; ++index)
+                    bool matches = entry[0] != '.' && name_83;
+                    for (uint32_t index = 0; matches && index < 11; ++index)
                     {
                         if (entry[index] !=
                             static_cast<uint8_t>(name_83[index]))
@@ -228,6 +450,13 @@ namespace
                             break;
                         }
                     }
+                    if (!matches && entry[0] != '.' && component)
+                    {
+                        matches = long_file_name_matches(
+                            entry, &long_name_state, component,
+                            component_length);
+                    }
+                    reset_long_file_name(&long_name_state);
                     if (matches)
                     {
                         result->first_cluster =
@@ -277,7 +506,7 @@ namespace
             const bool valid_character =
                 (character >= 'A' && character <= 'Z') ||
                 (character >= '0' && character <= '9') ||
-                character == '_' || character == '-';
+                character == '_' || character == '-' || character == '~';
             if (!valid_character)
                 return false;
             name[output_index++] = character;
@@ -291,7 +520,7 @@ namespace
                 const bool valid_character =
                     (character >= 'A' && character <= 'Z') ||
                     (character >= '0' && character <= '9') ||
-                    character == '_' || character == '-';
+                    character == '_' || character == '-' || character == '~';
                 if (!valid_character)
                     return false;
                 name[output_index++] = character;
@@ -326,7 +555,8 @@ namespace
                 character = static_cast<char>(character - 'a' + 'A');
             const bool valid = (character >= 'A' && character <= 'Z') ||
                                (character >= '0' && character <= '9') ||
-                               character == '_' || character == '-';
+                               character == '_' || character == '-' ||
+                               character == '~';
             if (!valid)
                 return false;
 
@@ -370,13 +600,17 @@ namespace
                 ++end;
             const size_t component_length =
                 static_cast<size_t>(end - component);
-            char name_83[11];
-            if (!parse_short_component(component, component_length, name_83))
+            if (!valid_path_component(component, component_length))
                 return EntryLookupResult::NotFound;
+            char name_83[11];
+            const char* short_name =
+                parse_short_component(component, component_length, name_83)
+                    ? name_83 : nullptr;
 
             DirectoryEntry entry{};
             const EntryLookupResult lookup = find_directory_entry(
-                read_sector, volume, directory_cluster, name_83, &entry);
+                read_sector, volume, directory_cluster, short_name, component,
+                component_length, &entry);
             if (lookup != EntryLookupResult::Found)
                 return lookup;
 
@@ -488,6 +722,8 @@ namespace
         void* context)
     {
         uint32_t cluster = directory_cluster;
+        LongFileNameState long_name_state{};
+        reset_long_file_name(&long_name_state);
         for (uint32_t chain_length = 0;
              chain_length < volume->cluster_count; ++chain_length)
         {
@@ -510,14 +746,31 @@ namespace
                     const uint8_t* const entry = sector + offset;
                     if (entry[0] == 0)
                         return true;
-                    if (entry[0] == 0xE5 || entry[11] == 0x0F ||
-                        (entry[11] & 0x08U) != 0 || entry[0] == '.')
+                    if (entry[0] == 0xE5)
                     {
+                        reset_long_file_name(&long_name_state);
                         continue;
                     }
-                    char name[13];
-                    if (!format_short_name(entry, name, sizeof(name)))
+                    if (entry[11] == 0x0F)
+                    {
+                        consume_long_file_name_entry(entry, &long_name_state);
                         continue;
+                    }
+                    if ((entry[11] & 0x08U) != 0 || entry[0] == '.')
+                    {
+                        reset_long_file_name(&long_name_state);
+                        continue;
+                    }
+
+                    char name[VFS::MAX_PATH_LENGTH + 1];
+                    if (!format_long_file_name(entry, &long_name_state, name,
+                                               sizeof(name)) &&
+                        !format_short_name(entry, name, sizeof(name)))
+                    {
+                        reset_long_file_name(&long_name_state);
+                        continue;
+                    }
+                    reset_long_file_name(&long_name_state);
                     if (!visitor(name, (entry[11] & 0x10U) != 0, context))
                         return false;
                 }
@@ -694,7 +947,8 @@ namespace FAT32
 
         DirectoryEntry file{};
         const EntryLookupResult lookup = find_directory_entry(
-            read_sector, volume, volume->root_cluster, name_83, &file);
+            read_sector, volume, volume->root_cluster, name_83, nullptr, 0,
+            &file);
         if (lookup == EntryLookupResult::NotFound)
             return FileReadResult::NotFound;
         if (lookup == EntryLookupResult::Error)

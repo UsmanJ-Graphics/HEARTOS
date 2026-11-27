@@ -6,12 +6,18 @@ contain multiple simple components, but creating files below the root is not
 supported yet.
 
 The FAT32 driver mounts the disposable QEMU test partition read-only and exposes
-root and nested 8.3 files to VFS on demand. Path lookup is case-insensitive.
+root and nested files to VFS on demand. Path lookup is case-insensitive and
+supports validated printable-ASCII FAT long names as well as 8.3 aliases.
 `Hls` lists the root; `Hls DOCS` lists a directory; and `Hcat DOCS/README.TXT`
-reads a nested file. Directory names end in `/`. VFS caches disk reads in RAM
+reads a nested file. Long names with spaces can be listed and opened, for
+example `Hcat DOCS/Long Notes File.txt`. The LFN sequence order and short-name
+checksum must validate; otherwise the driver falls back to the 8.3 alias.
+Directory names end in `/`. VFS caches disk reads in RAM
 without duplicating them in listings. Writes to disk-backed files are rejected,
 and new RAM files are still root-only. The kernel does not write disk sectors.
-Long file names are skipped; paths use short 8.3 names.
+Unicode LFN characters are not decoded yet; names that exceed the current
+31-byte path limit or contain unsupported characters remain accessible by
+their 8.3 alias.
 
 The kernel API supports create/open, bounded read and write, seek, truncate,
 and close. Handles include a generation so using one after close is rejected.
@@ -24,7 +30,8 @@ interrupts while updating shared filesystem state; this is intended for the
 current single-core kernel and is not an SMP lock. Disk reads happen outside
 that critical section and the loaded contents are cached in RAM. Errors use
 negative errno-style values. RAM file contents are lost on reboot. Persistent
-disk writes, creating directories, and long file names are future work.
+disk writes and creating directories are future work. Unicode long names and
+names longer than the current path limit are not yet exposed through the shell.
 
 Boot self-tests check create/write/read including a zero byte, independent
 open offsets, EOF behavior, access errors, invalid paths, stale handles,

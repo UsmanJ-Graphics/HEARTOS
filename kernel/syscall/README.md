@@ -38,6 +38,7 @@ self-test also uses a private completion number to leave its test routine;
 that number is not part of the user ABI.
 
 Process exit is available through syscall 2. File paths can read root or nested
-read-only FAT32 8.3 files through the VFS. File creation remains root-only and
-RAM-backed; the kernel does not write to disk. A filesystem-based program loader
-is not implemented yet.
+read-only FAT32 files through the VFS using an 8.3 alias or validated
+printable-ASCII long name. File creation remains root-only and RAM-backed; the
+kernel does not write to disk. A filesystem-based program loader is not
+implemented yet.

@@ -39,7 +39,7 @@ namespace FAT32
                uint64_t partition_start_lba,
                uint64_t partition_sector_count, Volume* volume);
 
-    /* Finds a root-level uppercase, space-padded 8.3 name. */
+    /* Finds a root-level uppercase, space-padded 8.3 short name. */
     bool read_root_file(SectorReader read_sector, const Volume* volume,
                         const char name_83[11], uint8_t* destination,
                         size_t destination_capacity, size_t* bytes_read);
@@ -47,21 +47,21 @@ namespace FAT32
         SectorReader read_sector, const Volume* volume,
         const char name_83[11], uint8_t* destination,
         size_t destination_capacity, size_t* bytes_read);
-    /* Reads a case-insensitive absolute path of short 8.3 components. */
+    /* Reads a case-insensitive absolute FAT32 path (8.3 or ASCII LFN). */
     FileReadResult read_file_result(
         SectorReader read_sector, const Volume* volume, const char* path,
         uint8_t* destination, size_t destination_capacity, size_t* bytes_read);
 
-    /* Lists one directory; returned names use printable 8.3 format. */
+    /* Lists one directory; valid ASCII LFNs are preferred over 8.3 aliases. */
     bool list_directory(SectorReader read_sector, const Volume* volume,
                         const char* path, DirectoryEntryVisitor visitor,
                         void* context);
 
-    /* Enumerates root entries using printable 8.3 names. */
+    /* Enumerates root entries using valid ASCII LFNs or 8.3 aliases. */
     bool list_root_files(SectorReader read_sector, const Volume* volume,
                          DirectoryEntryVisitor visitor, void* context);
 
-    /* Exposes root-level and nested 8.3 files through VFS, read-only. */
+    /* Exposes root-level and nested FAT32 files through VFS, read-only. */
     bool attach_read_only_vfs(SectorReader read_sector,
                               const Volume* volume);
 }

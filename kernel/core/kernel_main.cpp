@@ -555,18 +555,75 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                 else
                                     Log::error("Nested read-only FAT32 VFS file self-test failed.");
 
-                                char nested_names[32];
-                                const char nested_name[] = "README.TXT";
+                                const char long_name_expected[] =
+                                    "HeartOS FAT32 long filename read works.\r\n";
+                                uint8_t long_name_data[
+                                    sizeof(long_name_expected) - 1];
+                                VFS::Handle long_name_handle = 0;
+                                bool long_name_test_passed =
+                                    VFS::open("/DOCS/Long Notes File.txt",
+                                              VFS::READ,
+                                              &long_name_handle) == 0 &&
+                                    VFS::read(long_name_handle,
+                                              long_name_data,
+                                              sizeof(long_name_data)) ==
+                                        static_cast<int64_t>(
+                                            sizeof(long_name_data));
+                                for (size_t index = 0;
+                                     long_name_test_passed &&
+                                         index < sizeof(long_name_data);
+                                     ++index)
+                                {
+                                    long_name_test_passed =
+                                        long_name_data[index] ==
+                                        static_cast<uint8_t>(
+                                            long_name_expected[index]);
+                                }
+                                if (long_name_handle)
+                                {
+                                    long_name_test_passed =
+                                        VFS::close(long_name_handle) == 0 &&
+                                        long_name_test_passed;
+                                }
+                                if (long_name_test_passed)
+                                    Log::info("FAT32 long filename read self-test passed.");
+                                else
+                                    Log::error("FAT32 long filename read self-test failed.");
+
+                                VFS::Handle bad_lfn_handle = 0;
+                                bool lfn_fallback_test_passed =
+                                    VFS::open("/DOCS/Bad Checksum.txt",
+                                              VFS::READ,
+                                              &bad_lfn_handle) == -2 &&
+                                    VFS::open("/DOCS/BADCHE~1.TXT",
+                                              VFS::READ,
+                                              &bad_lfn_handle) == 0;
+                                if (bad_lfn_handle)
+                                {
+                                    lfn_fallback_test_passed =
+                                        VFS::close(bad_lfn_handle) == 0 &&
+                                        lfn_fallback_test_passed;
+                                }
+                                if (lfn_fallback_test_passed)
+                                    Log::info("FAT32 invalid LFN alias fallback self-test passed.");
+                                else
+                                    Log::error("FAT32 invalid LFN alias fallback self-test failed.");
+
+                                char nested_names[64];
+                                const char nested_name[] =
+                                    "README.TXT\0Long Notes File.txt\0BADCHE~1.TXT\0";
+                                constexpr size_t nested_name_length =
+                                    sizeof(nested_name) - 1;
                                 const int64_t nested_listed_bytes =
                                     VFS::list_directory("/DOCS", nested_names,
                                                         sizeof(nested_names));
                                 bool nested_listing_test_passed =
                                     nested_listed_bytes ==
                                         static_cast<int64_t>(
-                                            sizeof(nested_name));
+                                            nested_name_length);
                                 for (size_t index = 0;
                                      nested_listing_test_passed &&
-                                         index < sizeof(nested_name);
+                                         index < nested_name_length;
                                      ++index)
                                 {
                                     nested_listing_test_passed =

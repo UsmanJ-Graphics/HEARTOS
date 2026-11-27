@@ -21,6 +21,7 @@ FAT32_SIZE_SECTORS = 1024
 TEST_FILE_PHRASE = b"HeartOS disk-backed FAT32 read works.\r\n"
 TEST_FILE_CONTENT = TEST_FILE_PHRASE * 16
 NESTED_FILE_CONTENT = b"HeartOS nested FAT32 path read works.\r\n"
+LONG_NAME_CONTENT = b"HeartOS FAT32 long filename read works.\r\n"
 
 
 def make_header(current_lba: int, backup_lba: int, entries_lba: int,
@@ -58,6 +59,38 @@ def make_directory_entry(name: bytes, attributes: int,
     struct.pack_into("<H", entry, 26, first_cluster & 0xFFFF)
     struct.pack_into("<I", entry, 28, size)
     return bytes(entry)
+
+
+def make_long_name_entries(name: str, short_name: bytes):
+    if len(short_name) != 11:
+        raise ValueError("short FAT alias must contain exactly 11 bytes")
+    characters = list(name.encode("utf-16le"))
+    units = [characters[index] | (characters[index + 1] << 8)
+             for index in range(0, len(characters), 2)]
+    if len(units) > 255:
+        raise ValueError("FAT32 long filename exceeds 255 UTF-16 units")
+    if len(units) % 13:
+        units.append(0)
+    units.extend([0xFFFF] * ((13 - len(units) % 13) % 13))
+    count = len(units) // 13
+
+    checksum = 0
+    for character in short_name:
+        checksum = (((checksum & 1) << 7) + (checksum >> 1) + character) & 0xFF
+
+    offsets = (1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30)
+    entries = []
+    for ordinal in range(count, 0, -1):
+        entry = bytearray(32)
+        entry[0] = ordinal | (0x40 if ordinal == count else 0)
+        entry[11] = 0x0F
+        entry[12] = 0
+        entry[13] = checksum
+        for index, offset in enumerate(offsets):
+            unit = units[(ordinal - 1) * 13 + index]
+            struct.pack_into("<H", entry, offset, unit)
+        entries.append(bytes(entry))
+    return entries
 
 
 def main() -> None:
@@ -137,6 +170,7 @@ def main() -> None:
     struct.pack_into("<I", fat, 4 * 4, 0x0FFFFFFF)
     struct.pack_into("<I", fat, 5 * 4, 0x0FFFFFFF)
     struct.pack_into("<I", fat, 6 * 4, 0x0FFFFFFF)
+    struct.pack_into("<I", fat, 7 * 4, 0x0FFFFFFF)
 
     root_directory = bytearray(SECTOR_SIZE)
     root_directory[0:32] = make_directory_entry(
@@ -149,6 +183,29 @@ def main() -> None:
     docs_directory[32:64] = make_directory_entry(b"..         ", 0x10, 2)
     docs_directory[64:96] = make_directory_entry(
         b"README  TXT", 0x20, 6, len(NESTED_FILE_CONTENT)
+    )
+    long_name = "Long Notes File.txt"
+    long_short_name = b"LONGNO~1TXT"
+    lfn_entries = make_long_name_entries(long_name, long_short_name)
+    offset = 96
+    for lfn_entry in lfn_entries:
+        docs_directory[offset:offset + 32] = lfn_entry
+        offset += 32
+    docs_directory[offset:offset + 32] = make_directory_entry(
+        long_short_name, 0x20, 7, len(LONG_NAME_CONTENT)
+    )
+    offset += 32
+    bad_long_short_name = b"BADCHE~1TXT"
+    bad_lfn_entries = make_long_name_entries(
+        "Bad Checksum.txt", bad_long_short_name
+    )
+    bad_lfn_entries[0] = bytearray(bad_lfn_entries[0])
+    bad_lfn_entries[0][13] ^= 0x55
+    for lfn_entry in bad_lfn_entries:
+        docs_directory[offset:offset + 32] = lfn_entry
+        offset += 32
+    docs_directory[offset:offset + 32] = make_directory_entry(
+        bad_long_short_name, 0x20, 7, len(LONG_NAME_CONTENT)
     )
 
     first_fat_lba = PARTITION_START + FAT32_RESERVED_SECTORS
@@ -188,11 +245,13 @@ def main() -> None:
         image.write(docs_directory)
         image.seek((first_data_lba + 4) * SECTOR_SIZE)
         image.write(NESTED_FILE_CONTENT)
+        image.seek((first_data_lba + 5) * SECTOR_SIZE)
+        image.write(LONG_NAME_CONTENT)
         image.seek((first_data_lba + 1) * SECTOR_SIZE)
         image.write(TEST_FILE_CONTENT[:SECTOR_SIZE])
         image.write(TEST_FILE_CONTENT[SECTOR_SIZE:])
 
-    print(f"Created {image_path} with HELLO.TXT and DOCS/README.TXT.")
+    print(f"Created {image_path} with HELLO.TXT and FAT32 directory fixtures.")
 
 
 if __name__ == "__main__":
