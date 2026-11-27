@@ -646,13 +646,16 @@ namespace VFS
             return true;
         }
         File& file = files[index];
-        if (!file.read_only || file.size != size)
+        if (!file.read_only || size > 512)
         {
             restore_interrupts(interrupt_flags);
             return false;
         }
         for (size_t byte = 0; byte < size; ++byte)
             file.bytes[byte] = contents[byte];
+        for (size_t byte = size; byte < file.size; ++byte)
+            file.bytes[byte] = 0;
+        file.size = size;
         restore_interrupts(interrupt_flags);
         return true;
     }

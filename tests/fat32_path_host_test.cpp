@@ -17,6 +17,7 @@ namespace
     size_t sector_write_count = 0;
     size_t sector_flush_count = 0;
     uint64_t last_written_lba = UINT64_MAX;
+    uint64_t written_lbas[64]{};
     bool fail_next_write_partially = false;
     bool fail_next_flush = false;
 
@@ -43,6 +44,8 @@ namespace
             return false;
         ++sector_write_count;
         last_written_lba = lba;
+        if (sector_write_count <= 64)
+            written_lbas[sector_write_count - 1] = lba;
         if (fail_next_write_partially)
         {
             fail_next_write_partially = false;
@@ -158,14 +161,18 @@ int main(int argc, char** argv)
     {
         uint8_t too_large[513]{};
         passed = expect(
-            !FAT32::overwrite_single_sector_file(
-                read_sector, write_sector, flush_disk, &volume, "/RWTEST.TXT",
-                write_modified, sizeof(write_modified) - 2) &&
                 !FAT32::overwrite_single_sector_file(
                     read_sector, write_sector, flush_disk, &volume, "/RWTEST.TXT",
-                    too_large, sizeof(too_large)) &&
+                    write_modified, 0) &&
+                !FAT32::overwrite_single_sector_file(
+                    read_sector, write_sector, flush_disk, &volume,
+                    "/MISSING.TXT", write_modified,
+                    sizeof(write_modified) - 1) &&
+                !FAT32::overwrite_single_sector_file(
+                    read_sector, write_sector, flush_disk, &volume,
+                    "/RWTEST.TXT", too_large, sizeof(too_large)) &&
                 sector_write_count == 0 && sector_flush_count == 0,
-            "reject size-changing and multi-sector FAT32 overwrites");
+            "reject empty, missing-file, and multi-sector FAT32 writes");
     }
     if (passed)
     {
@@ -173,9 +180,10 @@ int main(int argc, char** argv)
             FAT32::overwrite_single_sector_file(
                 read_sector, write_sector, flush_disk, &volume, "/RWTEST.TXT",
                 write_modified, sizeof(write_modified) - 1) &&
-                sector_write_count == 1 && sector_flush_count == 1 &&
-                last_written_lba == PARTITION_START + 32 + 1024 * 2 + 6,
-            "overwrite one existing FAT32 file data sector only");
+                sector_write_count == 2 && sector_flush_count == 2 &&
+                written_lbas[0] == PARTITION_START + 32 + 1024 * 2 + 6 &&
+                written_lbas[1] == PARTITION_START + 32 + 1024 * 2,
+            "overwrite data and size metadata in the FAT32 file");
     }
     if (passed)
     {
@@ -197,9 +205,10 @@ int main(int argc, char** argv)
             FAT32::overwrite_single_sector_file(
                 read_sector, write_sector, flush_disk, &volume, "/RWTEST.TXT",
                 write_original, sizeof(write_original) - 1) &&
-                sector_write_count == 2 && sector_flush_count == 2 &&
-                last_written_lba == PARTITION_START + 32 + 1024 * 2 + 6,
-            "restore FAT32 write fixture with one data-sector write");
+                sector_write_count == 4 && sector_flush_count == 4 &&
+                written_lbas[2] == PARTITION_START + 32 + 1024 * 2 + 6 &&
+                written_lbas[3] == PARTITION_START + 32 + 1024 * 2,
+            "restore FAT32 write fixture and directory size");
     }
     if (passed)
     {
@@ -217,6 +226,33 @@ int main(int argc, char** argv)
     }
     if (passed)
     {
+        static const uint8_t shorter_contents[] = "shorter file";
+        passed = expect(
+            FAT32::overwrite_single_sector_file(
+                read_sector, write_sector, flush_disk, &volume, "/RWTEST.TXT",
+                shorter_contents, sizeof(shorter_contents) - 1),
+            "shrink an existing FAT32 file within its current sector");
+        write_file_size = 0;
+        std::memset(write_file_data, 0, sizeof(write_file_data));
+        passed = expect(passed &&
+                            FAT32::read_file_result(
+                                read_sector, &volume, "/RWTEST.TXT",
+                                write_file_data, sizeof(write_file_data),
+                                &write_file_size) ==
+                                FAT32::FileReadResult::Loaded &&
+                            write_file_size == sizeof(shorter_contents) - 1 &&
+                            std::memcmp(write_file_data, shorter_contents,
+                                        sizeof(shorter_contents) - 1) == 0,
+                        "read a FAT32 file after its size shrinks");
+        passed = expect(
+            passed && FAT32::overwrite_single_sector_file(
+                          read_sector, write_sector, flush_disk, &volume,
+                          "/RWTEST.TXT", write_original,
+                          sizeof(write_original) - 1),
+            "restore a shortened FAT32 file to its original size");
+    }
+    if (passed)
+    {
         fail_next_write_partially = true;
         const size_t writes_before_failure = sector_write_count;
         const size_t flushes_before_failure = sector_flush_count;
@@ -228,8 +264,8 @@ int main(int argc, char** argv)
         std::memset(write_file_data, 0, sizeof(write_file_data));
         passed = expect(
             failed_write_reported &&
-                sector_write_count == writes_before_failure + 2 &&
-                sector_flush_count == flushes_before_failure + 1 &&
+                sector_write_count == writes_before_failure + 3 &&
+                sector_flush_count == flushes_before_failure + 2 &&
                 FAT32::read_file_result(read_sector, &volume, "/RWTEST.TXT",
                                         write_file_data,
                                         sizeof(write_file_data),
@@ -253,8 +289,8 @@ int main(int argc, char** argv)
         std::memset(write_file_data, 0, sizeof(write_file_data));
         passed = expect(
             failed_flush_reported &&
-                sector_write_count == writes_before_failure + 2 &&
-                sector_flush_count == flushes_before_failure + 1 &&
+                sector_write_count == writes_before_failure + 3 &&
+                sector_flush_count == flushes_before_failure + 2 &&
                 FAT32::read_file_result(read_sector, &volume, "/RWTEST.TXT",
                                         write_file_data,
                                         sizeof(write_file_data),
@@ -311,6 +347,7 @@ int main(int argc, char** argv)
 
     if (passed)
     {
+        static const uint8_t cache_short[] = "cached resize";
         VFS::Handle cached_write_file = 0;
         uint8_t cached_contents[sizeof(write_original)]{};
         passed = expect(
@@ -327,12 +364,12 @@ int main(int argc, char** argv)
         const bool disk_updated = passed &&
             FAT32::overwrite_single_sector_file(
                 read_sector, write_sector, flush_disk, &volume, "/RWTEST.TXT",
-                write_modified, sizeof(write_modified) - 1);
+                cache_short, sizeof(cache_short) - 1);
         passed = expect(disk_updated &&
                             VFS::refresh_read_only_file(
-                                "/RWTEST.TXT", write_modified,
-                                sizeof(write_modified) - 1),
-                        "refresh VFS cache after guarded overwrite");
+                                "/RWTEST.TXT", cache_short,
+                                sizeof(cache_short) - 1),
+                        "refresh VFS cache after guarded resize");
 
         cached_write_file = 0;
         std::memset(cached_contents, 0, sizeof(cached_contents));
@@ -340,9 +377,9 @@ int main(int argc, char** argv)
             VFS::open("/RWTEST.TXT", VFS::READ, &cached_write_file) == 0 &&
             VFS::read(cached_write_file, cached_contents,
                       sizeof(cached_contents)) ==
-                static_cast<int64_t>(sizeof(write_modified) - 1) &&
-            std::memcmp(cached_contents, write_modified,
-                        sizeof(write_modified) - 1) == 0;
+                static_cast<int64_t>(sizeof(cache_short) - 1) &&
+            std::memcmp(cached_contents, cache_short,
+                        sizeof(cache_short) - 1) == 0;
         if (cached_write_file)
             VFS::close(cached_write_file);
 

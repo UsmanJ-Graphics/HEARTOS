@@ -183,6 +183,8 @@ namespace
         uint32_t first_cluster;
         uint32_t size;
         uint8_t attributes;
+        uint64_t sector_lba;
+        uint32_t sector_offset;
     };
 
     enum class EntryLookupResult
@@ -479,6 +481,9 @@ namespace
                         result->first_cluster &= FAT32_MASK;
                         result->size = read_le32(entry + 28);
                         result->attributes = entry[11];
+                        result->sector_lba = volume->partition_start_lba +
+                                             relative_lba;
+                        result->sector_offset = offset;
                         return EntryLookupResult::Found;
                     }
                 }
@@ -1009,7 +1014,7 @@ namespace FAT32
         DirectoryEntry file{};
         if (find_path_entry(read_sector, volume, path, &file) !=
                 EntryLookupResult::Found ||
-            (file.attributes & (0x10U | 0x01U)) != 0 || file.size != size ||
+            (file.attributes & (0x10U | 0x01U)) != 0 || file.size > SECTOR_SIZE ||
             !valid_cluster(volume, file.first_cluster))
         {
             return false;
@@ -1031,27 +1036,63 @@ namespace FAT32
 
         const uint64_t absolute_lba = volume->partition_start_lba +
                                       relative_lba;
-        uint8_t original[SECTOR_SIZE];
-        uint8_t replacement[SECTOR_SIZE];
-        uint8_t observed[SECTOR_SIZE];
-        if (!read_volume_sector(read_sector, volume, relative_lba, original))
+        if (absolute_lba == file.sector_lba)
             return false;
-        for (uint32_t index = 0; index < SECTOR_SIZE; ++index)
-            replacement[index] = original[index];
-        for (size_t index = 0; index < size; ++index)
-            replacement[index] = contents[index];
 
-        const bool write_completed = write_sector(absolute_lba, replacement);
-        bool replacement_verified = write_completed && flush() &&
-            read_volume_sector(read_sector, volume, relative_lba, observed) &&
-            sectors_equal(observed, replacement);
-        if (replacement_verified)
+        uint8_t original_data[SECTOR_SIZE];
+        uint8_t replacement_data[SECTOR_SIZE];
+        uint8_t observed[SECTOR_SIZE];
+        uint8_t original_directory[SECTOR_SIZE];
+        uint8_t replacement_directory[SECTOR_SIZE];
+        if (!read_volume_sector(read_sector, volume, relative_lba,
+                                original_data) ||
+            !read_sector(file.sector_lba, original_directory) ||
+            file.sector_offset > SECTOR_SIZE - 32 ||
+            read_le32(original_directory + file.sector_offset + 28) !=
+                file.size)
+        {
+            return false;
+        }
+        for (uint32_t index = 0; index < SECTOR_SIZE; ++index)
+        {
+            replacement_data[index] = 0;
+            replacement_directory[index] = original_directory[index];
+        }
+        for (size_t index = 0; index < size; ++index)
+            replacement_data[index] = contents[index];
+        const uint32_t file_size = static_cast<uint32_t>(size);
+        uint8_t* const size_field = replacement_directory +
+                                    file.sector_offset + 28;
+        size_field[0] = static_cast<uint8_t>(file_size);
+        size_field[1] = static_cast<uint8_t>(file_size >> 8);
+        size_field[2] = static_cast<uint8_t>(file_size >> 16);
+        size_field[3] = static_cast<uint8_t>(file_size >> 24);
+
+        const auto write_and_verify = [&](uint64_t lba,
+                                          const uint8_t* expected) {
+            return write_sector(lba, expected) && flush() &&
+                   read_sector(lba, observed) &&
+                   sectors_equal(observed, expected);
+        };
+        const auto restore_original = [&]() {
+            (void)write_sector(absolute_lba, original_data);
+            (void)flush();
+            (void)write_sector(file.sector_lba, original_directory);
+            (void)flush();
+            (void)read_sector(absolute_lba, observed);
+            const bool data_restored = sectors_equal(observed, original_data);
+            (void)read_sector(file.sector_lba, observed);
+            const bool directory_restored =
+                sectors_equal(observed, original_directory);
+            return data_restored && directory_restored;
+        };
+
+        if (write_and_verify(absolute_lba, replacement_data) &&
+            write_and_verify(file.sector_lba, replacement_directory))
             return true;
 
-        /* A failed DMA or flush can still have changed media; restore it. */
-        (void)write_sector(absolute_lba, original);
-        (void)flush();
-        (void)read_volume_sector(read_sector, volume, relative_lba, observed);
+        /* Restore both sectors if either data or directory metadata fails. */
+        (void)restore_original();
         return false;
     }
 

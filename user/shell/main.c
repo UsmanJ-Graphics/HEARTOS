@@ -259,7 +259,7 @@ static void execute_hwrite(const char* arguments)
         ++name_length;
     if (arguments[name_length] != ' ' || arguments[name_length + 1] == '\0')
     {
-        write_text("Usage: Hwrite <existing-file> <same-size text>\r\n");
+        write_text("Usage: Hwrite <existing-file> <text>\r\n");
         return;
     }
 
@@ -282,7 +282,7 @@ static void execute_hwrite(const char* arguments)
     if (result == content_length)
         write_text("Disk file overwritten.\r\n");
     else
-        write_text("Hwrite failed: file must exist and keep the same size (guarded test disk only).\r\n");
+        write_text("Hwrite failed: file must exist and fit within one sector on the guarded test disk.\r\n");
 }
 
 static void execute_cat(const char* name)
@@ -421,7 +421,7 @@ static void execute_command(const char* command)
 
     if (string_equals(command, "help"))
     {
-        write_text("Commands: help, ticks, mem, echo text, Hls [path], Htouch name, write name text, Hcat path, Hwrite path same-size-text\r\n");
+        write_text("Commands: help, ticks, mem, echo text, Hls [path], Htouch name, write name text, Hcat path, Hwrite path text\r\n");
     }
     else if (string_equals(command, "ticks"))
     {

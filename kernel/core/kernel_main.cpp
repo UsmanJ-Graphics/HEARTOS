@@ -507,10 +507,7 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                     const char original[] =
                                         "HeartOS write test fixture: ORIGINAL.\r\n";
                                     const char modified[] =
-                                        "HeartOS write test fixture: MODIFIED.\r\n";
-                                    static_assert(sizeof(original) ==
-                                                      sizeof(modified),
-                                                  "write test must keep file size unchanged");
+                                        "HeartOS write test fixture: UPDATED.\r\n";
                                     uint8_t observed[sizeof(original) - 1];
                                     size_t observed_size = 0;
                                     bool original_fixture_valid =
@@ -555,10 +552,11 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                                     sizeof(observed),
                                                     &observed_size) ==
                                                     FAT32::FileReadResult::Loaded &&
-                                                observed_size == sizeof(observed);
+                                                observed_size ==
+                                                    sizeof(modified) - 1;
                                             for (size_t index = 0;
                                                  modified_fixture_valid &&
-                                                     index < sizeof(observed);
+                                                     index < sizeof(modified) - 1;
                                                  ++index)
                                             {
                                                 modified_fixture_valid =
@@ -625,11 +623,11 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                         restored_fixture_valid &&
                                         fat32_guarded_overwrite_test_passed)
                                     {
-                                        Log::info("FAT32 guarded same-size file overwrite/restore self-test passed.");
+                                        Log::info("FAT32 guarded file resize/restore self-test passed.");
                                     }
                                     else
                                     {
-                                        Log::error("FAT32 guarded same-size file overwrite/restore self-test failed.");
+                                        Log::error("FAT32 guarded file resize/restore self-test failed.");
                                     }
                                 }
                                 else

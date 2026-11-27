@@ -64,9 +64,11 @@ namespace FAT32
                          DirectoryEntryVisitor visitor, void* context);
 
     /*
-     * Replaces an existing file's bytes when its unchanged size is at most
-     * one sector. The operation flushes and verifies, and tries to restore the
-     * original sector if the update fails. It does not change FAT metadata.
+     * Replaces an existing file's bytes when both old and new sizes fit in one
+     * sector. It updates the directory size, flushes and verifies both sectors,
+     * and tries to restore both originals if the update fails. It allocates no
+     * clusters; a power failure between sector writes can still leave a partial
+     * update.
      */
     bool overwrite_single_sector_file(
         SectorReader read_sector, SectorWriter write_sector,

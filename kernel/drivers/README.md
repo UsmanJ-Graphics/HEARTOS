@@ -11,9 +11,9 @@ the controller, identifies the first SATA disk, and supports single-sector
 disk; VFS and shell writes to FAT32 remain disabled. An opt-in QEMU self-test
 writes a guarded scratch sector, flushes and verifies it, then restores and
 verifies its original marker. A second opt-in test overwrites the disposable
-volume's existing `RWTEST.TXT` with same-size content, flushes and reads it
-back, then restores and verifies the original bytes. The FAT32 test changes no
-allocation or directory metadata.
+volume's existing `RWTEST.TXT` with shorter content, flushes and reads it back,
+then restores the original data and directory size. The FAT32 test changes no
+cluster allocation.
 `make run-uefi` creates a disposable 64 MiB SATA image
 containing a GPT partition formatted with a small FAT32 test volume. HeartOS
 validates the primary GPT, mounts the FAT32 volume read-only, and exposes root
@@ -36,6 +36,6 @@ The tests check a unique marker at unpartitioned LBA 40 before writing, then
 flush and read back the pattern before restoring, flushing, and verifying the
 original sector. The FAT32 test is allowed only after that scratch-sector guard
 passes and the expected disposable GPT layout is found. In this opt-in build,
-`Hwrite RWTEST.TXT <same-size-text>` can then overwrite an existing test-volume
+`Hwrite RWTEST.TXT <text>` can then rewrite an existing test-volume
 file; `Hcat RWTEST.TXT` sees the refreshed contents. Both write paths are
 disabled in ordinary builds.
