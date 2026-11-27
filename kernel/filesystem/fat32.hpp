@@ -26,6 +26,9 @@ namespace FAT32
         uint64_t partition_start_lba;
         uint64_t partition_sector_count;
         uint64_t total_sectors;
+        uint32_t reserved_sector_count;
+        uint32_t fs_info_sector;
+        uint32_t backup_boot_sector;
         uint64_t first_fat_lba;
         uint64_t first_data_lba;
         uint32_t sectors_per_cluster;
@@ -67,8 +70,8 @@ namespace FAT32
 
     /*
      * Rewrites an existing file up to MAX_WRITE_SIZE, allocating and linking
-     * additional clusters as needed. Shrinking retains the allocated tail for
-     * future growth. Each changed sector is flushed and verified, with a best
+     * additional clusters as needed. Shrinking frees unused tail clusters and
+     * invalidates valid FSInfo free-space hints. Each changed sector is flushed and verified, with a best
      * effort rollback on I/O failure; power loss can still leave partial state.
      */
     bool rewrite_file(
@@ -88,6 +91,9 @@ namespace FAT32
                                   const Volume* volume);
     bool guarded_overwrite_file(const char* path, const uint8_t* contents,
                                 size_t size);
+    /* Creates an empty root-level 8.3 file only after the write guard passes. */
+    bool guarded_create_root_file(const char* path);
+    bool guarded_delete_root_file(const char* path);
 
     /* Exposes root-level and nested FAT32 files through VFS, read-only. */
     bool attach_read_only_vfs(SectorReader read_sector,

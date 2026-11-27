@@ -20,6 +20,8 @@ enum
     SYS_LIST_FILES = HEARTOS_SYSCALL_LIST_FILES,
     SYS_LIST_DIRECTORY = HEARTOS_SYSCALL_LIST_DIRECTORY,
     SYS_GUARDED_FAT32_OVERWRITE = HEARTOS_SYSCALL_GUARDED_FAT32_OVERWRITE,
+    SYS_GUARDED_FAT32_CREATE = HEARTOS_SYSCALL_GUARDED_FAT32_CREATE,
+    SYS_GUARDED_FAT32_DELETE = HEARTOS_SYSCALL_GUARDED_FAT32_DELETE,
     FILE_OPEN_READ = HEARTOS_FILE_OPEN_READ,
     FILE_OPEN_WRITE = HEARTOS_FILE_OPEN_WRITE,
     FILE_OPEN_CREATE = HEARTOS_FILE_OPEN_CREATE,
@@ -285,6 +287,39 @@ static void execute_hwrite(const char* arguments)
         write_text("Hwrite failed: file must exist and fit within 4096 bytes on the guarded test disk.\r\n");
 }
 
+static void execute_hcreate(const char* name)
+{
+    const size_t length = string_length(name);
+    char path[HEARTOS_MAX_FILE_PATH_LENGTH + 1];
+    if (!make_root_path(name, length, path))
+    {
+        write_text("Usage: Hcreate <8.3-filename>");
+        write_text("\r\n");
+        return;
+    }
+    if (syscall1(SYS_GUARDED_FAT32_CREATE,
+                 (uint64_t)(uintptr_t)path) == 0)
+        write_text("Disk file created.\r\n");
+    else
+        write_text("Hcreate failed: use a new root-level 8.3 name on the guarded test disk.\r\n");
+}
+
+static void execute_hrm(const char* name)
+{
+    const size_t length = string_length(name);
+    char path[HEARTOS_MAX_FILE_PATH_LENGTH + 1];
+    if (!make_root_path(name, length, path))
+    {
+        write_text("Usage: Hrm <root-level-8.3-filename>\r\n");
+        return;
+    }
+    if (syscall1(SYS_GUARDED_FAT32_DELETE,
+                 (uint64_t)(uintptr_t)path) == 0)
+        write_text("Disk file deleted.\r\n");
+    else
+        write_text("Hrm failed: close the file and use an existing root-level 8.3 file on the guarded test disk.\r\n");
+}
+
 static void execute_cat(const char* name)
 {
     const size_t length = string_length(name);
@@ -421,7 +456,7 @@ static void execute_command(const char* command)
 
     if (string_equals(command, "help"))
     {
-        write_text("Commands: help, ticks, mem, echo text, Hls [path], Htouch name, write name text, Hcat path, Hwrite path text\r\n");
+        write_text("Commands: help, ticks, mem, echo text, Hls [path], Htouch name, Hcreate name, Hrm name, write name text, Hcat path, Hwrite path text\r\n");
     }
     else if (string_equals(command, "ticks"))
     {
@@ -454,6 +489,14 @@ static void execute_command(const char* command)
     else if (starts_with(command, "Hwrite "))
     {
         execute_hwrite(command + 7);
+    }
+    else if (starts_with(command, "Hcreate "))
+    {
+        execute_hcreate(command + 8);
+    }
+    else if (starts_with(command, "Hrm "))
+    {
+        execute_hrm(command + 4);
     }
     else if (starts_with(command, "Hcat "))
     {

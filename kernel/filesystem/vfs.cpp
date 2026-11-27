@@ -660,6 +660,43 @@ namespace VFS
         return true;
     }
 
+    bool invalidate_read_only_file(const char* path)
+    {
+        size_t path_length = 0;
+        if (!valid_path(path, &path_length))
+            return false;
+        (void)path_length;
+        const uint64_t interrupt_flags = save_and_disable_interrupts();
+        const int index = find_file(path);
+        if (index < 0)
+        {
+            restore_interrupts(interrupt_flags);
+            return true;
+        }
+        if (!files[index].read_only)
+        {
+            restore_interrupts(interrupt_flags);
+            return false;
+        }
+        for (size_t handle_index = 0; handle_index < MAX_HANDLES;
+             ++handle_index)
+        {
+            if (handles[handle_index].used &&
+                handles[handle_index].file_index ==
+                    static_cast<uint8_t>(index))
+            {
+                restore_interrupts(interrupt_flags);
+                return false;
+            }
+        }
+        files[index].used = false;
+        files[index].read_only = false;
+        files[index].name[0] = '\0';
+        files[index].size = 0;
+        restore_interrupts(interrupt_flags);
+        return true;
+    }
+
     bool self_test()
     {
         bool passed = initialize();

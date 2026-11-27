@@ -12,8 +12,11 @@ disk; VFS and shell writes to FAT32 remain disabled. An opt-in QEMU self-test
 writes a guarded scratch sector, flushes and verifies it, then restores and
 verifies its original marker. A second opt-in test overwrites the disposable
 volume's existing `RWTEST.TXT` with a 1300-byte payload, allocating clusters,
-verifying both FAT copies, and restoring the original contents. Shrinking keeps
-the allocated cluster chain available for future file growth.
+verifying both FAT copies, and restoring the original contents. Shrinking frees
+the unused tail clusters and invalidates FAT32 FSInfo free-space hints.
+The user shell can create an empty root-level 8.3 file on the disposable disk
+with `Hcreate`; `Htouch` remains RAM-only.
+`Hrm` removes a root-level 8.3 file on the guarded disk and frees its FAT chain.
 `make run-uefi` creates a disposable 64 MiB SATA image
 containing a GPT partition formatted with a small FAT32 test volume. HeartOS
 validates the primary GPT, mounts the FAT32 volume read-only, and exposes root

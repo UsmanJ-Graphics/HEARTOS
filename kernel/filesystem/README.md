@@ -8,15 +8,23 @@ supported yet.
 The FAT32 driver mounts the disposable QEMU test partition read-only and exposes
 root and nested files to VFS on demand. A separate low-level test API can
 rewrite an existing, non-read-only file up to 4096 bytes. It allocates and links
-clusters when needed, mirrors FAT updates when enabled, flushes and verifies
-changed sectors, and attempts to restore originals after I/O failure. Shrinking
-retains allocated clusters for later growth. The VFS remains read-only for
-disk-backed files. In the opt-in guarded QEMU build, `Hwrite path text` exposes
-this operation through a separate syscall after the disposable disk marker and
+clusters when needed, mirrors FAT updates when enabled, invalidates primary and
+backup FSInfo free-space hints, flushes and verifies changed sectors, and
+attempts to restore originals after I/O failure. Shrinking frees unused clusters
+and terminates the retained chain. The VFS remains read-only for disk-backed
+files. In the opt-in guarded QEMU build, `Hwrite path text` exposes this
+operation through a separate syscall after the disposable disk marker and
 multi-cluster FAT32 fixture tests pass. It rejects missing files, read-only
 files, empty writes, and payloads over 4096 bytes. Host tests and the opt-in
 disposable-image boot test exercise this API. There is no write journal, so
 power loss during a multi-sector update can leave partial metadata.
+`Hcreate NAME.TXT` creates an empty root-level 8.3 file through the same guarded
+write path. It rejects existing files, nested paths, unsupported names, and a
+full root directory; directory-chain growth and long-name creation are not
+implemented yet. `Htouch` continues to create RAM-only files.
+`Hrm NAME.TXT` deletes a root-level 8.3 disk file, frees its cluster chain, and
+invalidates the VFS cache. It rejects directories, read-only files, and entries
+with associated long names. Open files must be closed before deletion.
 Path lookup is case-insensitive and
 supports validated printable-ASCII FAT long names as well as 8.3 aliases.
 `Hls` lists the root; `Hls DOCS` lists a directory; and `Hcat DOCS/README.TXT`

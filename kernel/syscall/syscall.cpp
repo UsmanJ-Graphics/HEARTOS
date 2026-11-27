@@ -391,6 +391,34 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         return 0;
     }
 
+    if (number == Syscall::GUARDED_FAT32_CREATE)
+    {
+        GuardedFat32WriteGuard write_guard;
+        char path[VFS::MAX_PATH_LENGTH + 1];
+        if (!copy_user_path(path, argument1))
+        {
+            number = EFAULT_VALUE;
+            return 0;
+        }
+        number = FAT32::guarded_create_root_file(path)
+            ? 0 : static_cast<uint64_t>(-13);
+        return 0;
+    }
+
+    if (number == Syscall::GUARDED_FAT32_DELETE)
+    {
+        GuardedFat32WriteGuard write_guard;
+        char path[VFS::MAX_PATH_LENGTH + 1];
+        if (!copy_user_path(path, argument1))
+        {
+            number = EFAULT_VALUE;
+            return 0;
+        }
+        number = FAT32::guarded_delete_root_file(path)
+            ? 0 : static_cast<uint64_t>(-13);
+        return 0;
+    }
+
     if (number == Syscall::SEEK_FILE)
     {
         if (argument1 > UINT32_MAX)

@@ -22,6 +22,10 @@ namespace Syscall
     constexpr uint64_t LIST_DIRECTORY = HEARTOS_SYSCALL_LIST_DIRECTORY;
     constexpr uint64_t GUARDED_FAT32_OVERWRITE =
         HEARTOS_SYSCALL_GUARDED_FAT32_OVERWRITE;
+    constexpr uint64_t GUARDED_FAT32_CREATE =
+        HEARTOS_SYSCALL_GUARDED_FAT32_CREATE;
+    constexpr uint64_t GUARDED_FAT32_DELETE =
+        HEARTOS_SYSCALL_GUARDED_FAT32_DELETE;
     constexpr uint64_t TEST_COMPLETE = 0xFFFFFFFFFFFFFFFEULL;
 
     void reset_user_round_trip_test();

@@ -56,6 +56,8 @@ namespace VFS
     /* Refreshes an already cached read-only file after a guarded disk write. */
     bool refresh_read_only_file(const char* path, const uint8_t* contents,
                                 size_t size);
+    /* Removes a cached disk file when it is not open; absent cache is okay. */
+    bool invalidate_read_only_file(const char* path);
 
     /* Runs deterministic VFS checks and leaves the filesystem empty. */
     bool self_test();
