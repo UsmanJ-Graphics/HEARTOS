@@ -18,10 +18,24 @@ namespace VFS
         TRUNCATE = 1u << 3
     };
 
+    enum class ReadOnlyLoadResult : uint8_t
+    {
+        NotFound,
+        Loaded,
+        TooLarge,
+        Error
+    };
+
+    using ReadOnlyFileLoader = ReadOnlyLoadResult (*)(
+        const char* path, uint8_t* buffer, size_t capacity,
+        size_t* file_size);
+
     /* Handle zero is invalid. Handles become stale after close. */
     using Handle = uint32_t;
 
     bool initialize();
+    /* Installs an optional, read-only file source used when RAM lookup misses. */
+    void set_read_only_file_loader(ReadOnlyFileLoader loader);
     int32_t open(const char* path, uint32_t flags, Handle* handle);
     int64_t read(Handle handle, void* buffer, size_t length);
     int64_t write(Handle handle, const void* buffer, size_t length);

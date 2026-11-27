@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create a disposable 16 MiB raw disk with a small, valid GPT test layout."""
+"""Create a disposable GPT/FAT32 disk image used by the QEMU storage tests."""
 
 import pathlib
 import struct
@@ -9,12 +9,17 @@ import zlib
 
 
 SECTOR_SIZE = 512
-DISK_SECTORS = 16 * 1024 * 1024 // SECTOR_SIZE
+DISK_SECTORS = 64 * 1024 * 1024 // SECTOR_SIZE
 ENTRY_COUNT = 128
 ENTRY_SIZE = 128
 ENTRY_ARRAY_SECTORS = ENTRY_COUNT * ENTRY_SIZE // SECTOR_SIZE
 PARTITION_START = 2048
-PARTITION_END = 4095
+PARTITION_END = DISK_SECTORS - 34
+FAT32_RESERVED_SECTORS = 32
+FAT32_COUNT = 2
+FAT32_SIZE_SECTORS = 1024
+TEST_FILE_PHRASE = b"HeartOS disk-backed FAT32 read works.\r\n"
+TEST_FILE_CONTENT = TEST_FILE_PHRASE * 16
 
 
 def make_header(current_lba: int, backup_lba: int, entries_lba: int,
@@ -55,7 +60,8 @@ def main() -> None:
     entry[0:16] = uuid.UUID("ebd0a0a2-b9e5-4433-87c0-68b6b72699c7").bytes_le
     entry[16:32] = uuid.UUID("51c92d8f-8ed2-4dd5-b53e-74f24539b4f2").bytes_le
     struct.pack_into("<QQQ", entry, 32, PARTITION_START, PARTITION_END, 0)
-    entry[56:56 + len("HEARTOS_TEST".encode("utf-16le"))] = "HEARTOS_TEST".encode("utf-16le")
+    partition_name = "HEARTOS_TEST".encode("utf-16le")
+    entry[56:56 + len(partition_name)] = partition_name
     entries_crc = zlib.crc32(entries) & 0xFFFFFFFF
 
     backup_entries_lba = DISK_SECTORS - 1 - ENTRY_ARRAY_SECTORS
@@ -67,6 +73,69 @@ def main() -> None:
         b"\xff\xff\xff", 1, DISK_SECTORS - 1
     )
     mbr[510:512] = b"\x55\xaa"
+
+    partition_sectors = PARTITION_END - PARTITION_START + 1
+    data_sectors = partition_sectors - FAT32_RESERVED_SECTORS - (
+        FAT32_COUNT * FAT32_SIZE_SECTORS
+    )
+    cluster_count = data_sectors
+    if cluster_count < 65525 or cluster_count + 2 > FAT32_SIZE_SECTORS * SECTOR_SIZE // 4:
+        raise SystemExit("test image geometry does not fit a FAT32 volume")
+
+    boot_sector = bytearray(SECTOR_SIZE)
+    boot_sector[0:3] = b"\xEB\x58\x90"
+    boot_sector[3:11] = b"HEARTOS "
+    struct.pack_into("<H", boot_sector, 11, SECTOR_SIZE)
+    boot_sector[13] = 1
+    struct.pack_into("<H", boot_sector, 14, FAT32_RESERVED_SECTORS)
+    boot_sector[16] = FAT32_COUNT
+    struct.pack_into("<H", boot_sector, 17, 0)
+    struct.pack_into("<H", boot_sector, 19, 0)
+    boot_sector[21] = 0xF8
+    struct.pack_into("<H", boot_sector, 22, 0)
+    struct.pack_into("<H", boot_sector, 24, 63)
+    struct.pack_into("<H", boot_sector, 26, 255)
+    struct.pack_into("<I", boot_sector, 28, PARTITION_START)
+    struct.pack_into("<I", boot_sector, 32, partition_sectors)
+    struct.pack_into("<I", boot_sector, 36, FAT32_SIZE_SECTORS)
+    struct.pack_into("<H", boot_sector, 40, 0)
+    struct.pack_into("<H", boot_sector, 42, 0)
+    struct.pack_into("<I", boot_sector, 44, 2)
+    struct.pack_into("<H", boot_sector, 48, 1)
+    struct.pack_into("<H", boot_sector, 50, 6)
+    boot_sector[64] = 0x80
+    boot_sector[66] = 0x29
+    struct.pack_into("<I", boot_sector, 67, 0x484F5331)
+    boot_sector[71:82] = b"HEARTOSVOL "
+    boot_sector[82:90] = b"FAT32   "
+    boot_sector[510:512] = b"\x55\xaa"
+
+    fsinfo = bytearray(SECTOR_SIZE)
+    struct.pack_into("<I", fsinfo, 0, 0x41615252)
+    struct.pack_into("<I", fsinfo, 484, 0x61417272)
+    struct.pack_into("<I", fsinfo, 488, cluster_count - 3)
+    struct.pack_into("<I", fsinfo, 492, 5)
+    struct.pack_into("<I", fsinfo, 508, 0xAA550000)
+
+    fat = bytearray(FAT32_SIZE_SECTORS * SECTOR_SIZE)
+    struct.pack_into("<I", fat, 0 * 4, 0x0FFFFFF8)
+    struct.pack_into("<I", fat, 1 * 4, 0x0FFFFFFF)
+    struct.pack_into("<I", fat, 2 * 4, 0x0FFFFFFF)
+    struct.pack_into("<I", fat, 3 * 4, 4)
+    struct.pack_into("<I", fat, 4 * 4, 0x0FFFFFFF)
+
+    root_directory = bytearray(SECTOR_SIZE)
+    file_entry = bytearray(32)
+    file_entry[0:11] = b"HELLO   TXT"
+    file_entry[11] = 0x20
+    struct.pack_into("<H", file_entry, 20, 0)
+    struct.pack_into("<H", file_entry, 26, 3)
+    struct.pack_into("<I", file_entry, 28, len(TEST_FILE_CONTENT))
+    root_directory[0:32] = file_entry
+
+    first_fat_lba = PARTITION_START + FAT32_RESERVED_SECTORS
+    second_fat_lba = first_fat_lba + FAT32_SIZE_SECTORS
+    first_data_lba = second_fat_lba + FAT32_SIZE_SECTORS
 
     with image_path.open("wb") as image:
         image.truncate(DISK_SECTORS * SECTOR_SIZE)
@@ -83,7 +152,25 @@ def main() -> None:
         image.write(make_header(DISK_SECTORS - 1, 1,
                                 backup_entries_lba, entries_crc, disk_guid))
 
-    print(f"Created {image_path} with one GPT test partition.")
+        image.seek(PARTITION_START * SECTOR_SIZE)
+        image.write(boot_sector)
+        image.seek((PARTITION_START + 1) * SECTOR_SIZE)
+        image.write(fsinfo)
+        image.seek((PARTITION_START + 6) * SECTOR_SIZE)
+        image.write(boot_sector)
+        image.seek((PARTITION_START + 7) * SECTOR_SIZE)
+        image.write(fsinfo)
+        image.seek(first_fat_lba * SECTOR_SIZE)
+        image.write(fat)
+        image.seek(second_fat_lba * SECTOR_SIZE)
+        image.write(fat)
+        image.seek(first_data_lba * SECTOR_SIZE)
+        image.write(root_directory)
+        image.seek((first_data_lba + 1) * SECTOR_SIZE)
+        image.write(TEST_FILE_CONTENT[:SECTOR_SIZE])
+        image.write(TEST_FILE_CONTENT[SECTOR_SIZE:])
+
+    print(f"Created {image_path} with one FAT32 GPT partition and HELLO.TXT.")
 
 
 if __name__ == "__main__":

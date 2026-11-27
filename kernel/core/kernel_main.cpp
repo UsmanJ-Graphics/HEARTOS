@@ -15,6 +15,7 @@
 #include "../ipc/message_queue.hpp"
 #include "../filesystem/vfs.hpp"
 #include "../filesystem/partition_table.hpp"
+#include "../filesystem/fat32.hpp"
 #if defined(HEARTOS_ENABLE_USER_SHELL)
 #include "../process/user_shell.hpp"
 #endif
@@ -459,6 +460,67 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                      partitions.first_partition_start_lba);
                             Log::hex("GPT first partition end LBA",
                                      partitions.first_partition_end_lba);
+
+                            FAT32::Volume volume{};
+                            const uint64_t partition_sectors =
+                                partitions.first_partition_end_lba -
+                                partitions.first_partition_start_lba + 1;
+                            if (FAT32::mount(
+                                    AHCI::read_sector, ahci.capacity_sectors,
+                                    partitions.first_partition_start_lba,
+                                    partition_sectors, &volume))
+                            {
+                                Log::info("FAT32 test volume mounted read-only.");
+                                Log::hex("FAT32 data clusters",
+                                         volume.cluster_count);
+
+                                const char expected_phrase[] =
+                                    "HeartOS disk-backed FAT32 read works.\r\n";
+                                constexpr size_t expected_repeats = 16;
+                                constexpr size_t expected_size =
+                                    (sizeof(expected_phrase) - 1) *
+                                    expected_repeats;
+                                uint8_t file_data[expected_size];
+                                VFS::Handle file_handle = 0;
+                                bool file_test_passed =
+                                    FAT32::attach_read_only_vfs(
+                                        AHCI::read_sector, &volume) &&
+                                    VFS::open("/HELLO.TXT", VFS::READ,
+                                              &file_handle) == 0 &&
+                                    VFS::read(file_handle, file_data,
+                                              sizeof(file_data)) ==
+                                        static_cast<int64_t>(expected_size);
+                                for (size_t index = 0;
+                                     file_test_passed &&
+                                         index < expected_size;
+                                     ++index)
+                                {
+                                    file_test_passed =
+                                        file_data[index] ==
+                                        static_cast<uint8_t>(
+                                            expected_phrase[index %
+                                                (sizeof(expected_phrase) - 1)]);
+                                }
+                                if (file_handle)
+                                    file_test_passed = VFS::close(file_handle) ==
+                                                       0 && file_test_passed;
+
+                                VFS::Handle write_handle = 0;
+                                const bool write_rejected =
+                                    VFS::open("/HELLO.TXT",
+                                              VFS::READ | VFS::WRITE,
+                                              &write_handle) == -13;
+                                file_test_passed = file_test_passed &&
+                                                   write_rejected;
+                                if (file_test_passed)
+                                    Log::info("Read-only FAT32 VFS file self-test passed.");
+                                else
+                                    Log::error("Read-only FAT32 VFS file self-test failed.");
+                            }
+                            else
+                            {
+                                Log::warn("GPT partition is not a supported FAT32 volume.");
+                            }
                         }
                     }
                     else

@@ -8,6 +8,8 @@ namespace
     constexpr int32_t EBADF_VALUE = -9;
     constexpr int32_t ENOSPC_VALUE = -28;
     constexpr int32_t EACCES_VALUE = -13;
+    constexpr int32_t EIO_VALUE = -5;
+    constexpr int32_t EFBIG_VALUE = -27;
     constexpr uint32_t VALID_FLAGS = VFS::READ | VFS::WRITE |
                                      VFS::CREATE | VFS::TRUNCATE;
     constexpr unsigned int HANDLE_INDEX_BITS = 8;
@@ -16,6 +18,7 @@ namespace
     struct File
     {
         bool used;
+        bool read_only;
         char name[VFS::MAX_PATH_LENGTH + 1];
         uint8_t bytes[VFS::MAX_FILE_SIZE];
         size_t size;
@@ -32,6 +35,7 @@ namespace
 
     File files[VFS::MAX_FILES];
     OpenFile handles[VFS::MAX_HANDLES];
+    VFS::ReadOnlyFileLoader read_only_file_loader = nullptr;
     uint32_t next_generation = 1;
     bool initialized = false;
 
@@ -116,6 +120,59 @@ namespace
         return (generation << HANDLE_INDEX_BITS) |
                static_cast<uint32_t>(index + 1);
     }
+
+    static int allocate_file(const char* path, size_t path_length,
+                             const uint8_t* bytes, size_t size,
+                             bool read_only)
+    {
+        if (size > VFS::MAX_FILE_SIZE || (size && !bytes))
+            return -1;
+
+        for (size_t index = 0; index < VFS::MAX_FILES; ++index)
+        {
+            if (files[index].used)
+                continue;
+
+            files[index] = {};
+            files[index].used = true;
+            files[index].read_only = read_only;
+            for (size_t character = 0; character < path_length; ++character)
+                files[index].name[character] = path[character];
+            for (size_t byte = 0; byte < size; ++byte)
+                files[index].bytes[byte] = bytes[byte];
+            files[index].size = size;
+            return static_cast<int>(index);
+        }
+        return -1;
+    }
+
+    static int32_t open_handle(size_t file_index, uint32_t flags,
+                               VFS::Handle* handle)
+    {
+        if (files[file_index].read_only && (flags & VFS::WRITE))
+            return EACCES_VALUE;
+
+        size_t handle_index = 0;
+        while (handle_index < VFS::MAX_HANDLES && handles[handle_index].used)
+            ++handle_index;
+        if (handle_index == VFS::MAX_HANDLES)
+            return EMFILE_VALUE;
+
+        if (flags & VFS::TRUNCATE)
+            files[file_index].size = 0;
+
+        uint32_t generation = next_generation++;
+        if (!generation || generation > (UINT32_MAX >> HANDLE_INDEX_BITS))
+        {
+            generation = 1;
+            next_generation = 2;
+        }
+        handles[handle_index] = {
+            true, static_cast<uint8_t>(file_index), flags, generation, 0
+        };
+        *handle = encode_handle(handle_index, generation);
+        return 0;
+    }
 }
 
 namespace VFS
@@ -134,6 +191,13 @@ namespace VFS
         return true;
     }
 
+    void set_read_only_file_loader(ReadOnlyFileLoader loader)
+    {
+        const uint64_t saved_flags = save_and_disable_interrupts();
+        read_only_file_loader = loader;
+        restore_interrupts(saved_flags);
+    }
+
     int32_t open(const char* path, uint32_t flags, Handle* handle)
     {
         size_t path_length = 0;
@@ -142,7 +206,7 @@ namespace VFS
             ((flags & TRUNCATE) && !(flags & WRITE)))
             return EINVAL_VALUE;
 
-        const uint64_t saved_flags = save_and_disable_interrupts();
+        uint64_t saved_flags = save_and_disable_interrupts();
         if (!initialized)
         {
             restore_interrupts(saved_flags);
@@ -150,55 +214,83 @@ namespace VFS
         }
 
         int file_index = find_file(path);
-        if (file_index < 0)
+        if (file_index >= 0)
         {
-            if (!(flags & CREATE))
-            {
-                restore_interrupts(saved_flags);
-                return ENOENT_VALUE;
-            }
+            const int32_t result = open_handle(
+                static_cast<size_t>(file_index), flags, handle);
+            restore_interrupts(saved_flags);
+            return result;
+        }
 
-            for (size_t index = 0; index < MAX_FILES; ++index)
+        const ReadOnlyFileLoader loader = read_only_file_loader;
+        restore_interrupts(saved_flags);
+
+        if (loader)
+        {
+            uint8_t source_bytes[MAX_FILE_SIZE];
+            size_t source_size = 0;
+            const ReadOnlyLoadResult load_result = loader(
+                path, source_bytes, sizeof(source_bytes), &source_size);
+            if (load_result == ReadOnlyLoadResult::Error)
+                return EIO_VALUE;
+            if (load_result == ReadOnlyLoadResult::TooLarge)
+                return EFBIG_VALUE;
+            if (load_result == ReadOnlyLoadResult::Loaded)
             {
-                if (files[index].used)
-                    continue;
-                files[index] = {};
-                files[index].used = true;
-                for (size_t char_index = 0; char_index < path_length; ++char_index)
-                    files[index].name[char_index] = path[char_index];
-                file_index = static_cast<int>(index);
-                break;
-            }
-            if (file_index < 0)
-            {
+                if (source_size > MAX_FILE_SIZE)
+                    return EFBIG_VALUE;
+                if (flags & WRITE)
+                    return EACCES_VALUE;
+
+                saved_flags = save_and_disable_interrupts();
+                if (!initialized)
+                {
+                    restore_interrupts(saved_flags);
+                    return EINVAL_VALUE;
+                }
+
+                file_index = find_file(path);
+                if (file_index < 0)
+                {
+                    file_index = allocate_file(path, path_length,
+                                               source_bytes, source_size, true);
+                }
+                if (file_index < 0)
+                {
+                    restore_interrupts(saved_flags);
+                    return ENOSPC_VALUE;
+                }
+
+                const int32_t result = open_handle(
+                    static_cast<size_t>(file_index), flags, handle);
                 restore_interrupts(saved_flags);
-                return ENOSPC_VALUE;
+                return result;
             }
         }
-        size_t handle_index = 0;
-        while (handle_index < MAX_HANDLES && handles[handle_index].used)
-            ++handle_index;
-        if (handle_index == MAX_HANDLES)
+
+        if (!(flags & CREATE))
+            return ENOENT_VALUE;
+
+        saved_flags = save_and_disable_interrupts();
+        if (!initialized)
         {
             restore_interrupts(saved_flags);
-            return EMFILE_VALUE;
+            return EINVAL_VALUE;
         }
 
-        if (flags & TRUNCATE)
-            files[file_index].size = 0;
-
-        uint32_t generation = next_generation++;
-        if (!generation || generation > (UINT32_MAX >> HANDLE_INDEX_BITS))
+        file_index = find_file(path);
+        if (file_index < 0)
+            file_index = allocate_file(path, path_length, nullptr, 0, false);
+        if (file_index < 0)
         {
-            generation = 1;
-            next_generation = 2;
+            restore_interrupts(saved_flags);
+            return ENOSPC_VALUE;
         }
-        handles[handle_index] = {
-            true, static_cast<uint8_t>(file_index), flags, generation, 0
-        };
-        *handle = encode_handle(handle_index, generation);
+
+        const int32_t result = open_handle(
+            static_cast<size_t>(file_index), flags, handle);
         restore_interrupts(saved_flags);
-        return 0;
+        return result;
     }
 
     int64_t read(Handle handle, void* buffer, size_t length)
@@ -251,6 +343,11 @@ namespace VFS
         }
 
         File& file = files[open_file.file_index];
+        if (file.read_only)
+        {
+            restore_interrupts(saved_flags);
+            return EACCES_VALUE;
+        }
         if (length > MAX_FILE_SIZE - open_file.position)
         {
             restore_interrupts(saved_flags);

@@ -7,7 +7,9 @@ xHCI controller counts for later storage-driver work.
 
 PCI enumeration does not yet route PCI interrupts. The AHCI driver enables
 the controller, identifies the first SATA disk, and reads one 512-byte sector
-using DMA. `make run-uefi` attaches a disposable 16 MiB SATA image containing
-a test GPT with one partition. HeartOS validates the primary GPT header and
-partition-entry CRCs and reports the partition boundaries. The kernel does
-not write disk sectors, and the current VFS remains memory-only.
+using DMA. `make run-uefi` creates a disposable 64 MiB SATA image containing a
+GPT partition formatted with a small FAT32 test volume. HeartOS validates the
+primary GPT, mounts the FAT32 volume read-only, and exposes root-level 8.3 files
+through VFS. The first VFS read caches a file in RAM; attempts to open a
+disk-backed file for writing are rejected. New VFS files are still RAM-only,
+and the kernel does not write disk sectors.

@@ -1,0 +1,482 @@
+#include "fat32.hpp"
+#include "vfs.hpp"
+
+namespace
+{
+    constexpr uint32_t SECTOR_SIZE = 512;
+    constexpr uint32_t FAT32_MIN_CLUSTERS = 65525;
+    constexpr uint32_t FAT32_MAX_CLUSTERS = 0x0FFFFFEEU;
+    constexpr uint32_t FAT32_EOC_MIN = 0x0FFFFFF8U;
+    constexpr uint32_t FAT32_BAD_CLUSTER = 0x0FFFFFF7U;
+    constexpr uint32_t FAT32_MASK = 0x0FFFFFFFU;
+
+    FAT32::SectorReader vfs_sector_reader = nullptr;
+    FAT32::Volume vfs_volume{};
+
+    static VFS::ReadOnlyLoadResult load_vfs_root_file(
+        const char* path, uint8_t* destination, size_t capacity,
+        size_t* file_size)
+    {
+        if (!path || !destination || !file_size || !vfs_sector_reader ||
+            !vfs_volume.mounted || path[0] != '/')
+        {
+            return VFS::ReadOnlyLoadResult::Error;
+        }
+        *file_size = 0;
+
+        char name_83[11];
+        for (size_t index = 0; index < sizeof(name_83); ++index)
+            name_83[index] = ' ';
+
+        size_t base_length = 0;
+        size_t extension_length = 0;
+        bool in_extension = false;
+        for (size_t path_index = 1; path[path_index] != '\0'; ++path_index)
+        {
+            const char character = path[path_index];
+            if (character == '.' && !in_extension)
+            {
+                if (base_length == 0)
+                    return VFS::ReadOnlyLoadResult::NotFound;
+                in_extension = true;
+                continue;
+            }
+
+            char uppercase = character;
+            if (uppercase >= 'a' && uppercase <= 'z')
+                uppercase = static_cast<char>(uppercase - 'a' + 'A');
+            const bool valid_character =
+                (uppercase >= 'A' && uppercase <= 'Z') ||
+                (uppercase >= '0' && uppercase <= '9') ||
+                uppercase == '_' || uppercase == '-';
+            if (!valid_character)
+                return VFS::ReadOnlyLoadResult::NotFound;
+
+            if (!in_extension)
+            {
+                if (base_length == 8)
+                    return VFS::ReadOnlyLoadResult::NotFound;
+                name_83[base_length++] = uppercase;
+            }
+            else
+            {
+                if (extension_length == 3)
+                    return VFS::ReadOnlyLoadResult::NotFound;
+                name_83[8 + extension_length++] = uppercase;
+            }
+        }
+        if (base_length == 0)
+            return VFS::ReadOnlyLoadResult::NotFound;
+
+        size_t bytes_read = 0;
+        const FAT32::FileReadResult result = FAT32::read_root_file_result(
+            vfs_sector_reader, &vfs_volume, name_83, destination, capacity,
+            &bytes_read);
+        if (result == FAT32::FileReadResult::NotFound)
+            return VFS::ReadOnlyLoadResult::NotFound;
+        if (result == FAT32::FileReadResult::TooLarge)
+            return VFS::ReadOnlyLoadResult::TooLarge;
+        if (result == FAT32::FileReadResult::Error)
+            return VFS::ReadOnlyLoadResult::Error;
+        *file_size = bytes_read;
+        return VFS::ReadOnlyLoadResult::Loaded;
+    }
+
+    static uint16_t read_le16(const uint8_t* bytes)
+    {
+        return static_cast<uint16_t>(bytes[0]) |
+               static_cast<uint16_t>(bytes[1] << 8);
+    }
+
+    static uint32_t read_le32(const uint8_t* bytes)
+    {
+        return static_cast<uint32_t>(bytes[0]) |
+               (static_cast<uint32_t>(bytes[1]) << 8) |
+               (static_cast<uint32_t>(bytes[2]) << 16) |
+               (static_cast<uint32_t>(bytes[3]) << 24);
+    }
+
+    static bool power_of_two(uint32_t value)
+    {
+        return value != 0 && (value & (value - 1)) == 0;
+    }
+
+    static bool read_volume_sector(FAT32::SectorReader read_sector,
+                                   const FAT32::Volume* volume,
+                                   uint64_t relative_lba,
+                                   uint8_t* destination)
+    {
+        if (!read_sector || !volume || !volume->mounted || !destination ||
+            relative_lba >= volume->total_sectors ||
+            relative_lba >= volume->partition_sector_count ||
+            volume->partition_start_lba > UINT64_MAX - relative_lba)
+        {
+            return false;
+        }
+        return read_sector(volume->partition_start_lba + relative_lba,
+                           destination);
+    }
+
+    static bool valid_cluster(const FAT32::Volume* volume, uint32_t cluster)
+    {
+        return volume && cluster >= 2 &&
+               cluster <= volume->cluster_count + 1;
+    }
+
+    static bool cluster_sector_lba(const FAT32::Volume* volume,
+                                   uint32_t cluster,
+                                   uint32_t sector_in_cluster,
+                                   uint64_t* relative_lba)
+    {
+        if (!relative_lba || !valid_cluster(volume, cluster) ||
+            sector_in_cluster >= volume->sectors_per_cluster)
+        {
+            return false;
+        }
+
+        const uint64_t cluster_index = cluster - 2;
+        const uint64_t cluster_offset =
+            cluster_index * volume->sectors_per_cluster;
+        const uint64_t data_relative = volume->first_data_lba -
+                                       volume->partition_start_lba;
+        if (data_relative > UINT64_MAX - cluster_offset ||
+            data_relative + cluster_offset > UINT64_MAX - sector_in_cluster)
+        {
+            return false;
+        }
+        *relative_lba = data_relative + cluster_offset + sector_in_cluster;
+        return *relative_lba < volume->total_sectors;
+    }
+
+    static bool next_cluster(FAT32::SectorReader read_sector,
+                             const FAT32::Volume* volume,
+                             uint32_t cluster, uint32_t* next,
+                             bool* at_end)
+    {
+        if (!next || !at_end || !valid_cluster(volume, cluster))
+            return false;
+
+        const uint64_t byte_offset = static_cast<uint64_t>(cluster) * 4;
+        const uint64_t fat_sector_offset = byte_offset / SECTOR_SIZE;
+        if (fat_sector_offset >= volume->fat_size_sectors ||
+            volume->first_fat_lba > UINT64_MAX - fat_sector_offset)
+        {
+            return false;
+        }
+
+        const uint64_t fat_relative = volume->first_fat_lba -
+                                      volume->partition_start_lba;
+        if (fat_relative > UINT64_MAX - fat_sector_offset)
+            return false;
+
+        uint8_t sector[SECTOR_SIZE];
+        if (!read_volume_sector(read_sector, volume,
+                                fat_relative + fat_sector_offset, sector))
+        {
+            return false;
+        }
+
+        const uint32_t entry_offset = static_cast<uint32_t>(
+            byte_offset % SECTOR_SIZE);
+        const uint32_t value = read_le32(sector + entry_offset) & FAT32_MASK;
+        if (value >= FAT32_EOC_MIN)
+        {
+            *at_end = true;
+            *next = 0;
+            return true;
+        }
+        if (value < 2 || value == FAT32_BAD_CLUSTER ||
+            !valid_cluster(volume, value))
+        {
+            return false;
+        }
+        *at_end = false;
+        *next = value;
+        return true;
+    }
+
+    struct RootFile
+    {
+        uint32_t first_cluster;
+        uint32_t size;
+    };
+
+    enum class RootFileLookupResult
+    {
+        NotFound,
+        Found,
+        Error
+    };
+
+    static RootFileLookupResult find_root_file(
+        FAT32::SectorReader read_sector, const FAT32::Volume* volume,
+        const char name_83[11], RootFile* result)
+    {
+        if (!result || !name_83 || !volume || !volume->mounted)
+            return RootFileLookupResult::Error;
+
+        uint32_t cluster = volume->root_cluster;
+        for (uint32_t chain_length = 0;
+             chain_length < volume->cluster_count;
+             ++chain_length)
+        {
+            if (!valid_cluster(volume, cluster))
+                return RootFileLookupResult::Error;
+
+            for (uint32_t sector_index = 0;
+                 sector_index < volume->sectors_per_cluster;
+                 ++sector_index)
+            {
+                uint64_t relative_lba = 0;
+                uint8_t sector[SECTOR_SIZE];
+                if (!cluster_sector_lba(volume, cluster, sector_index,
+                                        &relative_lba) ||
+                    !read_volume_sector(read_sector, volume, relative_lba,
+                                        sector))
+                {
+                    return RootFileLookupResult::Error;
+                }
+
+                for (uint32_t offset = 0; offset < SECTOR_SIZE; offset += 32)
+                {
+                    const uint8_t* const entry = sector + offset;
+                    if (entry[0] == 0)
+                        return RootFileLookupResult::NotFound;
+                    if (entry[0] == 0xE5 || entry[11] == 0x0F ||
+                        (entry[11] & 0x18U) != 0)
+                    {
+                        continue;
+                    }
+
+                    bool matches = true;
+                    for (uint32_t index = 0; index < 11; ++index)
+                    {
+                        if (entry[index] !=
+                            static_cast<uint8_t>(name_83[index]))
+                        {
+                            matches = false;
+                            break;
+                        }
+                    }
+                    if (matches)
+                    {
+                        result->first_cluster =
+                            (static_cast<uint32_t>(read_le16(entry + 20)) << 16) |
+                            read_le16(entry + 26);
+                        result->first_cluster &= FAT32_MASK;
+                        result->size = read_le32(entry + 28);
+                        return RootFileLookupResult::Found;
+                    }
+                }
+            }
+
+            uint32_t next = 0;
+            bool at_end = false;
+            if (!next_cluster(read_sector, volume, cluster, &next, &at_end))
+                return RootFileLookupResult::Error;
+            if (at_end)
+                return RootFileLookupResult::NotFound;
+            cluster = next;
+        }
+        return RootFileLookupResult::Error;
+    }
+}
+
+namespace FAT32
+{
+    bool attach_read_only_vfs(SectorReader read_sector,
+                              const Volume* volume)
+    {
+        if (!read_sector || !volume || !volume->mounted)
+            return false;
+
+        vfs_sector_reader = read_sector;
+        vfs_volume = *volume;
+        VFS::set_read_only_file_loader(load_vfs_root_file);
+        return true;
+    }
+
+    bool mount(SectorReader read_sector, uint64_t disk_sector_count,
+               uint64_t partition_start_lba,
+               uint64_t partition_sector_count, Volume* volume)
+    {
+        if (!volume)
+            return false;
+        *volume = {};
+
+        if (!read_sector || partition_sector_count == 0 ||
+            partition_start_lba >= disk_sector_count ||
+            partition_sector_count > disk_sector_count - partition_start_lba)
+        {
+            return false;
+        }
+
+        uint8_t boot_sector[SECTOR_SIZE];
+        if (!read_sector(partition_start_lba, boot_sector) ||
+            boot_sector[510] != 0x55 || boot_sector[511] != 0xAA ||
+            (boot_sector[0] != 0xEB && boot_sector[0] != 0xE9))
+        {
+            return false;
+        }
+
+        const uint32_t bytes_per_sector = read_le16(boot_sector + 11);
+        const uint32_t sectors_per_cluster = boot_sector[13];
+        const uint32_t reserved_sectors = read_le16(boot_sector + 14);
+        const uint32_t fat_count = boot_sector[16];
+        const uint32_t root_entry_count = read_le16(boot_sector + 17);
+        const uint32_t total_sectors_16 = read_le16(boot_sector + 19);
+        const uint32_t fat_size_16 = read_le16(boot_sector + 22);
+        const uint32_t total_sectors_32 = read_le32(boot_sector + 32);
+        const uint32_t fat_size_32 = read_le32(boot_sector + 36);
+        const uint32_t extended_flags = read_le16(boot_sector + 40);
+        const uint32_t filesystem_version = read_le16(boot_sector + 42);
+        const uint32_t root_cluster = read_le32(boot_sector + 44) & FAT32_MASK;
+
+        const uint64_t total_sectors = total_sectors_16 != 0
+            ? total_sectors_16 : total_sectors_32;
+        const uint32_t fat_size = fat_size_16 != 0
+            ? fat_size_16 : fat_size_32;
+        if (bytes_per_sector != SECTOR_SIZE ||
+            !power_of_two(sectors_per_cluster) ||
+            sectors_per_cluster > 64 || reserved_sectors == 0 ||
+            fat_count == 0 || fat_count > 2 || root_entry_count != 0 ||
+            fat_size == 0 || fat_size_16 != 0 || total_sectors_16 != 0 ||
+            total_sectors_32 == 0 || filesystem_version != 0 ||
+            total_sectors == 0 ||
+            total_sectors > partition_sector_count ||
+            (total_sectors_16 != 0 && total_sectors_32 != 0))
+        {
+            return false;
+        }
+
+        const uint64_t fats_sectors =
+            static_cast<uint64_t>(fat_count) * fat_size;
+        const uint64_t overhead = reserved_sectors + fats_sectors;
+        if (overhead >= total_sectors)
+            return false;
+
+        const uint64_t data_sectors = total_sectors - overhead;
+        const uint64_t cluster_count_64 =
+            data_sectors / sectors_per_cluster;
+        if (cluster_count_64 < FAT32_MIN_CLUSTERS ||
+            cluster_count_64 > FAT32_MAX_CLUSTERS ||
+            cluster_count_64 + 2 >
+                (static_cast<uint64_t>(fat_size) * SECTOR_SIZE) / 4)
+        {
+            return false;
+        }
+
+        const uint32_t active_fat = (extended_flags & (1U << 7))
+            ? extended_flags & 0x0FU : 0;
+        if (active_fat >= fat_count ||
+            root_cluster < 2 || root_cluster > cluster_count_64 + 1)
+        {
+            return false;
+        }
+
+        const uint64_t fat_relative = reserved_sectors +
+            static_cast<uint64_t>(active_fat) * fat_size;
+        if (partition_start_lba > UINT64_MAX - fat_relative)
+            return false;
+        const uint64_t first_fat_lba = partition_start_lba + fat_relative;
+        const uint64_t data_relative = overhead;
+        if (partition_start_lba > UINT64_MAX - data_relative)
+            return false;
+
+        volume->partition_start_lba = partition_start_lba;
+        volume->partition_sector_count = partition_sector_count;
+        volume->total_sectors = total_sectors;
+        volume->first_fat_lba = first_fat_lba;
+        volume->first_data_lba = partition_start_lba + data_relative;
+        volume->sectors_per_cluster = sectors_per_cluster;
+        volume->fat_size_sectors = fat_size;
+        volume->fat_count = fat_count;
+        volume->active_fat = active_fat;
+        volume->root_cluster = root_cluster;
+        volume->cluster_count = static_cast<uint32_t>(cluster_count_64);
+        volume->mounted = true;
+        return true;
+    }
+
+    bool read_root_file(SectorReader read_sector, const Volume* volume,
+                        const char name_83[11], uint8_t* destination,
+                        size_t destination_capacity, size_t* bytes_read)
+    {
+        return read_root_file_result(read_sector, volume, name_83, destination,
+                                     destination_capacity, bytes_read) ==
+               FileReadResult::Loaded;
+    }
+
+    FileReadResult read_root_file_result(
+        SectorReader read_sector, const Volume* volume,
+        const char name_83[11], uint8_t* destination,
+        size_t destination_capacity, size_t* bytes_read)
+    {
+        if (bytes_read)
+            *bytes_read = 0;
+        if (!read_sector || !volume || !volume->mounted || !name_83 ||
+            !bytes_read || (destination_capacity != 0 && !destination))
+        {
+            return FileReadResult::Error;
+        }
+
+        RootFile file{};
+        const RootFileLookupResult lookup = find_root_file(
+            read_sector, volume, name_83, &file);
+        if (lookup == RootFileLookupResult::NotFound)
+            return FileReadResult::NotFound;
+        if (lookup == RootFileLookupResult::Error)
+            return FileReadResult::Error;
+        if (file.size > destination_capacity)
+            return FileReadResult::TooLarge;
+        if (file.size != 0 && !valid_cluster(volume, file.first_cluster))
+            return FileReadResult::Error;
+        if (file.size == 0)
+            return FileReadResult::Loaded;
+
+        uint32_t cluster = file.first_cluster;
+        uint32_t remaining = file.size;
+        uint32_t clusters_read = 0;
+        while (remaining != 0 && clusters_read < volume->cluster_count)
+        {
+            if (!valid_cluster(volume, cluster))
+                return FileReadResult::Error;
+            ++clusters_read;
+
+            for (uint32_t sector_index = 0;
+                 sector_index < volume->sectors_per_cluster && remaining != 0;
+                 ++sector_index)
+            {
+                uint64_t relative_lba = 0;
+                uint8_t sector[SECTOR_SIZE];
+                if (!cluster_sector_lba(volume, cluster, sector_index,
+                                        &relative_lba) ||
+                    !read_volume_sector(read_sector, volume, relative_lba,
+                                        sector))
+                {
+                    return FileReadResult::Error;
+                }
+
+                const uint32_t count = remaining < SECTOR_SIZE
+                    ? remaining : SECTOR_SIZE;
+                for (uint32_t index = 0; index < count; ++index)
+                    destination[*bytes_read + index] = sector[index];
+                *bytes_read += count;
+                remaining -= count;
+            }
+
+            if (remaining == 0)
+                return FileReadResult::Loaded;
+
+            uint32_t next = 0;
+            bool at_end = false;
+            if (!next_cluster(read_sector, volume, cluster, &next, &at_end) ||
+                at_end)
+            {
+                return FileReadResult::Error;
+            }
+            cluster = next;
+        }
+        return FileReadResult::Error;
+    }
+}
