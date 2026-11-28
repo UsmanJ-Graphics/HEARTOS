@@ -43,6 +43,12 @@ invalidates the VFS cache. The LFN group must be valid and fit in the same
 directory sector as its short entry. It rejects directories, read-only files,
 and malformed or unsupported LFN groups. Open files must be closed before
 deletion.
+`Hrename OLD => NEW` renames or moves a regular disk file between existing
+directories, accepting its long name or 8.3 alias and writing a validated LFN
+group when needed. It preserves file data and metadata, invalidates cached path
+aliases, and rolls back a failed directory-sector update. The destination name
+must be unused and its entry group must fit in a contiguous free run within one
+existing directory sector; it does not grow a full destination directory.
 Path lookup is case-insensitive and
 supports validated printable-ASCII FAT long names as well as 8.3 aliases.
 `Hls` lists the root; `Hls DOCS` lists a directory; and `Hcat DOCS/README.TXT`
@@ -63,7 +69,8 @@ Each process receives a private table of eight file descriptors, starting at
 descriptor 3, and open files are closed automatically when the process exits.
 User syscalls expose these operations; the ring-3 shell provides `Hpwd`,
 `Hcd path`, `Hls [path]`,
-`Htouch`, `Hcreate`, `Hmkdir`, `Hrmdir`, `Hrm`, `write`, `Hwrite`, and `Hcat`
+`Htouch`, `Hcreate`, `Hmkdir`, `Hrmdir`, `Hrename`, `Hrm`, `write`, `Hwrite`,
+and `Hcat`
 commands (command names ignore letter case). Each file syscall transfers at
 most 256 bytes per call. Operations disable local
 interrupts while updating shared filesystem state; this is intended for the

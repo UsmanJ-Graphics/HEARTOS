@@ -9,7 +9,9 @@ directory and `Hpwd` prints it. Relative disk paths use the current directory;
 absolute paths start at `/`, and `.`/`..` path components are normalized.
 The FAT32 test volume can be browsed and read using root or nested 8.3 aliases
 and printable-ASCII long filenames, such as `Hcat DOCS/Long Notes File.txt`.
-Guarded disk commands are limited to the disposable test volume. Unicode long
+Guarded disk commands include `Hcreate`, `Hwrite`, `Hrm`, `Hmkdir`, `Hrmdir`,
+and `Hrename <old path> => <new path>`; they are limited to the disposable
+test volume. Unicode long
 names are not yet supported by the path interface. Files created by `Htouch`
 and `write` remain in RAM until reboot; those two RAM-file commands still
 create files at the root.

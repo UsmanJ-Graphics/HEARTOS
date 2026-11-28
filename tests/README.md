@@ -15,6 +15,8 @@ LFN directory creation, generated alias path lookup, duplicate rejection and
 rollback, directory creation and rollback
 with nested child-file access, empty-directory deletion/refusal/rollback by LFN
 name and alias,
+guarded cross-directory LFN file rename, alias-based lookup, open-handle
+refusal, and rollback,
 full-directory file and subdirectory extension/rollback, empty multi-cluster
 directory deletion and cluster reclamation, guarded multi-cluster file
 deletion/rollback, FSInfo

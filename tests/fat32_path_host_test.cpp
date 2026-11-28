@@ -1381,6 +1381,102 @@ int main(int argc, char** argv)
         }
     }
 
+    if (passed)
+    {
+        static const uint8_t rename_contents[] =
+            "rename keeps file bytes intact";
+        uint8_t rename_readback[sizeof(rename_contents)]{};
+        size_t rename_read_size = 0;
+        const bool rename_source_created =
+            FAT32::guarded_create_file("/DOCS/Old Rename Test.txt") &&
+            FAT32::guarded_overwrite_file(
+                "/DOCS/Old Rename Test.txt", rename_contents,
+                sizeof(rename_contents) - 1);
+        const bool rename_collision_rejected = rename_source_created &&
+            !FAT32::guarded_rename_file(
+                "/DOCS/Old Rename Test.txt", "/DOCS/README.TXT");
+        passed = expect(rename_collision_rejected,
+                        "reject a rename to an existing file name");
+        VFS::Handle rename_handle = 0;
+        const bool rename_source_cached = passed &&
+            VFS::open("/DOCS/Old Rename Test.txt", VFS::READ,
+                      &rename_handle) == 0;
+        const bool open_file_rename_rejected = rename_source_cached &&
+            !FAT32::guarded_rename_file(
+                "/DOCS/Old Rename Test.txt", "/Moved Rename Test.txt");
+        if (rename_handle)
+            VFS::close(rename_handle);
+        passed = expect(open_file_rename_rejected,
+                        "refuse to rename a file with an open cached handle");
+
+        fail_write_at = sector_write_count + 2;
+        const bool rename_rollback_passed = passed &&
+            !FAT32::guarded_rename_file(
+                "/DOCS/Old Rename Test.txt", "/Moved Rename Test.txt") &&
+            FAT32::read_file_result(
+                read_sector, &volume, "/DOCS/Old Rename Test.txt",
+                rename_readback, sizeof(rename_readback),
+                &rename_read_size) == FAT32::FileReadResult::Loaded &&
+            rename_read_size == sizeof(rename_contents) - 1 &&
+            std::memcmp(rename_readback, rename_contents,
+                        sizeof(rename_contents) - 1) == 0 &&
+            FAT32::read_file_result(
+                read_sector, &volume, "/Moved Rename Test.txt", nullptr, 0,
+                &rename_read_size) == FAT32::FileReadResult::NotFound;
+        passed = expect(rename_rollback_passed,
+                        "roll back a cross-directory LFN file rename failure");
+
+        const bool renamed_to_root = passed &&
+            FAT32::guarded_rename_file(
+                "/DOCS/Old Rename Test.txt", "/Moved Rename Test.txt");
+        passed = expect(renamed_to_root,
+                        "commit a cross-directory long-name file rename");
+        std::memset(rename_readback, 0, sizeof(rename_readback));
+        size_t moved_read_size = 0;
+        size_t missing_source_size = 0;
+        const FAT32::FileReadResult moved_read_result = renamed_to_root
+            ? FAT32::read_file_result(
+                read_sector, &volume, "/Moved Rename Test.txt",
+                rename_readback, sizeof(rename_readback),
+                &moved_read_size)
+            : FAT32::FileReadResult::Error;
+        const FAT32::FileReadResult old_read_result = renamed_to_root
+            ? FAT32::read_file_result(
+                read_sector, &volume, "/DOCS/Old Rename Test.txt", nullptr, 0,
+                &missing_source_size)
+            : FAT32::FileReadResult::Error;
+        const bool renamed_contents_valid = passed &&
+            moved_read_result == FAT32::FileReadResult::Loaded &&
+            moved_read_size == sizeof(rename_contents) - 1 &&
+            std::memcmp(rename_readback, rename_contents,
+                        sizeof(rename_contents) - 1) == 0 &&
+            old_read_result == FAT32::FileReadResult::NotFound;
+        passed = expect(renamed_contents_valid,
+                        "move a long-name file across directories and preserve its data");
+
+        const bool renamed_by_alias = passed &&
+            FAT32::guarded_rename_file(
+                "/MOVEDR~1.TXT", "/DOCS/Final Rename.txt");
+        passed = expect(renamed_by_alias,
+                        "resolve and commit a rename from the generated short alias");
+        std::memset(rename_readback, 0, sizeof(rename_readback));
+        size_t final_read_size = 0;
+        size_t missing_alias_size = 0;
+        const bool alias_rename_valid = passed &&
+            FAT32::read_file_result(
+                read_sector, &volume, "/DOCS/Final Rename.txt",
+                rename_readback, sizeof(rename_readback),
+                &final_read_size) == FAT32::FileReadResult::Loaded &&
+            final_read_size == sizeof(rename_contents) - 1 &&
+            std::memcmp(rename_readback, rename_contents,
+                        sizeof(rename_contents) - 1) == 0 &&
+            FAT32::read_file_result(
+                read_sector, &volume, "/MOVEDR~1.TXT", nullptr, 0,
+                &missing_alias_size) == FAT32::FileReadResult::NotFound;
+        passed = expect(alias_rename_valid,
+                        "rename a disk file by its 8.3 alias into a long name");
+    }
+
     std::fclose(disk_image);
     if (!passed)
         return 1;

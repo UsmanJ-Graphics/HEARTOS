@@ -603,6 +603,17 @@ namespace
         return true;
     }
 
+    static size_t string_length(const char* text)
+    {
+        size_t length = 0;
+        if (text)
+        {
+            while (text[length] != '\0')
+                ++length;
+        }
+        return length;
+    }
+
     static char ascii_lower(char character)
     {
         if (character >= 'A' && character <= 'Z')
@@ -2281,6 +2292,355 @@ namespace FAT32
                     if (character_index < name_length)
                         character = static_cast<uint8_t>(name[character_index]);
                     else if (character_index == name_length)
+                        character = 0;
+                    entry[character_offsets[unit]] =
+                        static_cast<uint8_t>(character);
+                    entry[character_offsets[unit] + 1] =
+                        static_cast<uint8_t>(character >> 8);
+                }
+            }
+        }
+
+        return commit_mutations(guarded_write_sector, guarded_flush,
+                                guarded_read_sector, mutations,
+                                mutation_count);
+    }
+
+    bool guarded_rename_file(const char* source_path,
+                             const char* destination_path)
+    {
+        const Volume* volume = &guarded_write_volume;
+        if (!guarded_read_sector || !guarded_write_sector || !guarded_flush ||
+            !volume->mounted || !source_path || !destination_path ||
+            source_path[0] != '/' || destination_path[0] != '/' ||
+            volume->sectors_per_cluster > MAX_WRITE_SECTORS)
+            return false;
+
+        WriteTransactionGuard transaction_guard;
+        char source_parent_path[VFS::MAX_PATH_LENGTH + 1];
+        char destination_parent_path[VFS::MAX_PATH_LENGTH + 1];
+        const char* source_name = nullptr;
+        const char* destination_name = nullptr;
+        size_t source_name_length = 0;
+        size_t destination_name_length = 0;
+        uint32_t source_parent_cluster = 0;
+        uint32_t destination_parent_cluster = 0;
+        if (!split_path_parent_and_name(source_path, source_parent_path,
+                                        &source_name, &source_name_length) ||
+            !split_path_parent_and_name(destination_path,
+                                        destination_parent_path,
+                                        &destination_name,
+                                        &destination_name_length) ||
+            !valid_path_component(source_name, source_name_length) ||
+            !valid_path_component(destination_name,
+                                  destination_name_length) ||
+            !resolve_directory_cluster(guarded_read_sector, volume,
+                                       source_parent_path,
+                                       &source_parent_cluster) ||
+            !resolve_directory_cluster(guarded_read_sector, volume,
+                                       destination_parent_path,
+                                       &destination_parent_cluster))
+            return false;
+
+        char source_short_name[11];
+        const bool source_has_short_name =
+            parse_short_component(source_name, source_name_length,
+                                  source_short_name);
+        DirectoryEntry source{};
+        if (find_directory_entry(
+                guarded_read_sector, volume, source_parent_cluster,
+                source_has_short_name ? source_short_name : nullptr,
+                source_name, source_name_length, &source) !=
+                EntryLookupResult::Found ||
+            (source.has_long_name &&
+             (source.long_name_entry_count == 0 ||
+              source.long_name_sector_lba != source.sector_lba ||
+              source.long_name_sector_offset +
+                      source.long_name_entry_count * 32 !=
+                  source.sector_offset)) ||
+            (source.attributes & (0x01U | 0x08U | 0x10U)) ||
+            source.sector_offset > SECTOR_SIZE - 32)
+            return false;
+
+        char destination_short_name[11];
+        const bool destination_has_short_name =
+            parse_short_component(destination_name, destination_name_length,
+                                  destination_short_name);
+        DirectoryEntry existing{};
+        const EntryLookupResult destination_lookup = find_directory_entry(
+            guarded_read_sector, volume, destination_parent_cluster,
+            destination_has_short_name ? destination_short_name : nullptr,
+            destination_name, destination_name_length, &existing);
+        if (destination_lookup == EntryLookupResult::Found)
+            return source_parent_cluster == destination_parent_cluster &&
+                   source.sector_lba == existing.sector_lba &&
+                   source.sector_offset == existing.sector_offset;
+        if (destination_lookup != EntryLookupResult::NotFound)
+            return false;
+        if (!destination_has_short_name &&
+            !generate_short_alias(guarded_read_sector, volume,
+                                  destination_parent_cluster,
+                                  destination_name,
+                                  destination_name_length,
+                                  destination_short_name))
+            return false;
+
+        const uint32_t destination_long_entry_count =
+            destination_has_short_name ? 0 : static_cast<uint32_t>(
+                (destination_name_length + 1 +
+                 FAT32_LFN_UNITS_PER_ENTRY - 1) /
+                FAT32_LFN_UNITS_PER_ENTRY);
+        const uint32_t required_slots =
+            destination_long_entry_count + 1;
+        uint64_t destination_sector_lba = 0;
+        uint32_t destination_entry_offset = 0;
+        bool found_destination_slots = false;
+        bool directory_end = false;
+        uint32_t cluster = destination_parent_cluster;
+        for (uint32_t chain_index = 0;
+             chain_index < volume->cluster_count &&
+             !found_destination_slots; ++chain_index)
+        {
+            if (!valid_cluster(volume, cluster))
+                return false;
+            for (uint32_t sector_index = 0;
+                 sector_index < volume->sectors_per_cluster &&
+                 !found_destination_slots; ++sector_index)
+            {
+                uint64_t relative_lba = 0;
+                uint8_t sector[SECTOR_SIZE];
+                if (!cluster_sector_lba(volume, cluster, sector_index,
+                                        &relative_lba) ||
+                    !read_volume_sector(guarded_read_sector, volume,
+                                        relative_lba, sector) ||
+                    volume->partition_start_lba > UINT64_MAX - relative_lba)
+                    return false;
+                const uint64_t absolute_lba =
+                    volume->partition_start_lba + relative_lba;
+                uint32_t free_run_start = 0;
+                uint32_t free_run_length = 0;
+                for (uint32_t offset = 0; offset < SECTOR_SIZE;
+                     offset += 32)
+                {
+                    if (sector[offset] == 0)
+                        directory_end = true;
+                    bool source_slot = false;
+                    if (source_parent_cluster == destination_parent_cluster)
+                    {
+                        const uint64_t source_first_lba = source.has_long_name
+                            ? source.long_name_sector_lba : source.sector_lba;
+                        const uint32_t source_first_offset =
+                            source.has_long_name
+                                ? source.long_name_sector_offset
+                                : source.sector_offset;
+                        const uint32_t source_slots =
+                            source.long_name_entry_count + 1;
+                        source_slot = absolute_lba == source_first_lba &&
+                            offset >= source_first_offset &&
+                            offset < source_first_offset + source_slots * 32;
+                    }
+                    if (directory_end || sector[offset] == 0xE5 ||
+                        source_slot)
+                    {
+                        if (free_run_length == 0)
+                            free_run_start = offset;
+                        ++free_run_length;
+                        if (free_run_length >= required_slots &&
+                            (!directory_end ||
+                             free_run_start / 32 + required_slots <
+                                 SECTOR_SIZE / 32))
+                        {
+                            destination_sector_lba = absolute_lba;
+                            destination_entry_offset = free_run_start;
+                            found_destination_slots = true;
+                            break;
+                        }
+                    }
+                    else
+                    {
+                        free_run_length = 0;
+                    }
+                }
+            }
+            if (!found_destination_slots)
+            {
+                uint32_t next = 0;
+                bool at_end = false;
+                if (!next_cluster(guarded_read_sector, volume, cluster,
+                                  &next, &at_end))
+                    return false;
+                if (at_end)
+                    break;
+                cluster = next;
+            }
+        }
+        if (!found_destination_slots)
+            return false;
+
+        SectorMutation* const mutations = write_mutations;
+        size_t mutation_count = 0;
+        SectorMutation* destination_mutation = nullptr;
+        SectorMutation* source_mutation = nullptr;
+        if (!find_or_add_mutation(guarded_read_sector, mutations,
+                                  &mutation_count, destination_sector_lba,
+                                  &destination_mutation) ||
+            !find_or_add_mutation(guarded_read_sector, mutations,
+                                  &mutation_count, source.sector_lba,
+                                  &source_mutation))
+            return false;
+
+        for (size_t index = 0; index < sizeof(source.short_name); ++index)
+        {
+            if (source.short_name[index] !=
+                source_mutation->original[source.sector_offset + index])
+                return false;
+        }
+        for (uint32_t index = 0; index < source.long_name_entry_count; ++index)
+        {
+            const uint32_t offset = source.long_name_sector_offset + index * 32;
+            if (offset > SECTOR_SIZE - 32 ||
+                source_mutation->original[offset + 11] != 0x0F)
+                return false;
+        }
+
+        char source_short_display[13];
+        char destination_short_display[13];
+        if (!format_short_name(source.short_name, source_short_display,
+                               sizeof(source_short_display)) ||
+            !format_short_name(
+                reinterpret_cast<const uint8_t*>(destination_short_name),
+                                destination_short_display,
+                                sizeof(destination_short_display)))
+            return false;
+        char source_short_path[VFS::MAX_PATH_LENGTH + 1];
+        char source_long_path[VFS::MAX_PATH_LENGTH + 1];
+        char destination_cache_path[VFS::MAX_PATH_LENGTH + 1];
+        char destination_short_path[VFS::MAX_PATH_LENGTH + 1];
+        const char* const source_display = source.has_long_name
+            ? source.long_name : source_short_display;
+        const size_t source_display_length =
+            source.has_long_name ? string_length(source.long_name)
+                                 : string_length(source_short_display);
+        const size_t destination_parent_length =
+            string_length(destination_parent_path);
+        const size_t source_parent_length = string_length(source_parent_path);
+        const size_t destination_separator =
+            destination_parent_length == 1 ? 0 : 1;
+        const size_t source_separator = source_parent_length == 1 ? 0 : 1;
+        if (destination_parent_length + destination_separator +
+                destination_name_length > VFS::MAX_PATH_LENGTH ||
+            destination_parent_length + destination_separator +
+                string_length(destination_short_display) >
+                    VFS::MAX_PATH_LENGTH ||
+            source_parent_length + source_separator +
+                source_display_length > VFS::MAX_PATH_LENGTH ||
+            source_parent_length + source_separator +
+                string_length(source_short_display) >
+                    VFS::MAX_PATH_LENGTH)
+            return false;
+        size_t destination_path_length = 0;
+        for (; destination_path_length < destination_parent_length;
+             ++destination_path_length)
+            destination_cache_path[destination_path_length] =
+                destination_parent_path[destination_path_length];
+        if (destination_separator)
+            destination_cache_path[destination_path_length++] = '/';
+        for (size_t index = 0; index < destination_name_length; ++index)
+            destination_cache_path[destination_path_length++] =
+                destination_name[index];
+        destination_cache_path[destination_path_length] = '\0';
+
+        destination_path_length = 0;
+        for (; destination_path_length < destination_parent_length;
+             ++destination_path_length)
+            destination_short_path[destination_path_length] =
+                destination_parent_path[destination_path_length];
+        if (destination_separator)
+            destination_short_path[destination_path_length++] = '/';
+        for (size_t index = 0;
+             index < string_length(destination_short_display); ++index)
+            destination_short_path[destination_path_length++] =
+                destination_short_display[index];
+        destination_short_path[destination_path_length] = '\0';
+
+        size_t source_path_length = 0;
+        for (; source_path_length < source_parent_length; ++source_path_length)
+            source_short_path[source_path_length] =
+                source_parent_path[source_path_length];
+        if (source_separator)
+            source_short_path[source_path_length++] = '/';
+        for (size_t index = 0; index < string_length(source_short_display);
+             ++index)
+            source_short_path[source_path_length++] = source_short_display[index];
+        source_short_path[source_path_length] = '\0';
+
+        source_path_length = 0;
+        for (; source_path_length < source_parent_length; ++source_path_length)
+            source_long_path[source_path_length] =
+                source_parent_path[source_path_length];
+        if (source_separator)
+            source_long_path[source_path_length++] = '/';
+        for (size_t index = 0; index < source_display_length; ++index)
+            source_long_path[source_path_length++] = source_display[index];
+        source_long_path[source_path_length] = '\0';
+
+        if (!VFS::invalidate_read_only_file(source_path) ||
+            !VFS::invalidate_read_only_file(source_short_path) ||
+            !VFS::invalidate_read_only_file(source_long_path) ||
+            !VFS::invalidate_read_only_file(destination_cache_path) ||
+            !VFS::invalidate_read_only_file(destination_short_path))
+            return false;
+
+        const uint32_t source_first_offset = source.has_long_name
+            ? source.long_name_sector_offset : source.sector_offset;
+        for (uint32_t index = 0; index < source.long_name_entry_count; ++index)
+            source_mutation->updated[source_first_offset + index * 32] = 0xE5;
+        source_mutation->updated[source.sector_offset] = 0xE5;
+
+        for (uint32_t index = 0; index < required_slots * 32; ++index)
+            destination_mutation->updated[destination_entry_offset + index] = 0;
+        const uint32_t destination_short_offset = destination_entry_offset +
+                                                  destination_long_entry_count * 32;
+        for (uint32_t index = 0; index < 32; ++index)
+            destination_mutation->updated[destination_short_offset + index] =
+                source_mutation->original[source.sector_offset + index];
+        for (size_t index = 0; index < sizeof(destination_short_name); ++index)
+            destination_mutation->updated[destination_short_offset + index] =
+                static_cast<uint8_t>(destination_short_name[index]);
+
+        if (destination_long_entry_count != 0)
+        {
+            const uint8_t checksum = short_name_checksum(
+                destination_mutation->updated + destination_short_offset);
+            static const uint8_t character_offsets[
+                FAT32_LFN_UNITS_PER_ENTRY] = {
+                    1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30
+                };
+            for (uint32_t slot = 0;
+                 slot < destination_long_entry_count; ++slot)
+            {
+                const uint32_t ordinal =
+                    destination_long_entry_count - slot;
+                uint8_t* entry = destination_mutation->updated +
+                    destination_entry_offset + slot * 32;
+                entry[0] = static_cast<uint8_t>(ordinal |
+                                                (slot == 0 ? 0x40U : 0));
+                entry[11] = 0x0F;
+                entry[12] = 0;
+                entry[13] = checksum;
+                entry[26] = 0;
+                entry[27] = 0;
+                const size_t base = static_cast<size_t>(ordinal - 1) *
+                                    FAT32_LFN_UNITS_PER_ENTRY;
+                for (uint32_t unit = 0;
+                     unit < FAT32_LFN_UNITS_PER_ENTRY; ++unit)
+                {
+                    const size_t character_index = base + unit;
+                    uint16_t character = 0xFFFF;
+                    if (character_index < destination_name_length)
+                        character = static_cast<uint8_t>(
+                            destination_name[character_index]);
+                    else if (character_index == destination_name_length)
                         character = 0;
                     entry[character_offsets[unit]] =
                         static_cast<uint8_t>(character);
