@@ -1311,6 +1311,73 @@ int main(int argc, char** argv)
                                 duplicate_long_directory_rejected &&
                                 long_directory_listed && child_read_by_alias,
                             "create, list, and resolve a printable-ASCII LFN directory");
+
+            const bool nonempty_directory_preserved = passed &&
+                !FAT32::guarded_delete_directory(
+                    "/DOCS/Long Directory") &&
+                FAT32::read_file_result(
+                    read_sector, &volume,
+                    "/DOCS/LONGDI~1/CHILD.TXT",
+                    long_directory_child_readback,
+                    sizeof(long_directory_child_readback),
+                    &write_file_size) == FAT32::FileReadResult::Loaded;
+            passed = expect(nonempty_directory_preserved,
+                            "refuse to delete an LFN directory containing a file");
+
+            const bool deleted_lfn_directory_child = passed &&
+                FAT32::guarded_delete_file(
+                    "/DOCS/Long Directory/CHILD.TXT");
+            fail_write_at = sector_write_count + 5;
+            const bool failed_lfn_rmdir_rolled_back =
+                deleted_lfn_directory_child &&
+                !FAT32::guarded_delete_directory(
+                    "/DOCS/LONGDI~1");
+            Listing docs_after_failed_lfn_rmdir{};
+            bool long_directory_survived = false;
+            if (failed_lfn_rmdir_rolled_back && FAT32::list_directory(
+                    read_sector, &volume, "/DOCS", collect_entry,
+                    &docs_after_failed_lfn_rmdir))
+            {
+                for (size_t index = 0;
+                     index < docs_after_failed_lfn_rmdir.count; ++index)
+                {
+                    long_directory_survived = long_directory_survived ||
+                        (docs_after_failed_lfn_rmdir.directories[index] &&
+                         std::strcmp(
+                             docs_after_failed_lfn_rmdir.names[index],
+                             "Long Directory") == 0);
+                }
+            }
+            passed = expect(failed_lfn_rmdir_rolled_back &&
+                                long_directory_survived,
+                            "roll back a failed LFN directory deletion by alias");
+
+            const bool deleted_lfn_directory = passed &&
+                FAT32::guarded_delete_directory(
+                    "/DOCS/Long Directory");
+            Listing docs_after_lfn_rmdir{};
+            bool long_directory_remains = false;
+            if (deleted_lfn_directory && FAT32::list_directory(
+                    read_sector, &volume, "/DOCS", collect_entry,
+                    &docs_after_lfn_rmdir))
+            {
+                for (size_t index = 0;
+                     index < docs_after_lfn_rmdir.count; ++index)
+                {
+                    long_directory_remains = long_directory_remains ||
+                        std::strcmp(docs_after_lfn_rmdir.names[index],
+                                    "Long Directory") == 0 ||
+                        std::strcmp(docs_after_lfn_rmdir.names[index],
+                                    "LONGDI~1") == 0;
+                }
+            }
+            passed = expect(deleted_lfn_directory &&
+                                !long_directory_remains &&
+                                !FAT32::list_directory(
+                                    read_sector, &volume,
+                                    "/DOCS/LONGDI~1", collect_entry,
+                                    &docs_after_lfn_rmdir),
+                            "remove an empty LFN directory by long name and clean its alias");
         }
     }
 

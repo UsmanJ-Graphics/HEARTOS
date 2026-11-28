@@ -351,7 +351,7 @@ static void execute_hrmdir(const char* name)
                  (uint64_t)(uintptr_t)path) == 0)
         write_text("Disk directory removed.\r\n");
     else
-        write_text("Hrmdir failed: directory must be empty and use an 8.3 name on the guarded test disk.\r\n");
+        write_text("Hrmdir failed: directory must be empty and use a supported name on the guarded test disk.\r\n");
 }
 
 static void execute_cat(const char* name)

@@ -97,7 +97,7 @@ namespace FAT32
     bool guarded_create_directory(const char* path);
     /* Deletes an 8.3 file or validated same-sector LFN entry group. */
     bool guarded_delete_file(const char* path);
-    /* Removes an empty 8.3 directory, releasing its bounded cluster chain. */
+    /* Removes an empty 8.3 or validated LFN directory and its bounded chain. */
     bool guarded_delete_directory(const char* path);
 
     /* Exposes root-level and nested FAT32 files through VFS, read-only. */

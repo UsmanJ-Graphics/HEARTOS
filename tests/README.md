@@ -10,7 +10,8 @@ duplicate rejection, LFN listing/VFS reads and partial-write rollback, LFN
 deletion by alias with entry cleanup/cache invalidation and rollback, guarded
 LFN directory creation, generated alias path lookup, duplicate rejection and
 rollback, directory creation and rollback
-with nested child-file access, empty-directory deletion/refusal/rollback,
+with nested child-file access, empty-directory deletion/refusal/rollback by LFN
+name and alias,
 full-directory file and subdirectory extension/rollback, empty multi-cluster
 directory deletion and cluster reclamation, guarded multi-cluster file
 deletion/rollback, FSInfo

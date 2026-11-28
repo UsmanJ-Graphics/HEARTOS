@@ -2508,18 +2508,26 @@ namespace FAT32
         uint32_t parent_cluster = 0;
         if (!split_path_parent_and_name(path, parent_path, &name,
                                         &name_length) ||
+            !valid_path_component(name, name_length) ||
             !resolve_directory_cluster(guarded_read_sector, volume,
                                        parent_path, &parent_cluster))
             return false;
         char name_83[11];
-        if (!parse_short_component(name, name_length, name_83))
-            return false;
+        const bool short_name =
+            parse_short_component(name, name_length, name_83);
 
         DirectoryEntry directory{};
         if (find_directory_entry(guarded_read_sector, volume, parent_cluster,
-                                 name_83, nullptr, 0, &directory) !=
+                                 short_name ? name_83 : nullptr, name,
+                                 name_length, &directory) !=
                 EntryLookupResult::Found ||
-            directory.has_long_name || !(directory.attributes & 0x10U) ||
+            (directory.has_long_name &&
+             (directory.long_name_entry_count == 0 ||
+              directory.long_name_sector_lba != directory.sector_lba ||
+              directory.long_name_sector_offset +
+                      directory.long_name_entry_count * 32 !=
+                  directory.sector_offset)) ||
+            !(directory.attributes & 0x10U) ||
             !valid_cluster(volume, directory.first_cluster) ||
             directory.sector_offset > SECTOR_SIZE - 32)
             return false;
@@ -2636,9 +2644,9 @@ namespace FAT32
                                   &parent_mutation))
             return false;
         bool name_matches = true;
-        for (size_t index = 0; index < sizeof(name_83); ++index)
+        for (size_t index = 0; index < sizeof(directory.short_name); ++index)
         {
-            if (static_cast<uint8_t>(name_83[index]) !=
+            if (directory.short_name[index] !=
                 parent_mutation->original[directory.sector_offset + index])
             {
                 name_matches = false;
@@ -2647,6 +2655,16 @@ namespace FAT32
         }
         if (!name_matches)
             return false;
+        for (uint32_t index = 0;
+             index < directory.long_name_entry_count; ++index)
+        {
+            const uint32_t entry_offset =
+                directory.long_name_sector_offset + index * 32;
+            if (entry_offset > SECTOR_SIZE - 32 ||
+                parent_mutation->original[entry_offset + 11] != 0x0F)
+                return false;
+            parent_mutation->updated[entry_offset] = 0xE5;
+        }
         parent_mutation->updated[directory.sector_offset] = 0xE5;
 
         uint8_t observed[SECTOR_SIZE];
