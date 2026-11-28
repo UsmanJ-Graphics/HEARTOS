@@ -190,6 +190,11 @@ namespace
         bool has_long_name;
         uint64_t sector_lba;
         uint32_t sector_offset;
+        uint64_t long_name_sector_lba;
+        uint32_t long_name_sector_offset;
+        uint8_t long_name_entry_count;
+        uint8_t short_name[11];
+        char long_name[VFS::MAX_PATH_LENGTH + 1];
     };
 
     struct SectorMutation
@@ -666,6 +671,9 @@ namespace
         uint32_t cluster = directory_cluster;
         LongFileNameState long_name_state{};
         reset_long_file_name(&long_name_state);
+        uint64_t long_name_sector_lba = 0;
+        uint32_t long_name_sector_offset = 0;
+        uint8_t long_name_entry_count = 0;
         for (uint32_t chain_length = 0;
              chain_length < volume->cluster_count;
              ++chain_length)
@@ -695,16 +703,29 @@ namespace
                     if (entry[0] == 0xE5)
                     {
                         reset_long_file_name(&long_name_state);
+                        long_name_entry_count = 0;
                         continue;
                     }
                     if (entry[11] == 0x0F)
                     {
+                        if (entry[0] & 0x40U)
+                        {
+                            long_name_sector_lba =
+                                volume->partition_start_lba + relative_lba;
+                            long_name_sector_offset = offset;
+                            long_name_entry_count = 0;
+                        }
+                        if (long_name_entry_count < FAT32_LFN_ENTRY_COUNT)
+                            ++long_name_entry_count;
+                        else
+                            long_name_entry_count = 0;
                         consume_long_file_name_entry(entry, &long_name_state);
                         continue;
                     }
                     if ((entry[11] & 0x08U) != 0)
                     {
                         reset_long_file_name(&long_name_state);
+                        long_name_entry_count = 0;
                         continue;
                     }
 
@@ -725,6 +746,12 @@ namespace
                             component_length);
                     }
                     const bool has_long_name = long_name_state.active;
+                    char validated_long_name[
+                        VFS::MAX_PATH_LENGTH + 1];
+                    const bool valid_lfn = matches &&
+                        format_long_file_name(entry, &long_name_state,
+                                              validated_long_name,
+                                              sizeof(validated_long_name));
                     reset_long_file_name(&long_name_state);
                     if (matches)
                     {
@@ -738,8 +765,26 @@ namespace
                         result->sector_lba = volume->partition_start_lba +
                                              relative_lba;
                         result->sector_offset = offset;
+                        for (size_t index = 0; index < 11; ++index)
+                            result->short_name[index] = entry[index];
+                        result->long_name_entry_count = valid_lfn
+                            ? long_name_entry_count : 0;
+                        result->long_name_sector_lba = valid_lfn
+                            ? long_name_sector_lba : 0;
+                        result->long_name_sector_offset = valid_lfn
+                            ? long_name_sector_offset : 0;
+                        if (valid_lfn)
+                        {
+                            size_t name_index = 0;
+                            do
+                            {
+                                result->long_name[name_index] =
+                                    validated_long_name[name_index];
+                            } while (validated_long_name[name_index++] != '\0');
+                        }
                         return EntryLookupResult::Found;
                     }
+                    long_name_entry_count = 0;
                 }
             }
 
@@ -2191,7 +2236,7 @@ namespace FAT32
         uint32_t directory_cluster = 0;
         if (!split_path_parent_and_name(path, parent_path, &name,
                                         &name_length) ||
-            name_length > 12 ||
+            !valid_path_component(name, name_length) ||
             !resolve_directory_cluster(guarded_read_sector,
                                        &guarded_write_volume, parent_path,
                                        &directory_cluster))
@@ -2200,13 +2245,20 @@ namespace FAT32
         }
 
         char name_83[11];
-        if (!parse_short_component(name, name_length, name_83))
-            return false;
+        const bool has_short_name =
+            parse_short_component(name, name_length, name_83);
         DirectoryEntry file{};
         if (find_directory_entry(guarded_read_sector, &guarded_write_volume,
-                                 directory_cluster, name_83, nullptr, 0,
+                                 directory_cluster,
+                                 has_short_name ? name_83 : nullptr, name,
+                                 name_length,
                                  &file) != EntryLookupResult::Found ||
-            file.has_long_name || (file.attributes & (0x01U | 0x08U | 0x10U)) ||
+            (file.has_long_name &&
+             (file.long_name_entry_count == 0 ||
+              file.long_name_sector_lba != file.sector_lba ||
+              file.long_name_sector_offset +
+                      file.long_name_entry_count * 32 != file.sector_offset)) ||
+            (file.attributes & (0x01U | 0x08U | 0x10U)) ||
             file.size > MAX_WRITE_SIZE ||
             (file.size != 0 &&
              !valid_cluster(&guarded_write_volume, file.first_cluster)))
@@ -2277,19 +2329,64 @@ namespace FAT32
             return false;
         }
         bool name_matches = true;
-        for (size_t index = 0; index < sizeof(name_83); ++index)
+        for (size_t index = 0; index < sizeof(file.short_name); ++index)
         {
-            if (static_cast<uint8_t>(name_83[index]) !=
+            if (file.short_name[index] !=
                 directory_mutation->original[file.sector_offset + index])
             {
                 name_matches = false;
                 break;
             }
         }
-        if (!name_matches ||
-            !VFS::invalidate_read_only_file(path))
+        if (!name_matches)
         {
             return false;
+        }
+        if (file.has_long_name)
+        {
+            char canonical_path[VFS::MAX_PATH_LENGTH + 1];
+            size_t canonical_length = 0;
+            for (; canonical_length < VFS::MAX_PATH_LENGTH &&
+                   parent_path[canonical_length] != '\0'; ++canonical_length)
+                canonical_path[canonical_length] =
+                    parent_path[canonical_length];
+            if (canonical_length == 1 && canonical_path[0] == '/')
+                --canonical_length;
+            else
+                canonical_path[canonical_length++] = '/';
+            size_t long_name_length = 0;
+            while (file.long_name[long_name_length] != '\0')
+                ++long_name_length;
+            if (canonical_length + long_name_length <=
+                VFS::MAX_PATH_LENGTH)
+            {
+                for (size_t index = 0; index < long_name_length; ++index)
+                    canonical_path[canonical_length + index] =
+                        file.long_name[index];
+                canonical_path[canonical_length + long_name_length] = '\0';
+                if (!VFS::invalidate_read_only_file(path) ||
+                    !VFS::invalidate_read_only_file(canonical_path))
+                    return false;
+            }
+            else if (!VFS::invalidate_read_only_file(path))
+            {
+                return false;
+            }
+        }
+        else if (!VFS::invalidate_read_only_file(path))
+        {
+            return false;
+        }
+        for (uint32_t index = 0; index < file.long_name_entry_count; ++index)
+        {
+            const uint32_t entry_offset =
+                file.long_name_sector_offset + index * 32;
+            if (entry_offset > SECTOR_SIZE - 32 ||
+                directory_mutation->original[entry_offset + 11] != 0x0F)
+            {
+                return false;
+            }
+            directory_mutation->updated[entry_offset] = 0xE5;
         }
         directory_mutation->updated[file.sector_offset] = 0xE5;
 

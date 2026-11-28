@@ -5,7 +5,10 @@ Boot, memory, CPU, driver and kernel tests.
 image, then checks case-insensitive nested file reads, root and subdirectory
 listings, VFS integration, validated multi-entry LFN reads, short-alias
 fallback, guarded multi-cluster FAT32 rewrite/rollback/restore, guarded empty
-root and nested file creation/rollback, guarded directory creation and rollback
+root and nested 8.3/long-name file creation, generated alias lookup, case-insensitive
+duplicate rejection, LFN listing/VFS reads and partial-write rollback, LFN
+deletion by alias with entry cleanup/cache invalidation and rollback, guarded
+directory creation and rollback
 with nested child-file access, empty-directory deletion/refusal/rollback,
 full-directory file and subdirectory extension/rollback, empty multi-cluster
 directory deletion and cluster reclamation, guarded multi-cluster file

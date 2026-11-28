@@ -1195,6 +1195,59 @@ int main(int argc, char** argv)
                             generated_alias_works &&
                             long_name_listed,
                         "create, list, and read an ASCII FAT32 long filename");
+
+        if (passed)
+        {
+            fail_next_write_partially = true;
+            size_t still_present_size = 1;
+            const bool failed_long_delete_rolled_back =
+                !FAT32::guarded_delete_file(
+                    "/DOCS/Long Created File.txt") &&
+                FAT32::read_file_result(
+                    read_sector, &volume, "/DOCS/Long Created File.txt",
+                    nullptr, 0, &still_present_size) ==
+                    FAT32::FileReadResult::Loaded && still_present_size == 0;
+            passed = expect(failed_long_delete_rolled_back,
+                            "restore LFN and short entries after a partial delete");
+
+            VFS::Handle cached_again = 0;
+            const bool cached_after_rollback = passed &&
+                VFS::open("/DOCS/Long Created File.txt", VFS::READ,
+                          &cached_again) == 0 &&
+                VFS::read(cached_again, write_file_data,
+                          sizeof(write_file_data)) == 0;
+            if (cached_again)
+                VFS::close(cached_again);
+            const bool deleted_by_alias = passed &&
+                cached_after_rollback &&
+                FAT32::guarded_delete_file("/DOCS/LONGCR~1.TXT") &&
+                FAT32::read_file_result(
+                    read_sector, &volume, "/DOCS/Long Created File.txt",
+                    nullptr, 0, &still_present_size) ==
+                    FAT32::FileReadResult::NotFound &&
+                FAT32::read_file_result(
+                    read_sector, &volume, "/DOCS/LONGCR~1.TXT", nullptr, 0,
+                    &still_present_size) == FAT32::FileReadResult::NotFound &&
+                VFS::open("/DOCS/Long Created File.txt", VFS::READ,
+                          &cached_again) == -2;
+            Listing docs_after_long_delete{};
+            bool long_name_remains = false;
+            if (deleted_by_alias && FAT32::list_directory(
+                                        read_sector, &volume, "/DOCS",
+                                        collect_entry,
+                                        &docs_after_long_delete))
+            {
+                for (size_t index = 0;
+                     index < docs_after_long_delete.count; ++index)
+                {
+                    long_name_remains = long_name_remains ||
+                        std::strcmp(docs_after_long_delete.names[index],
+                                    "Long Created File.txt") == 0;
+                }
+            }
+            passed = expect(deleted_by_alias && !long_name_remains,
+                            "delete an LFN file by alias and remove both entries");
+        }
     }
 
     std::fclose(disk_image);

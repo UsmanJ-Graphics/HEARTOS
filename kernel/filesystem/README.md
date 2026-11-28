@@ -18,21 +18,27 @@ multi-cluster FAT32 fixture tests pass. It rejects missing files, read-only
 files, empty writes, and payloads over 4096 bytes. Host tests and the opt-in
 disposable-image boot test exercise this API. There is no write journal, so
 power loss during a multi-sector update can leave partial metadata.
-`Hcreate PATH/NAME.TXT` creates an empty 8.3 file in the root or an existing
-directory through the same guarded write path. If that directory is full,
-`Hcreate` allocates and links one zeroed cluster transactionally; this is
-limited to clusters of at most eight sectors. `Hmkdir PATH/NAME` creates an
-8.3 subdirectory in the root or an existing directory, allocating one cluster
-and initializing its `.` and `..` entries. If the parent is full, `Hmkdir`
-allocates a second cluster for the parent and includes it in the same guarded
-transaction. Both commands reject name collisions and unsupported names. `Hrmdir
-PATH/NAME` removes an empty, single-cluster 8.3 directory and releases its
-cluster; it rejects non-empty directories and chains longer than eight
-clusters. Long-name file or directory creation is not implemented.
-`Htouch` continues to create RAM-only files. `Hrm PATH/NAME.TXT` deletes an 8.3
-disk file, frees its cluster chain, and invalidates the VFS cache. It rejects
-directories, read-only files, and entries with associated long names. Open files
-must be closed before deletion.
+`Hcreate PATH/NAME` creates an empty 8.3 or printable-ASCII long-name file in
+the root or an existing directory through the same guarded write path. Long
+names receive a collision-checked generated 8.3 alias and validated LFN entries;
+the LFN entries and short entry are committed together and must fit in one
+directory sector. If the directory is full, `Hcreate` allocates and links one
+zeroed cluster transactionally; this is limited to clusters of at most eight
+sectors. `Hmkdir PATH/NAME` creates an 8.3 subdirectory in the root or an
+existing directory, allocating one cluster and initializing its `.` and `..`
+entries. If the parent is full, `Hmkdir` allocates a second cluster for the
+parent and includes it in the same guarded transaction. Both commands reject
+name collisions and unsupported names. `Hrmdir PATH/NAME` removes an empty 8.3
+directory with a chain of up to eight clusters and releases the full chain; it
+rejects non-empty or longer chains. Long-name directory creation is not
+implemented.
+`Htouch` continues to create RAM-only files. `Hrm PATH/NAME` deletes an 8.3 or
+validated printable-ASCII long-name disk file by either its long name or short
+alias, removes its associated LFN entries, frees its cluster chain, and
+invalidates the VFS cache. The LFN group must be valid and fit in the same
+directory sector as its short entry. It rejects directories, read-only files,
+and malformed or unsupported LFN groups. Open files must be closed before
+deletion.
 Path lookup is case-insensitive and
 supports validated printable-ASCII FAT long names as well as 8.3 aliases.
 `Hls` lists the root; `Hls DOCS` lists a directory; and `Hcat DOCS/README.TXT`
@@ -52,14 +58,14 @@ and close. Handles include a generation so using one after close is rejected.
 Each process receives a private table of eight file descriptors, starting at
 descriptor 3, and open files are closed automatically when the process exits.
 User syscalls expose these operations; the ring-3 shell provides `Hls [path]`,
-`Htouch`, `write`, and `Hcat path` commands (command names ignore letter case). Each
-file syscall transfers at most 256 bytes per call. Operations disable local
+`Htouch`, `Hcreate`, `Hmkdir`, `Hrmdir`, `Hrm`, `write`, `Hwrite`, and `Hcat`
+commands (command names ignore letter case). Each file syscall transfers at
+most 256 bytes per call. Operations disable local
 interrupts while updating shared filesystem state; this is intended for the
 current single-core kernel and is not an SMP lock. Disk reads happen outside
 that critical section and the loaded contents are cached in RAM. Errors use
 negative errno-style values. RAM file contents are lost on reboot. Persistent
-general-purpose persistent disk storage and directory-chain growth are future
-work. Unicode long names and
+general-purpose disk storage is future work. Unicode long names and
 names longer than the current path limit are not yet exposed through the shell.
 
 Boot self-tests check create/write/read including a zero byte, independent

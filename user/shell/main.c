@@ -295,7 +295,7 @@ static void execute_hcreate(const char* name)
     char path[HEARTOS_MAX_FILE_PATH_LENGTH + 1];
     if (!make_path(name, length, path))
     {
-        write_text("Usage: Hcreate <directory/8.3-filename>");
+        write_text("Usage: Hcreate <directory/filename>");
         write_text("\r\n");
         return;
     }
@@ -303,7 +303,7 @@ static void execute_hcreate(const char* name)
                  (uint64_t)(uintptr_t)path) == 0)
         write_text("Disk file created.\r\n");
     else
-        write_text("Hcreate failed: use a new 8.3 name in an existing directory on the guarded test disk.\r\n");
+        write_text("Hcreate failed: use a new supported name in an existing directory on the guarded test disk.\r\n");
 }
 
 static void execute_hrm(const char* name)
@@ -312,14 +312,14 @@ static void execute_hrm(const char* name)
     char path[HEARTOS_MAX_FILE_PATH_LENGTH + 1];
     if (!make_path(name, length, path))
     {
-        write_text("Usage: Hrm <directory/8.3-filename>\r\n");
+        write_text("Usage: Hrm <directory/filename>\r\n");
         return;
     }
     if (syscall1(SYS_GUARDED_FAT32_DELETE,
                  (uint64_t)(uintptr_t)path) == 0)
         write_text("Disk file deleted.\r\n");
     else
-        write_text("Hrm failed: close the file and use an existing 8.3 file in an existing directory on the guarded test disk.\r\n");
+        write_text("Hrm failed: close the file and use an existing supported file in an existing directory on the guarded test disk.\r\n");
 }
 
 static void execute_hmkdir(const char* name)
