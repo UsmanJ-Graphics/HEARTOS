@@ -14,7 +14,8 @@ namespace
 {
     constexpr uint64_t USER_IMAGE_BASE = 0x4000000000ULL;
     constexpr uint64_t USER_STACK_BASE = USER_IMAGE_BASE + 0x200000ULL;
-    constexpr size_t USER_STACK_PAGES = 3;
+    /* Leave room for the shell's command, history, and filesystem buffers. */
+    constexpr size_t USER_STACK_PAGES = 6;
     constexpr size_t MAX_USER_IMAGE_SIZE = 0x100000;
     constexpr size_t MAX_USER_IMAGE_PAGES =
         MAX_USER_IMAGE_SIZE / Memory::Virtual::PAGE_SIZE;
