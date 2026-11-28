@@ -25,6 +25,7 @@ enum
     SYS_GUARDED_FAT32_MKDIR = HEARTOS_SYSCALL_GUARDED_FAT32_MKDIR,
     SYS_GUARDED_FAT32_RMDIR = HEARTOS_SYSCALL_GUARDED_FAT32_RMDIR,
     SYS_GUARDED_FAT32_RENAME = HEARTOS_SYSCALL_GUARDED_FAT32_RENAME,
+    SYS_GUARDED_FAT32_COPY = HEARTOS_SYSCALL_GUARDED_FAT32_COPY,
     FILE_OPEN_READ = HEARTOS_FILE_OPEN_READ,
     FILE_OPEN_WRITE = HEARTOS_FILE_OPEN_WRITE,
     FILE_OPEN_CREATE = HEARTOS_FILE_OPEN_CREATE,
@@ -462,6 +463,41 @@ static void execute_hrename(const char* arguments,
         write_text("Hrename failed: close the source and use a new supported name with free directory space.\r\n");
 }
 
+static void execute_hcopy(const char* arguments,
+                          const char* current_directory)
+{
+    size_t source_length = 0;
+    while (arguments[source_length] != '\0' &&
+           !(arguments[source_length] == ' ' &&
+             arguments[source_length + 1] == '=' &&
+             arguments[source_length + 2] == '>' &&
+             arguments[source_length + 3] == ' '))
+        ++source_length;
+    if (arguments[source_length] == '\0' || source_length == 0 ||
+        arguments[source_length + 4] == '\0')
+    {
+        write_text("Usage: Hcopy <source path> => <new path>\r\n");
+        return;
+    }
+
+    const char* const destination = arguments + source_length + 4;
+    char source_path[PATH_CAPACITY];
+    char destination_path[PATH_CAPACITY];
+    if (!make_path(arguments, source_length, current_directory, source_path) ||
+        !make_path(destination, string_length(destination), current_directory,
+                   destination_path))
+    {
+        write_text("Invalid file path.\r\n");
+        return;
+    }
+    if (syscall2(SYS_GUARDED_FAT32_COPY,
+                 (uint64_t)(uintptr_t)source_path,
+                 (uint64_t)(uintptr_t)destination_path) == 0)
+        write_text("Disk file copied.\r\n");
+    else
+        write_text("Hcopy failed: source must be a file up to 4096 bytes and destination must be new.\r\n");
+}
+
 static void execute_cat(const char* name, const char* current_directory)
 {
     const size_t length = string_length(name);
@@ -599,7 +635,7 @@ static void execute_command(const char* command, char* current_directory)
 
     if (string_equals(command, "help"))
     {
-        write_text("Commands: help, ticks, mem, echo text, Hpwd, Hcd path, Hls [path], Htouch name, Hcreate path/name, Hmkdir path/name, Hrmdir path/name, Hrename old => new, Hrm path/name, write name text, Hcat path, Hwrite path text\r\n");
+        write_text("Commands: help, ticks, mem, echo text, Hpwd, Hcd path, Hls [path], Htouch name, Hcreate path/name, Hmkdir path/name, Hrmdir path/name, Hrename old => new, Hcopy source => new, Hrm path/name, write name text, Hcat path, Hwrite path text\r\n");
     }
     else if (string_equals(command, "Hpwd"))
     {
@@ -660,6 +696,10 @@ static void execute_command(const char* command, char* current_directory)
     else if (starts_with(command, "Hrename "))
     {
         execute_hrename(command + 8, current_directory);
+    }
+    else if (starts_with(command, "Hcopy "))
+    {
+        execute_hcopy(command + 6, current_directory);
     }
     else if (starts_with(command, "Hcat "))
     {

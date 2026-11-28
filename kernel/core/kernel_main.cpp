@@ -633,6 +633,18 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                     }
                                     else
                                     {
+                                        Log::hex("FAT32 write fixture valid",
+                                                 original_fixture_valid ? 1 : 0);
+                                        Log::hex("FAT32 multi-cluster rewrite passed",
+                                                 overwrite_passed ? 1 : 0);
+                                        Log::hex("FAT32 rewritten data valid",
+                                                 modified_fixture_valid ? 1 : 0);
+                                        Log::hex("FAT32 fixture restore passed",
+                                                 restore_passed ? 1 : 0);
+                                        Log::hex("FAT32 restored data valid",
+                                                 restored_fixture_valid ? 1 : 0);
+                                        Log::hex("FAT32 observed final size",
+                                                 observed_size);
                                         Log::error("FAT32 guarded multi-cluster rewrite/restore self-test failed.");
                                     }
                                 }

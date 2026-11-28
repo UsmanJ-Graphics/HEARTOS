@@ -30,7 +30,7 @@ UEFI_KERNEL:=$(UEFI_DIR)/EFI/HEARTOS/kernel.elf
 UEFI_USB_IMAGE:=$(BUILD)/heartos-uefi-usb.img
 AHCI_TEST_DISK:=$(BUILD)/heartos-ahci-test.img
 
-.PHONY: all bios uefi usb-image run run-vga run-uefi clean check prepare-ahci-test-disk test-filesystem test-shell-path
+.PHONY: all bios uefi usb-image run run-vga run-uefi clean check prepare-ahci-test-disk test-filesystem test-fat32-copy test-shell-path
 
 all: bios uefi
 
@@ -176,6 +176,14 @@ $(BUILD)/fat32_path_host_test: tests/fat32_path_host_test.cpp kernel/filesystem/
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \
 		tests/fat32_path_host_test.cpp kernel/filesystem/fat32.cpp \
 		kernel/filesystem/vfs.cpp -o $@
+
+$(BUILD)/fat32_copy_host_test: tests/fat32_copy_host_test.cpp kernel/filesystem/fat32.cpp kernel/filesystem/vfs.cpp kernel/filesystem/fat32.hpp kernel/filesystem/vfs.hpp | $(BUILD)
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \
+		tests/fat32_copy_host_test.cpp kernel/filesystem/fat32.cpp \
+		kernel/filesystem/vfs.cpp -o $@
+
+test-fat32-copy: $(BUILD)/fat32_copy_host_test prepare-ahci-test-disk
+	$(BUILD)/fat32_copy_host_test $(AHCI_TEST_DISK)
 
 $(BUILD)/shell_path_host_test: tests/shell_path_host_test.c user/shell/main.c include/heartos_syscall.h include/heartos_ipc.h | $(BUILD)
 	$(CC) -std=c11 -O2 -Wall -Wextra -D_start=heartos_shell_entry \

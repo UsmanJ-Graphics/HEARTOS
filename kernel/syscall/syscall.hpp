@@ -32,6 +32,8 @@ namespace Syscall
         HEARTOS_SYSCALL_GUARDED_FAT32_RMDIR;
     constexpr uint64_t GUARDED_FAT32_RENAME =
         HEARTOS_SYSCALL_GUARDED_FAT32_RENAME;
+    constexpr uint64_t GUARDED_FAT32_COPY =
+        HEARTOS_SYSCALL_GUARDED_FAT32_COPY;
     constexpr uint64_t TEST_COMPLETE = 0xFFFFFFFFFFFFFFFEULL;
 
     void reset_user_round_trip_test();

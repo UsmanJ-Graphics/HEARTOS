@@ -2655,6 +2655,33 @@ namespace FAT32
                                 mutation_count);
     }
 
+    bool guarded_copy_file(const char* source_path,
+                           const char* destination_path)
+    {
+        if (!guarded_read_sector || !guarded_write_sector || !guarded_flush ||
+            !guarded_write_volume.mounted || !source_path ||
+            !destination_path || source_path[0] != '/' ||
+            destination_path[0] != '/')
+            return false;
+
+        uint8_t contents[MAX_WRITE_SIZE];
+        size_t size = 0;
+        if (read_file_result(guarded_read_sector, &guarded_write_volume,
+                             source_path, contents, sizeof(contents),
+                             &size) != FileReadResult::Loaded)
+            return false;
+
+        if (!guarded_create_file(destination_path))
+            return false;
+        if (guarded_overwrite_file(destination_path, contents, size))
+            return true;
+
+        /* Best-effort cleanup if destination creation succeeded but data
+           writing did not; the low-level write path rolls back its sectors. */
+        (void)guarded_delete_file(destination_path);
+        return false;
+    }
+
     bool guarded_delete_file(const char* path)
     {
         if (!guarded_read_sector || !guarded_write_sector || !guarded_flush ||

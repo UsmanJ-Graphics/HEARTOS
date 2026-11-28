@@ -463,6 +463,22 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         return 0;
     }
 
+    if (number == Syscall::GUARDED_FAT32_COPY)
+    {
+        GuardedFat32WriteGuard write_guard;
+        char source_path[VFS::MAX_PATH_LENGTH + 1];
+        char destination_path[VFS::MAX_PATH_LENGTH + 1];
+        if (!copy_user_path(source_path, argument1) ||
+            !copy_user_path(destination_path, argument2))
+        {
+            number = EFAULT_VALUE;
+            return 0;
+        }
+        number = FAT32::guarded_copy_file(source_path, destination_path)
+            ? 0 : static_cast<uint64_t>(-13);
+        return 0;
+    }
+
     if (number == Syscall::SEEK_FILE)
     {
         if (argument1 > UINT32_MAX)

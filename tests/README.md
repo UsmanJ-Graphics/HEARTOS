@@ -24,3 +24,6 @@ hint invalidation, cluster reclamation after shrink/delete, and read-only VFS
 write rejection and cache refresh. The fixture contains `HELLO.TXT`, `RWTEST.TXT`,
 `DOCS/README.TXT`, and `DOCS/Long Notes File.txt`. The write test uses only the
 disposable host image and restores its original fixture bytes.
+
+`make test-fat32-copy` runs a focused guarded-copy test, including destination
+collision refusal and cleanup after an injected data-write failure.

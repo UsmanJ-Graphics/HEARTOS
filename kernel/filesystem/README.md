@@ -49,6 +49,11 @@ group when needed. It preserves file data and metadata, invalidates cached path
 aliases, and rolls back a failed directory-sector update. The destination name
 must be unused and its entry group must fit in a contiguous free run within one
 existing directory sector; it does not grow a full destination directory.
+`Hcopy SOURCE => NEW` copies a regular file of up to 4096 bytes to a new path
+on the guarded test volume. It supports nested paths and long names, rejects
+existing destinations and missing/oversized sources, and attempts to remove a
+new destination if its data write fails. It is not crash-atomic across the
+create and data-write transactions.
 Path lookup is case-insensitive and
 supports validated printable-ASCII FAT long names as well as 8.3 aliases.
 `Hls` lists the root; `Hls DOCS` lists a directory; and `Hcat DOCS/README.TXT`

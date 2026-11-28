@@ -98,6 +98,9 @@ namespace FAT32
     /* Renames/moves a guarded regular file by its LFN or 8.3 name. */
     bool guarded_rename_file(const char* source_path,
                              const char* destination_path);
+    /* Copies a bounded regular file to a new path on the guarded volume. */
+    bool guarded_copy_file(const char* source_path,
+                           const char* destination_path);
     /* Deletes an 8.3 file or validated same-sector LFN entry group. */
     bool guarded_delete_file(const char* path);
     /* Removes an empty 8.3 or validated LFN directory and its bounded chain. */

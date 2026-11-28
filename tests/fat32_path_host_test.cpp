@@ -1477,6 +1477,53 @@ int main(int argc, char** argv)
                         "rename a disk file by its 8.3 alias into a long name");
     }
 
+    if (passed)
+    {
+        uint8_t source_data[FAT32::MAX_WRITE_SIZE]{};
+        uint8_t copied_data[FAT32::MAX_WRITE_SIZE]{};
+        size_t source_size = 0;
+        size_t copied_size = 0;
+        const bool copy_source_readable =
+            FAT32::read_file_result(read_sector, &volume,
+                                    "/DOCS/README.TXT", source_data,
+                                    sizeof(source_data), &source_size) ==
+                FAT32::FileReadResult::Loaded;
+        passed = expect(copy_source_readable && source_size != 0,
+                        "load source data for guarded file copy");
+
+        fail_write_at = sector_write_count + 2;
+        const bool copy_rollback_passed = passed &&
+            !FAT32::guarded_copy_file(
+                "/DOCS/README.TXT", "/DOCS/Failed Copy.txt") &&
+            FAT32::read_file_result(read_sector, &volume,
+                                    "/DOCS/Failed Copy.txt", nullptr, 0,
+                                    &copied_size) ==
+                FAT32::FileReadResult::NotFound;
+        passed = expect(copy_rollback_passed,
+                        "remove a newly-created destination after copy write failure");
+
+        const bool copied = passed && FAT32::guarded_copy_file(
+            "/DOCS/README.TXT", "/DOCS/Copied Readme.txt");
+        const FAT32::FileReadResult copied_result = copied
+            ? FAT32::read_file_result(read_sector, &volume,
+                                      "/DOCS/Copied Readme.txt", copied_data,
+                                      sizeof(copied_data), &copied_size)
+            : FAT32::FileReadResult::Error;
+        passed = expect(copied && copied_result == FAT32::FileReadResult::Loaded &&
+                            copied_size == source_size &&
+                            std::memcmp(source_data, copied_data,
+                                        source_size) == 0,
+                        "copy a nested FAT32 file with its data intact");
+        passed = expect(passed &&
+                            !FAT32::guarded_copy_file(
+                                "/DOCS/README.TXT", "/DOCS/Copied Readme.txt"),
+                        "refuse to overwrite an existing copy destination");
+        passed = expect(passed &&
+                            !FAT32::guarded_copy_file(
+                                "/DOCS/Missing.txt", "/DOCS/No Source.txt"),
+                        "reject copying a missing source file");
+    }
+
     std::fclose(disk_image);
     if (!passed)
         return 1;
