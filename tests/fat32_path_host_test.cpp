@@ -1248,6 +1248,70 @@ int main(int argc, char** argv)
             passed = expect(deleted_by_alias && !long_name_remains,
                             "delete an LFN file by alias and remove both entries");
         }
+
+        if (passed)
+        {
+            fail_next_write_partially = true;
+            size_t absent_child_size = 0;
+            const bool failed_lfn_mkdir_rolled_back =
+                !FAT32::guarded_create_directory(
+                    "/DOCS/Failed Long Directory") &&
+                FAT32::read_file_result(
+                    read_sector, &volume,
+                    "/DOCS/Failed Long Directory/NO.TXT", nullptr, 0,
+                    &absent_child_size) == FAT32::FileReadResult::NotFound;
+            passed = expect(failed_lfn_mkdir_rolled_back,
+                            "roll back a failed LFN directory creation");
+
+            const bool long_directory_created = passed &&
+                FAT32::guarded_create_directory(
+                    "/DOCS/Long Directory");
+            const bool duplicate_long_directory_rejected =
+                !FAT32::guarded_create_directory(
+                    "/docs/long directory");
+            Listing docs_after_lfn_mkdir{};
+            bool long_directory_listed = false;
+            if (long_directory_created && FAT32::list_directory(
+                                              read_sector, &volume, "/DOCS",
+                                              collect_entry,
+                                              &docs_after_lfn_mkdir))
+            {
+                for (size_t index = 0;
+                     index < docs_after_lfn_mkdir.count; ++index)
+                {
+                    long_directory_listed = long_directory_listed ||
+                        (docs_after_lfn_mkdir.directories[index] &&
+                         std::strcmp(docs_after_lfn_mkdir.names[index],
+                                     "Long Directory") == 0);
+                }
+            }
+
+            static const uint8_t long_directory_child[] =
+                "nested in an LFN directory";
+            uint8_t long_directory_child_readback[64]{};
+            const bool child_file_created = long_directory_created &&
+                FAT32::guarded_create_file(
+                    "/DOCS/Long Directory/CHILD.TXT");
+            const bool child_file_written = child_file_created &&
+                FAT32::guarded_overwrite_file(
+                    "/DOCS/Long Directory/CHILD.TXT",
+                    long_directory_child,
+                    sizeof(long_directory_child) - 1);
+            const bool child_read_by_alias = child_file_written &&
+                FAT32::read_file_result(read_sector, &volume,
+                    "/DOCS/LONGDI~1/CHILD.TXT",
+                    long_directory_child_readback,
+                    sizeof(long_directory_child_readback),
+                    &write_file_size) == FAT32::FileReadResult::Loaded &&
+                write_file_size == sizeof(long_directory_child) - 1 &&
+                std::memcmp(long_directory_child_readback,
+                            long_directory_child,
+                            sizeof(long_directory_child) - 1) == 0;
+            passed = expect(long_directory_created &&
+                                duplicate_long_directory_rejected &&
+                                long_directory_listed && child_read_by_alias,
+                            "create, list, and resolve a printable-ASCII LFN directory");
+        }
     }
 
     std::fclose(disk_image);

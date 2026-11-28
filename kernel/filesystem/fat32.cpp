@@ -2003,11 +2003,25 @@ namespace FAT32
             return false;
 
         char name_83[11];
-        if (!parse_short_component(name, name_length, name_83))
-            return false;
+        const bool short_name =
+            parse_short_component(name, name_length, name_83);
+        uint32_t long_entry_count = 0;
+        if (!short_name)
+        {
+            if (!valid_path_component(name, name_length) ||
+                !generate_short_alias(guarded_read_sector, volume,
+                                      parent_cluster, name, name_length,
+                                      name_83))
+                return false;
+            long_entry_count = static_cast<uint32_t>(
+                (name_length + 1 + FAT32_LFN_UNITS_PER_ENTRY - 1) /
+                FAT32_LFN_UNITS_PER_ENTRY);
+        }
+        const uint32_t required_slots = long_entry_count + 1;
         DirectoryEntry existing{};
         if (find_directory_entry(guarded_read_sector, volume, parent_cluster,
-                                 name_83, nullptr, 0, &existing) !=
+                                 short_name ? name_83 : nullptr, name,
+                                 name_length, &existing) !=
             EntryLookupResult::NotFound)
             return false;
 
@@ -2034,6 +2048,7 @@ namespace FAT32
         bool reached_chain_end = false;
         bool extending_parent = false;
         uint32_t parent_extension_cluster = 0;
+        bool directory_end = false;
         SectorMutation* const mutations = write_mutations;
         size_t mutation_count = 0;
         for (uint32_t chain_index = 0;
@@ -2053,19 +2068,29 @@ namespace FAT32
                     !read_volume_sector(guarded_read_sector, volume,
                                         relative_lba, sector))
                     return false;
+                uint32_t free_run_start = 0;
+                uint32_t free_run_length = 0;
                 for (uint32_t offset = 0; offset < SECTOR_SIZE; offset += 32)
                 {
-                    if (sector[offset] == 0 || sector[offset] == 0xE5)
+                    if (sector[offset] == 0)
+                        directory_end = true;
+                    if (directory_end || sector[offset] == 0xE5)
                     {
+                        if (free_run_length == 0)
+                            free_run_start = offset;
+                        ++free_run_length;
+                        if (free_run_length < required_slots)
+                            continue;
                         if (volume->partition_start_lba >
                             UINT64_MAX - relative_lba)
                             return false;
                         free_entry_lba = volume->partition_start_lba +
                                          relative_lba;
-                        free_entry_offset = offset;
+                        free_entry_offset = free_run_start;
                         found_free_entry = true;
                         break;
                     }
+                    free_run_length = 0;
                 }
             }
             if (!found_free_entry)
@@ -2196,25 +2221,74 @@ namespace FAT32
         if (!find_or_add_mutation(guarded_read_sector, mutations,
                                   &mutation_count, free_entry_lba,
                                   &parent_mutation) ||
-            free_entry_offset > SECTOR_SIZE - 32 ||
-            (!extending_parent &&
-             parent_mutation->original[free_entry_offset] != 0 &&
-             parent_mutation->original[free_entry_offset] != 0xE5))
+            free_entry_offset > SECTOR_SIZE - required_slots * 32)
             return false;
-        for (size_t i = 0; i < 32; ++i)
+        if (!extending_parent && !directory_end)
+        {
+            for (uint32_t slot = 0; slot < required_slots; ++slot)
+            {
+                const uint8_t first = parent_mutation->original[
+                    free_entry_offset + slot * 32];
+                if (first != 0 && first != 0xE5)
+                    return false;
+            }
+        }
+        for (uint32_t i = 0; i < required_slots * 32; ++i)
             parent_mutation->updated[free_entry_offset + i] = 0;
-        for (size_t i = 0; i < 11; ++i)
-            parent_mutation->updated[free_entry_offset + i] =
+
+        const uint32_t short_entry_offset = free_entry_offset +
+                                            long_entry_count * 32;
+        for (size_t i = 0; i < sizeof(name_83); ++i)
+            parent_mutation->updated[short_entry_offset + i] =
                 static_cast<uint8_t>(name_83[i]);
-        parent_mutation->updated[free_entry_offset + 11] = 0x10;
-        parent_mutation->updated[free_entry_offset + 20] =
+        parent_mutation->updated[short_entry_offset + 11] = 0x10;
+        parent_mutation->updated[short_entry_offset + 20] =
             static_cast<uint8_t>(free_cluster >> 16);
-        parent_mutation->updated[free_entry_offset + 21] =
+        parent_mutation->updated[short_entry_offset + 21] =
             static_cast<uint8_t>(free_cluster >> 24);
-        parent_mutation->updated[free_entry_offset + 26] =
+        parent_mutation->updated[short_entry_offset + 26] =
             static_cast<uint8_t>(free_cluster);
-        parent_mutation->updated[free_entry_offset + 27] =
+        parent_mutation->updated[short_entry_offset + 27] =
             static_cast<uint8_t>(free_cluster >> 8);
+
+        if (long_entry_count != 0)
+        {
+            const uint8_t checksum = short_name_checksum(
+                parent_mutation->updated + short_entry_offset);
+            static const uint8_t character_offsets[
+                FAT32_LFN_UNITS_PER_ENTRY] = {
+                    1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30
+                };
+            for (uint32_t slot = 0; slot < long_entry_count; ++slot)
+            {
+                const uint32_t ordinal = long_entry_count - slot;
+                uint8_t* entry = parent_mutation->updated + free_entry_offset +
+                                 slot * 32;
+                entry[0] = static_cast<uint8_t>(ordinal |
+                                                (slot == 0 ? 0x40U : 0));
+                entry[11] = 0x0F;
+                entry[12] = 0;
+                entry[13] = checksum;
+                entry[26] = 0;
+                entry[27] = 0;
+                const size_t base = static_cast<size_t>(ordinal - 1) *
+                                    FAT32_LFN_UNITS_PER_ENTRY;
+                for (uint32_t unit = 0;
+                     unit < FAT32_LFN_UNITS_PER_ENTRY; ++unit)
+                {
+                    const size_t character_index = base + unit;
+                    uint16_t character = 0xFFFF;
+                    if (character_index < name_length)
+                        character = static_cast<uint8_t>(name[character_index]);
+                    else if (character_index == name_length)
+                        character = 0;
+                    entry[character_offsets[unit]] =
+                        static_cast<uint8_t>(character);
+                    entry[character_offsets[unit] + 1] =
+                        static_cast<uint8_t>(character >> 8);
+                }
+            }
+        }
 
         return commit_mutations(guarded_write_sector, guarded_flush,
                                 guarded_read_sector, mutations,

@@ -93,7 +93,7 @@ namespace FAT32
                                 size_t size);
     /* Creates an empty 8.3 or printable-ASCII LFN file after guard passes. */
     bool guarded_create_file(const char* path);
-    /* Creates an empty 8.3 directory inside an existing directory. */
+    /* Creates an empty 8.3 or printable-ASCII LFN directory after guard. */
     bool guarded_create_directory(const char* path);
     /* Deletes an 8.3 file or validated same-sector LFN entry group. */
     bool guarded_delete_file(const char* path);

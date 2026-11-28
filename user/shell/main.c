@@ -328,14 +328,14 @@ static void execute_hmkdir(const char* name)
     char path[HEARTOS_MAX_FILE_PATH_LENGTH + 1];
     if (!make_path(name, length, path))
     {
-        write_text("Usage: Hmkdir <directory/8.3-name>\r\n");
+        write_text("Usage: Hmkdir <directory/name>\r\n");
         return;
     }
     if (syscall1(SYS_GUARDED_FAT32_MKDIR,
                  (uint64_t)(uintptr_t)path) == 0)
         write_text("Disk directory created.\r\n");
     else
-        write_text("Hmkdir failed: use a new 8.3 name inside an existing directory on the guarded test disk.\r\n");
+        write_text("Hmkdir failed: use a new supported name inside an existing directory on the guarded test disk.\r\n");
 }
 
 static void execute_hrmdir(const char* name)

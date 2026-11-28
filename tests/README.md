@@ -8,7 +8,8 @@ fallback, guarded multi-cluster FAT32 rewrite/rollback/restore, guarded empty
 root and nested 8.3/long-name file creation, generated alias lookup, case-insensitive
 duplicate rejection, LFN listing/VFS reads and partial-write rollback, LFN
 deletion by alias with entry cleanup/cache invalidation and rollback, guarded
-directory creation and rollback
+LFN directory creation, generated alias path lookup, duplicate rejection and
+rollback, directory creation and rollback
 with nested child-file access, empty-directory deletion/refusal/rollback,
 full-directory file and subdirectory extension/rollback, empty multi-cluster
 directory deletion and cluster reclamation, guarded multi-cluster file

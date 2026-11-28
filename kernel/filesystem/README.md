@@ -24,14 +24,16 @@ names receive a collision-checked generated 8.3 alias and validated LFN entries;
 the LFN entries and short entry are committed together and must fit in one
 directory sector. If the directory is full, `Hcreate` allocates and links one
 zeroed cluster transactionally; this is limited to clusters of at most eight
-sectors. `Hmkdir PATH/NAME` creates an 8.3 subdirectory in the root or an
-existing directory, allocating one cluster and initializing its `.` and `..`
-entries. If the parent is full, `Hmkdir` allocates a second cluster for the
-parent and includes it in the same guarded transaction. Both commands reject
-name collisions and unsupported names. `Hrmdir PATH/NAME` removes an empty 8.3
-directory with a chain of up to eight clusters and releases the full chain; it
-rejects non-empty or longer chains. Long-name directory creation is not
-implemented.
+sectors. `Hmkdir PATH/NAME` creates an 8.3 or printable-ASCII long-name
+subdirectory in the root or an existing directory, allocating one cluster and
+initializing its `.` and `..` entries. Long names receive a collision-checked
+8.3 alias and LFN entries; the entries and directory short entry must fit in
+one directory sector. If the parent is full, `Hmkdir` allocates a second
+cluster for the parent and includes it in the same guarded transaction. Both
+commands reject name collisions and unsupported names. `Hrmdir PATH/NAME`
+currently removes only an empty 8.3 directory with a chain of up to eight
+clusters and releases the full chain; it rejects non-empty or longer chains
+and directories with an LFN entry.
 `Htouch` continues to create RAM-only files. `Hrm PATH/NAME` deletes an 8.3 or
 validated printable-ASCII long-name disk file by either its long name or short
 alias, removes its associated LFN entries, frees its cluster chain, and
