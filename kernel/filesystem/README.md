@@ -61,7 +61,8 @@ The kernel API supports create/open, bounded read and write, seek, truncate,
 and close. Handles include a generation so using one after close is rejected.
 Each process receives a private table of eight file descriptors, starting at
 descriptor 3, and open files are closed automatically when the process exits.
-User syscalls expose these operations; the ring-3 shell provides `Hls [path]`,
+User syscalls expose these operations; the ring-3 shell provides `Hpwd`,
+`Hcd path`, `Hls [path]`,
 `Htouch`, `Hcreate`, `Hmkdir`, `Hrmdir`, `Hrm`, `write`, `Hwrite`, and `Hcat`
 commands (command names ignore letter case). Each file syscall transfers at
 most 256 bytes per call. Operations disable local

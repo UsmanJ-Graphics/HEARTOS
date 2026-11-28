@@ -28,7 +28,8 @@ enum
     FILE_OPEN_WRITE = HEARTOS_FILE_OPEN_WRITE,
     FILE_OPEN_CREATE = HEARTOS_FILE_OPEN_CREATE,
     FILE_OPEN_TRUNCATE = HEARTOS_FILE_OPEN_TRUNCATE,
-    LINE_CAPACITY = HEARTOS_MAX_FAT32_WRITE_SIZE + 64
+    LINE_CAPACITY = HEARTOS_MAX_FAT32_WRITE_SIZE + 64,
+    PATH_CAPACITY = HEARTOS_MAX_FILE_PATH_LENGTH + 1
 };
 
 static uint64_t syscall0(uint64_t number)
@@ -168,26 +169,95 @@ static int make_root_path(const char* name, size_t length,
 }
 
 static int make_path(const char* input, size_t length,
+                     const char* current_directory,
                      char path[HEARTOS_MAX_FILE_PATH_LENGTH + 1])
 {
     if (!input || length == 0 || length > HEARTOS_MAX_FILE_PATH_LENGTH)
         return 0;
+
+    size_t path_length = 1;
+    path[0] = '/';
     if (input[0] == '/')
     {
-        if (length > HEARTOS_MAX_FILE_PATH_LENGTH)
-            return 0;
-        for (size_t index = 0; index < length; ++index)
-            path[index] = input[index];
-        path[length] = '\0';
-        return 1;
+        path_length = 1;
     }
-    if (length >= HEARTOS_MAX_FILE_PATH_LENGTH)
-        return 0;
-    path[0] = '/';
-    for (size_t index = 0; index < length; ++index)
-        path[index + 1] = input[index];
-    path[length + 1] = '\0';
+    else if (current_directory[1] != '\0')
+    {
+        while (path_length < PATH_CAPACITY - 1 &&
+               current_directory[path_length] != '\0')
+        {
+            path[path_length] = current_directory[path_length];
+            ++path_length;
+        }
+    }
+
+    size_t index = 0;
+    while (index < length)
+    {
+        while (index < length && input[index] == '/')
+            ++index;
+        const size_t component_start = index;
+        while (index < length && input[index] != '/')
+            ++index;
+        const size_t component_length = index - component_start;
+        if (component_length == 0 ||
+            (component_length == 1 && input[component_start] == '.'))
+            continue;
+        if (component_length == 2 && input[component_start] == '.' &&
+            input[component_start + 1] == '.')
+        {
+            if (path_length > 1)
+            {
+                while (path_length > 1 && path[path_length - 1] != '/')
+                    --path_length;
+                if (path_length > 1)
+                    --path_length;
+            }
+            continue;
+        }
+
+        const size_t separator = path_length > 1 ? 1 : 0;
+        if (path_length > HEARTOS_MAX_FILE_PATH_LENGTH - separator ||
+            component_length > HEARTOS_MAX_FILE_PATH_LENGTH -
+                                   path_length - separator)
+            return 0;
+        if (separator)
+            path[path_length++] = '/';
+        for (size_t character = 0; character < component_length; ++character)
+            path[path_length++] = input[component_start + character];
+    }
+    path[path_length] = '\0';
     return 1;
+}
+
+static void execute_cd(const char* directory, char* current_directory)
+{
+    const size_t length = string_length(directory);
+    char path[PATH_CAPACITY];
+    if (!make_path(directory, length, current_directory, path))
+    {
+        write_text("Usage: Hcd <directory path>\r\n");
+        return;
+    }
+
+    char entries[HEARTOS_MAX_DIRECTORY_LIST_BYTES];
+    const uint64_t result = syscall3(
+        SYS_LIST_DIRECTORY, (uint64_t)(uintptr_t)path,
+        (uint64_t)(uintptr_t)entries, sizeof(entries));
+    if (result > (uint64_t)-4096)
+    {
+        write_text("Could not change directory.\r\n");
+        return;
+    }
+    for (size_t index = 0; path[index] != '\0'; ++index)
+        current_directory[index] = path[index];
+    current_directory[string_length(path)] = '\0';
+}
+
+static void execute_pwd(const char* current_directory)
+{
+    write_text(current_directory);
+    write_text("\r\n");
 }
 
 static int32_t open_file(const char* path, uint32_t flags)
@@ -256,7 +326,8 @@ static void execute_write(const char* arguments)
         write_text("File write failed.\r\n");
 }
 
-static void execute_hwrite(const char* arguments)
+static void execute_hwrite(const char* arguments,
+                           const char* current_directory)
 {
     size_t name_length = 0;
     while (arguments[name_length] != '\0' && arguments[name_length] != ' ')
@@ -268,7 +339,7 @@ static void execute_hwrite(const char* arguments)
     }
 
     char path[HEARTOS_MAX_FILE_PATH_LENGTH + 1];
-    if (!make_path(arguments, name_length, path))
+    if (!make_path(arguments, name_length, current_directory, path))
     {
         write_text("Invalid file path.\r\n");
         return;
@@ -289,11 +360,11 @@ static void execute_hwrite(const char* arguments)
         write_text("Hwrite failed: file must exist and fit within 4096 bytes on the guarded test disk.\r\n");
 }
 
-static void execute_hcreate(const char* name)
+static void execute_hcreate(const char* name, const char* current_directory)
 {
     const size_t length = string_length(name);
     char path[HEARTOS_MAX_FILE_PATH_LENGTH + 1];
-    if (!make_path(name, length, path))
+    if (!make_path(name, length, current_directory, path))
     {
         write_text("Usage: Hcreate <directory/filename>");
         write_text("\r\n");
@@ -306,11 +377,11 @@ static void execute_hcreate(const char* name)
         write_text("Hcreate failed: use a new supported name in an existing directory on the guarded test disk.\r\n");
 }
 
-static void execute_hrm(const char* name)
+static void execute_hrm(const char* name, const char* current_directory)
 {
     const size_t length = string_length(name);
     char path[HEARTOS_MAX_FILE_PATH_LENGTH + 1];
-    if (!make_path(name, length, path))
+    if (!make_path(name, length, current_directory, path))
     {
         write_text("Usage: Hrm <directory/filename>\r\n");
         return;
@@ -322,11 +393,11 @@ static void execute_hrm(const char* name)
         write_text("Hrm failed: close the file and use an existing supported file in an existing directory on the guarded test disk.\r\n");
 }
 
-static void execute_hmkdir(const char* name)
+static void execute_hmkdir(const char* name, const char* current_directory)
 {
     const size_t length = string_length(name);
     char path[HEARTOS_MAX_FILE_PATH_LENGTH + 1];
-    if (!make_path(name, length, path))
+    if (!make_path(name, length, current_directory, path))
     {
         write_text("Usage: Hmkdir <directory/name>\r\n");
         return;
@@ -338,11 +409,11 @@ static void execute_hmkdir(const char* name)
         write_text("Hmkdir failed: use a new supported name inside an existing directory on the guarded test disk.\r\n");
 }
 
-static void execute_hrmdir(const char* name)
+static void execute_hrmdir(const char* name, const char* current_directory)
 {
     const size_t length = string_length(name);
     char path[HEARTOS_MAX_FILE_PATH_LENGTH + 1];
-    if (!make_path(name, length, path))
+    if (!make_path(name, length, current_directory, path))
     {
         write_text("Usage: Hrmdir <directory/path>\r\n");
         return;
@@ -354,11 +425,11 @@ static void execute_hrmdir(const char* name)
         write_text("Hrmdir failed: directory must be empty and use a supported name on the guarded test disk.\r\n");
 }
 
-static void execute_cat(const char* name)
+static void execute_cat(const char* name, const char* current_directory)
 {
     const size_t length = string_length(name);
     char path[HEARTOS_MAX_FILE_PATH_LENGTH + 1];
-    if (!make_path(name, length, path))
+    if (!make_path(name, length, current_directory, path))
     {
         write_text("Usage: Hcat <filename>\r\n");
         return;
@@ -389,13 +460,14 @@ static void execute_cat(const char* name)
     write_text("\r\n");
 }
 
-static void execute_list(const char* directory)
+static void execute_list(const char* directory,
+                         const char* current_directory)
 {
     char path[HEARTOS_MAX_FILE_PATH_LENGTH + 1];
     if (!directory || directory[0] == '\0')
-        directory = "/";
+        directory = current_directory;
     const size_t path_length = string_length(directory);
-    if (!make_path(directory, path_length, path))
+    if (!make_path(directory, path_length, current_directory, path))
     {
         write_text("Usage: Hls [directory path]\r\n");
         return;
@@ -483,14 +555,22 @@ static int file_syscall_self_test(void)
     return passed && close_result == 0 && stale_result == (uint64_t)-9;
 }
 
-static void execute_command(const char* command)
+static void execute_command(const char* command, char* current_directory)
 {
     if (command[0] == '\0')
         return;
 
     if (string_equals(command, "help"))
     {
-        write_text("Commands: help, ticks, mem, echo text, Hls [path], Htouch name, Hcreate path/name, Hmkdir path/name, Hrmdir path/name, Hrm path/name, write name text, Hcat path, Hwrite path text\r\n");
+        write_text("Commands: help, ticks, mem, echo text, Hpwd, Hcd path, Hls [path], Htouch name, Hcreate path/name, Hmkdir path/name, Hrmdir path/name, Hrm path/name, write name text, Hcat path, Hwrite path text\r\n");
+    }
+    else if (string_equals(command, "Hpwd"))
+    {
+        execute_pwd(current_directory);
+    }
+    else if (starts_with(command, "Hcd "))
+    {
+        execute_cd(command + 4, current_directory);
     }
     else if (string_equals(command, "ticks"))
     {
@@ -522,35 +602,35 @@ static void execute_command(const char* command)
     }
     else if (starts_with(command, "Hwrite "))
     {
-        execute_hwrite(command + 7);
+        execute_hwrite(command + 7, current_directory);
     }
     else if (starts_with(command, "Hcreate "))
     {
-        execute_hcreate(command + 8);
+        execute_hcreate(command + 8, current_directory);
     }
     else if (starts_with(command, "Hrm "))
     {
-        execute_hrm(command + 4);
+        execute_hrm(command + 4, current_directory);
     }
     else if (starts_with(command, "Hmkdir "))
     {
-        execute_hmkdir(command + 7);
+        execute_hmkdir(command + 7, current_directory);
     }
     else if (starts_with(command, "Hrmdir "))
     {
-        execute_hrmdir(command + 7);
+        execute_hrmdir(command + 7, current_directory);
     }
     else if (starts_with(command, "Hcat "))
     {
-        execute_cat(command + 5);
+        execute_cat(command + 5, current_directory);
     }
     else if (starts_with(command, "Hls "))
     {
-        execute_list(command + 4);
+        execute_list(command + 4, current_directory);
     }
     else if (string_equals(command, "Hls"))
     {
-        execute_list("/");
+        execute_list(current_directory, current_directory);
     }
     else
     {
@@ -561,6 +641,7 @@ static void execute_command(const char* command)
 __attribute__((noreturn, section(".text.entry"), used)) void _start(void)
 {
     char line[LINE_CAPACITY];
+    char current_directory[PATH_CAPACITY] = "/";
     size_t length = 0;
     write_text(file_syscall_self_test()
         ? "[INFO] User file syscall self-test passed.\r\n"
@@ -581,7 +662,7 @@ __attribute__((noreturn, section(".text.entry"), used)) void _start(void)
             {
                 write_text("\r\n");
                 line[length] = '\0';
-                execute_command(line);
+                execute_command(line, current_directory);
                 length = 0;
                 break;
             }
