@@ -31,8 +31,16 @@ enum
     FILE_OPEN_CREATE = HEARTOS_FILE_OPEN_CREATE,
     FILE_OPEN_TRUNCATE = HEARTOS_FILE_OPEN_TRUNCATE,
     LINE_CAPACITY = HEARTOS_MAX_FAT32_WRITE_SIZE + 64,
-    PATH_CAPACITY = HEARTOS_MAX_FILE_PATH_LENGTH + 1
+    PATH_CAPACITY = HEARTOS_MAX_FILE_PATH_LENGTH + 1,
+    TREE_MAX_DIRECTORIES = 32,
+    TREE_MAX_DEPTH = 8
 };
+
+typedef struct
+{
+    char path[PATH_CAPACITY];
+    uint8_t depth;
+} TreeDirectory;
 
 static uint64_t syscall0(uint64_t number)
 {
@@ -593,6 +601,155 @@ static void execute_list(const char* directory,
         write_text("No visible files.\r\n");
 }
 
+static int make_tree_entry_path(const char* directory, const char* entry,
+                                char path[PATH_CAPACITY], int* is_directory)
+{
+    if (!directory || !entry || !path || !is_directory)
+        return 0;
+    size_t directory_length = string_length(directory);
+    size_t entry_length = string_length(entry);
+    *is_directory = entry_length != 0 && entry[entry_length - 1] == '/';
+    if (*is_directory)
+        --entry_length;
+    if (entry_length == 0)
+        return 0;
+
+    size_t offset = 0;
+    while (offset < directory_length && offset < PATH_CAPACITY - 1)
+    {
+        path[offset] = directory[offset];
+        ++offset;
+    }
+    if (offset == 0)
+        path[offset++] = '/';
+    if (offset > 1 && path[offset - 1] != '/')
+    {
+        if (offset >= PATH_CAPACITY - 1)
+            return 0;
+        path[offset++] = '/';
+    }
+    if (entry_length > PATH_CAPACITY - 1 - offset)
+        return 0;
+    for (size_t index = 0; index < entry_length; ++index)
+        path[offset++] = entry[index];
+    path[offset] = '\0';
+    return 1;
+}
+
+static int tree_directory_already_queued(const TreeDirectory* queue,
+                                         size_t count, const char* path)
+{
+    for (size_t directory = 0; directory < count; ++directory)
+    {
+        size_t index = 0;
+        while (queue[directory].path[index] != '\0' &&
+               path[index] != '\0' &&
+               ascii_lower(queue[directory].path[index]) ==
+                   ascii_lower(path[index]))
+            ++index;
+        if (queue[directory].path[index] == '\0' && path[index] == '\0')
+            return 1;
+    }
+    return 0;
+}
+
+static void execute_tree(const char* directory,
+                         const char* current_directory)
+{
+    char root_path[PATH_CAPACITY];
+    const size_t input_length = string_length(directory);
+    if (!make_path(directory, input_length, current_directory, root_path))
+    {
+        write_text("Usage: Htree [directory path]\r\n");
+        return;
+    }
+
+    TreeDirectory queue[TREE_MAX_DIRECTORIES] = {};
+    size_t queue_count = 1;
+    size_t queue_index = 0;
+    size_t visible_count = 0;
+    int limit_reported = 0;
+    for (size_t index = 0; root_path[index] != '\0'; ++index)
+        queue[0].path[index] = root_path[index];
+
+    write_text(root_path);
+    write_text("\r\n");
+    while (queue_index < queue_count)
+    {
+        const TreeDirectory current = queue[queue_index++];
+        char entries[HEARTOS_MAX_DIRECTORY_LIST_BYTES];
+        const uint64_t byte_count = syscall3(
+            SYS_LIST_DIRECTORY,
+            (uint64_t)(uintptr_t)current.path,
+            (uint64_t)(uintptr_t)entries, sizeof(entries));
+        if (byte_count > (uint64_t)-4096 || byte_count > sizeof(entries))
+        {
+            write_text("Could not read directory: ");
+            write_text(current.path);
+            write_text("\r\n");
+            continue;
+        }
+
+        size_t offset = 0;
+        while (offset < byte_count)
+        {
+            size_t name_length = 0;
+            while (offset + name_length < byte_count &&
+                   entries[offset + name_length] != '\0')
+                ++name_length;
+            if (offset + name_length == byte_count)
+            {
+                write_text("Directory listing is malformed.\r\n");
+                return;
+            }
+            if (name_length != 0 && entries[offset] != '.')
+            {
+                char child_path[PATH_CAPACITY];
+                int is_directory = 0;
+                if (!make_tree_entry_path(current.path, entries + offset,
+                                          child_path, &is_directory))
+                {
+                    write_text("Htree skipped a path beyond the shell limit.\r\n");
+                    offset += name_length + 1;
+                    continue;
+                }
+
+                for (uint8_t level = 0; level <= current.depth; ++level)
+                    write_text("  ");
+                write_text(child_path);
+                if (is_directory)
+                    write_text("/");
+                write_text("\r\n");
+                ++visible_count;
+
+                if (is_directory)
+                {
+                    if (current.depth >= TREE_MAX_DEPTH ||
+                        queue_count >= TREE_MAX_DIRECTORIES)
+                    {
+                        if (!limit_reported)
+                        {
+                            write_text("Htree reached its directory/depth limit.\r\n");
+                            limit_reported = 1;
+                        }
+                    }
+                    else if (!tree_directory_already_queued(
+                                 queue, queue_count, child_path))
+                    {
+                        TreeDirectory* const next = &queue[queue_count++];
+                        for (size_t index = 0; child_path[index] != '\0'; ++index)
+                            next->path[index] = child_path[index];
+                        next->depth = current.depth + 1;
+                    }
+                }
+            }
+            offset += name_length + 1;
+        }
+    }
+    if (visible_count == 0)
+        write_text("No files found.\r\n");
+}
+
 static int file_syscall_self_test(void)
 {
     static const char path[] = "/.syscall-check";
@@ -635,7 +792,7 @@ static void execute_command(const char* command, char* current_directory)
 
     if (string_equals(command, "help"))
     {
-        write_text("Commands: help, ticks, mem, echo text, Hpwd, Hcd path, Hls [path], Htouch name, Hcreate path/name, Hmkdir path/name, Hrmdir path/name, Hrename old => new, Hcopy source => new, Hrm path/name, write name text, Hcat path, Hwrite path text\r\n");
+        write_text("Commands: help, ticks, mem, echo text, Hpwd, Hcd path, Hls [path], Htree [path], Htouch name, Hcreate path/name, Hmkdir path/name, Hrmdir path/name, Hrename old => new, Hcopy source => new, Hrm path/name, write name text, Hcat path, Hwrite path text\r\n");
     }
     else if (string_equals(command, "Hpwd"))
     {
@@ -708,6 +865,14 @@ static void execute_command(const char* command, char* current_directory)
     else if (starts_with(command, "Hls "))
     {
         execute_list(command + 4, current_directory);
+    }
+    else if (starts_with(command, "Htree "))
+    {
+        execute_tree(command + 6, current_directory);
+    }
+    else if (string_equals(command, "Htree"))
+    {
+        execute_tree(current_directory, current_directory);
     }
     else if (string_equals(command, "Hls"))
     {

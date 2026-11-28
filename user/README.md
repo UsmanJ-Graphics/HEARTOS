@@ -7,6 +7,8 @@ Available file commands are `Htouch <name>`, `write <name> <text>`,
 `Hcat <path>`, and `Hls [directory]`. `Hcd <directory>` changes the current
 directory and `Hpwd` prints it. Relative disk paths use the current directory;
 absolute paths start at `/`, and `.`/`..` path components are normalized.
+`Htree [path]` prints a bounded recursive listing with full paths and depth
+indentation; it stops after 32 directories or 8 levels.
 The FAT32 test volume can be browsed and read using root or nested 8.3 aliases
 and printable-ASCII long filenames, such as `Hcat DOCS/Long Notes File.txt`.
 Guarded disk commands include `Hcreate`, `Hwrite`, `Hrm`, `Hmkdir`, `Hrmdir`,

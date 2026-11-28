@@ -38,6 +38,28 @@ int main(void)
                      "/DOCS/README.TXT"))
         return 1;
 
+    char tree_path[PATH_CAPACITY];
+    int is_directory = 0;
+    if (!make_tree_entry_path("/", "DOCS/", tree_path, &is_directory) ||
+        strcmp(tree_path, "/DOCS") != 0 || !is_directory ||
+        !make_tree_entry_path("/DOCS", "Long Notes File.txt", tree_path,
+                              &is_directory) ||
+        strcmp(tree_path, "/DOCS/Long Notes File.txt") != 0 ||
+        is_directory ||
+        !make_tree_entry_path("/DOCS", "NESTED/", tree_path,
+                              &is_directory) ||
+        strcmp(tree_path, "/DOCS/NESTED") != 0 || !is_directory)
+    {
+        fputs("FAIL: Htree entry path or directory handling\n", stderr);
+        return 1;
+    }
+    if (make_tree_entry_path("/DOCS", "a name much longer than the path limit/",
+                             tree_path, &is_directory))
+    {
+        fputs("FAIL: Htree accepted an oversized child path\n", stderr);
+        return 1;
+    }
+
     strcpy(current_directory, "/123456789012345678901234567890");
     char too_long[PATH_CAPACITY];
     if (make_path("X", 1, current_directory, too_long))
@@ -46,6 +68,6 @@ int main(void)
         return 1;
     }
 
-    puts("PASS: shell current-directory and relative-path normalization");
+    puts("PASS: shell path normalization and Htree child-path validation");
     return 0;
 }
