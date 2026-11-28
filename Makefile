@@ -30,7 +30,7 @@ UEFI_KERNEL:=$(UEFI_DIR)/EFI/HEARTOS/kernel.elf
 UEFI_USB_IMAGE:=$(BUILD)/heartos-uefi-usb.img
 AHCI_TEST_DISK:=$(BUILD)/heartos-ahci-test.img
 
-.PHONY: all bios uefi usb-image run run-vga run-uefi clean check prepare-ahci-test-disk test-filesystem test-fat32-copy test-shell-path
+.PHONY: all bios uefi usb-image run run-vga run-uefi clean check prepare-ahci-test-disk test-filesystem test-fat32-copy test-elf64 test-shell-path
 
 all: bios uefi
 
@@ -60,7 +60,7 @@ $(BUILD)/kernel_main.o: kernel/core/kernel_main.cpp kernel/core/logger.hpp kerne
 $(BUILD)/kernel_main_uefi.o: kernel/core/kernel_main.cpp kernel/core/logger.hpp kernel/core/shell.hpp kernel/cpu/segments.hpp kernel/cpu/user_mode.hpp kernel/interrupts/interrupts.hpp kernel/drivers/keyboard.hpp kernel/drivers/pci.hpp kernel/drivers/ahci.hpp kernel/memory/physical.hpp kernel/memory/heap.hpp kernel/memory/virtual.hpp kernel/process/scheduler.hpp kernel/process/process.hpp kernel/process/user_shell.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp kernel/filesystem/partition_table.hpp kernel/filesystem/fat32.hpp include/heartos_ipc.h include/heartos_boot.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -DHEARTOS_ENABLE_USER_SHELL -c $< -o $@
 
-$(BUILD)/user_shell.o: user/shell/main.c include/heartos_syscall.h include/heartos_ipc.h | $(BUILD)
+$(BUILD)/user_shell.o: user/shell/main.c include/heartos_syscall.h include/heartos_keyboard.h include/heartos_ipc.h | $(BUILD)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
 $(BUILD)/user_shell.elf: $(BUILD)/user_shell.o user/shell/linker.ld
@@ -78,7 +78,7 @@ $(BUILD)/segments.o: kernel/cpu/segments.cpp kernel/cpu/segments.hpp kernel/proc
 $(BUILD)/user_mode.o: kernel/cpu/user_mode.cpp kernel/cpu/user_mode.hpp kernel/cpu/segments.hpp kernel/core/logger.hpp kernel/interrupts/interrupts.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp kernel/process/scheduler.hpp kernel/syscall/syscall.hpp include/heartos_syscall.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/syscall.o: kernel/syscall/syscall.cpp kernel/syscall/syscall.hpp kernel/interrupts/interrupts.hpp kernel/memory/virtual.hpp kernel/memory/physical.hpp kernel/drivers/serial.hpp kernel/drivers/vga.hpp kernel/drivers/keyboard.hpp kernel/process/scheduler.hpp kernel/process/process.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp kernel/filesystem/fat32.hpp include/heartos_syscall.h include/heartos_ipc.h | $(BUILD)
+$(BUILD)/syscall.o: kernel/syscall/syscall.cpp kernel/syscall/syscall.hpp kernel/interrupts/interrupts.hpp kernel/memory/virtual.hpp kernel/memory/physical.hpp kernel/drivers/serial.hpp kernel/drivers/vga.hpp kernel/drivers/keyboard.hpp kernel/process/scheduler.hpp kernel/process/process.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp kernel/filesystem/fat32.hpp include/heartos_syscall.h include/heartos_keyboard.h include/heartos_ipc.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/user_mode_entry.o: kernel/cpu/user_mode.asm | $(BUILD)
@@ -117,13 +117,16 @@ $(BUILD)/pci.o: kernel/drivers/pci.cpp kernel/drivers/pci.hpp kernel/drivers/io.
 $(BUILD)/serial.o: kernel/drivers/serial.cpp kernel/drivers/serial.hpp kernel/drivers/io.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/keyboard.o: kernel/drivers/keyboard.cpp kernel/drivers/keyboard.hpp kernel/drivers/io.hpp kernel/interrupts/interrupts.hpp | $(BUILD)
+$(BUILD)/keyboard.o: kernel/drivers/keyboard.cpp kernel/drivers/keyboard.hpp kernel/drivers/io.hpp kernel/interrupts/interrupts.hpp include/heartos_keyboard.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/scheduler.o: kernel/process/scheduler.cpp kernel/process/scheduler.hpp kernel/memory/heap.hpp kernel/memory/virtual.hpp kernel/cpu/segments.hpp kernel/interrupts/interrupts.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/process.o: kernel/process/process.cpp kernel/process/process.hpp kernel/process/scheduler.hpp kernel/memory/virtual.hpp kernel/memory/physical.hpp kernel/cpu/user_mode.hpp kernel/interrupts/interrupts.hpp kernel/syscall/syscall.hpp kernel/core/logger.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp include/heartos_ipc.h | $(BUILD)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(BUILD)/elf64.o: kernel/process/elf64.cpp kernel/process/elf64.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/message_queue.o: kernel/ipc/message_queue.cpp kernel/ipc/message_queue.hpp include/heartos_ipc.h | $(BUILD)
@@ -144,7 +147,7 @@ $(BUILD)/user_shell_loader.o: kernel/process/user_shell.cpp kernel/process/user_
 $(BUILD)/context_switch.o: kernel/process/context_switch.S | $(BUILD)
 	$(CC) -c $< -o $@
 
-KERNEL_COMMON_OBJECTS := $(BUILD)/kernel_entry.o $(BUILD)/segments.o $(BUILD)/user_mode.o $(BUILD)/user_mode_entry.o $(BUILD)/syscall.o $(BUILD)/shell.o $(BUILD)/interrupts.o $(BUILD)/isr.o $(BUILD)/physical.o $(BUILD)/heap.o $(BUILD)/virtual.o $(BUILD)/scheduler.o $(BUILD)/process.o $(BUILD)/message_queue.o $(BUILD)/vfs.o $(BUILD)/partition_table.o $(BUILD)/fat32.o $(BUILD)/context_switch.o $(BUILD)/logger.o $(BUILD)/vga.o $(BUILD)/serial.o $(BUILD)/keyboard.o $(BUILD)/pci.o $(BUILD)/ahci.o
+KERNEL_COMMON_OBJECTS := $(BUILD)/kernel_entry.o $(BUILD)/segments.o $(BUILD)/user_mode.o $(BUILD)/user_mode_entry.o $(BUILD)/syscall.o $(BUILD)/shell.o $(BUILD)/interrupts.o $(BUILD)/isr.o $(BUILD)/physical.o $(BUILD)/heap.o $(BUILD)/virtual.o $(BUILD)/scheduler.o $(BUILD)/process.o $(BUILD)/elf64.o $(BUILD)/message_queue.o $(BUILD)/vfs.o $(BUILD)/partition_table.o $(BUILD)/fat32.o $(BUILD)/context_switch.o $(BUILD)/logger.o $(BUILD)/vga.o $(BUILD)/serial.o $(BUILD)/keyboard.o $(BUILD)/pci.o $(BUILD)/ahci.o
 
 $(BUILD)/kernel.elf: $(BUILD)/kernel_main_uefi.o $(KERNEL_COMMON_OBJECTS) $(BUILD)/user_shell_blob.o $(BUILD)/user_shell_loader.o kernel/linker.ld | $(BUILD)
 	$(LD) $(LDFLAGS) -o $@ $(BUILD)/kernel_main_uefi.o $(KERNEL_COMMON_OBJECTS) $(BUILD)/user_shell_blob.o $(BUILD)/user_shell_loader.o
@@ -184,6 +187,13 @@ $(BUILD)/fat32_copy_host_test: tests/fat32_copy_host_test.cpp kernel/filesystem/
 
 test-fat32-copy: $(BUILD)/fat32_copy_host_test prepare-ahci-test-disk
 	$(BUILD)/fat32_copy_host_test $(AHCI_TEST_DISK)
+
+$(BUILD)/elf64_host_test: tests/elf64_host_test.cpp kernel/process/elf64.cpp kernel/process/elf64.hpp | $(BUILD)
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. \
+		tests/elf64_host_test.cpp kernel/process/elf64.cpp -o $@
+
+test-elf64: $(BUILD)/elf64_host_test
+	$(BUILD)/elf64_host_test
 
 $(BUILD)/shell_path_host_test: tests/shell_path_host_test.c user/shell/main.c include/heartos_syscall.h include/heartos_ipc.h | $(BUILD)
 	$(CC) -std=c11 -O2 -Wall -Wextra -D_start=heartos_shell_entry \

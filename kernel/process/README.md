@@ -55,3 +55,9 @@ has eight private file descriptors backed by the RAM VFS, and open descriptors
 are closed on process exit. The UEFI shell runs in ring 3 and uses syscalls for
 keyboard input, output, ticks, free memory, and file operations. Multiple user
 processes can coexist and exchange messages; SMP remains unsupported.
+
+The first process-launcher step adds a host-testable ELF64 inspection API. It
+accepts only static x86-64 `ET_EXEC` images with bounded, page-aligned,
+non-overlapping `PT_LOAD` segments in the initial user-image window. It rejects
+dynamic linking, interpreters, TLS, writable/executable segments, and entry
+points outside executable segments. It does not yet map or launch applications.

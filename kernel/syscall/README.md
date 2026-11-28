@@ -11,10 +11,12 @@ result in `RAX`.
 `READ_CHAR` (number `3`) reads one character from the PS/2 keyboard queue and
 returns its byte value in `RAX`. It is nonblocking and returns `-11`
 (`EAGAIN`) while the queue is empty.
-`WAIT_CHAR` (number `12`) waits for a keyboard character and returns its byte
-value in `RAX`. It blocks the calling thread when another thread can run, or
-halts until an interrupt when it cannot; use it for interactive input instead
-of repeatedly polling `READ_CHAR`.
+`WAIT_CHAR` (number `12`) waits for keyboard input and returns a character byte
+in `RAX`. It also returns `HEARTOS_KEY_UP`, `HEARTOS_KEY_DOWN`,
+`HEARTOS_KEY_LEFT`, or `HEARTOS_KEY_RIGHT` for the corresponding arrow keys.
+It blocks the calling thread when another thread can run, or halts until an
+interrupt when it cannot; use it for interactive input instead of repeatedly
+polling `READ_CHAR`.
 `LIST_FILES` (number `13`) lists root entries for compatibility. The new
 `LIST_DIRECTORY` syscall (number `14`) takes an absolute path, writable output
 buffer, and capacity in `RDI`, `RSI`, and `RDX`. It returns a packed sequence of

@@ -50,10 +50,7 @@ namespace
         if (c == '\b')
         {
             if (col > 0)
-            {
                 --col;
-                VGA_TEXT[row * TEXT_W + col] = text_cell(' ');
-            }
             return;
         }
 
@@ -193,7 +190,11 @@ namespace
         if (!framebuffer || !fb_width || !fb_height || fb_pitch < fb_width)
             return;
 
-        if (c == '\r') return;
+        if (c == '\r')
+        {
+            col = 0;
+            return;
+        }
         if (c == '\n')
         {
             col = 0;
@@ -205,11 +206,6 @@ namespace
         {
             if (col > 0)
                 --col;
-            const uint32_t x0 = static_cast<uint32_t>(col) * 6;
-            const uint32_t y0 = static_cast<uint32_t>(row) * 8;
-            for (uint32_t y = 0; y < 8 && y0 + y < fb_height; ++y)
-                for (uint32_t x = 0; x < 6 && x0 + x < fb_width; ++x)
-                    framebuffer[static_cast<uint64_t>(y0 + y) * fb_pitch + x0 + x] = 0;
             return;
         }
         if (c == '\t')
@@ -218,17 +214,39 @@ namespace
             return;
         }
 
-        const char* alphabet =
-            "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789[]:.=,-_/+*!?<>()"
-            "abcdefghijklmnopqrstuvwxyz ";
         const int num_glyphs = sizeof(glyphs) / sizeof(glyphs[0]);
         int index = num_glyphs - 1;
-        for (int i = 0; i < num_glyphs - 1; ++i)
+        if (c >= 'A' && c <= 'Z')
         {
-            if (alphabet[i] == c)
+            index = c - 'A';
+        }
+        else if (c >= '0' && c <= '9')
+            index = 26 + c - '0';
+        else if (c >= 'a' && c <= 'z')
+            index = 53 + c - 'a';
+        else
+        {
+            switch (c)
             {
-                index = i;
-                break;
+                case '[': index = 36; break;
+                case ']': index = 37; break;
+                case ':': index = 38; break;
+                case '.': index = 39; break;
+                case '=': index = 40; break;
+                case ',': index = 41; break;
+                case '-': index = 42; break;
+                case '_': index = 43; break;
+                case '/': index = 44; break;
+                case '+': index = 45; break;
+                case '*': index = 46; break;
+                case '!': index = 47; break;
+                case '?': index = 48; break;
+                case '<': index = 49; break;
+                case '>': index = 50; break;
+                case '(': index = 51; break;
+                case ')': index = 52; break;
+                case ' ': index = 79; break;
+                default: break;
             }
         }
 

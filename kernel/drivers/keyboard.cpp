@@ -2,6 +2,7 @@
 
 #include "io.hpp"
 #include "../interrupts/interrupts.hpp"
+#include "../../include/heartos_keyboard.h"
 
 #include <stdint.h>
 
@@ -14,7 +15,7 @@ namespace
     constexpr uint16_t QUEUE_MASK = QUEUE_SIZE - 1;
     constexpr uint32_t WAIT_LIMIT = 1000000;
 
-    char character_queue[QUEUE_SIZE];
+    uint16_t key_queue[QUEUE_SIZE];
     volatile uint16_t queue_head = 0;
     volatile uint16_t queue_tail = 0;
     bool left_shift_down = false;
@@ -106,14 +107,14 @@ namespace
         return inb(DATA_PORT) == 0xFA; /* Keyboard ACK. */
     }
 
-    static void enqueue_character(char character)
+    static void enqueue_key(uint16_t key)
     {
         const uint16_t head = queue_head;
         const uint16_t next = (head + 1) & QUEUE_MASK;
         if (next == queue_tail)
             return; /* Drop new input rather than overwrite unread characters. */
 
-        character_queue[head] = character;
+        key_queue[head] = key;
         __asm__ __volatile__("" : : : "memory");
         queue_head = next;
     }
@@ -171,7 +172,17 @@ namespace Keyboard
         if (extended_scancode)
         {
             extended_scancode = false;
-            return; /* Ignore extended keys in this initial driver. */
+            if ((scancode & 0x80) != 0)
+                return;
+            if (scancode == 0x48)
+                enqueue_key(HEARTOS_KEY_UP);
+            else if (scancode == 0x50)
+                enqueue_key(HEARTOS_KEY_DOWN);
+            else if (scancode == 0x4B)
+                enqueue_key(HEARTOS_KEY_LEFT);
+            else if (scancode == 0x4D)
+                enqueue_key(HEARTOS_KEY_RIGHT);
+            return;
         }
 
         const bool released = (scancode & 0x80) != 0;
@@ -198,25 +209,39 @@ namespace Keyboard
         const char character = translate_scancode(
             code, left_shift_down || right_shift_down);
         if (character != '\0')
-            enqueue_character(character);
+            enqueue_key(static_cast<uint8_t>(character));
     }
 
-    bool read_char(char* character)
+    bool read_key(uint16_t* key)
     {
-        if (!character)
+        if (!key)
             return false;
         const uint16_t tail = queue_tail;
         if (tail == queue_head)
             return false;
 
         __asm__ __volatile__("" : : : "memory");
-        *character = character_queue[tail];
+        *key = key_queue[tail];
         queue_tail = (tail + 1) & QUEUE_MASK;
         return true;
     }
 
-    bool has_char()
+    bool read_char(char* character)
+    {
+        uint16_t key = 0;
+        if (!character || !read_key(&key) || key > 0xFF)
+            return false;
+        *character = static_cast<char>(key);
+        return true;
+    }
+
+    bool has_key()
     {
         return queue_tail != queue_head;
+    }
+
+    bool has_char()
+    {
+        return has_key();
     }
 }

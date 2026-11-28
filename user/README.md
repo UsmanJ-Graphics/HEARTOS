@@ -19,9 +19,17 @@ names are not yet supported by the path interface. Files created by `Htouch`
 and `write` remain in RAM until reboot; those two RAM-file commands still
 create files at the root.
 
-There is no ELF program loader or general application launcher yet. User
-programs must currently be linked and embedded as part of the kernel build.
+The ELF64 inspection foundation now validates a restricted static x86-64
+executable format, but it does not yet map or launch applications. The shell
+still runs as the embedded ring-3 program; general application launching is
+future work.
 
 The GOP text console renders upper- and lowercase characters. The interactive
 shell waits for keyboard input through the blocking `WAIT_CHAR` syscall, so it
-does not continuously poll while idle.
+does not continuously poll while idle. Up and Down arrows cycle through the
+shell's 16-entry command history; commands longer than 127 characters are not
+saved in history. Left and Right move the input cursor; typing inserts at the
+cursor, and Backspace removes the character before it. The prompt uses the
+temporary `guest` identity and displays
+the current directory. HeartOS does not have user accounts or authentication
+yet, and the shell has no mouse selection or host clipboard integration.

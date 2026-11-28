@@ -28,3 +28,6 @@ disposable host image and restores its original fixture bytes.
 
 `make test-fat32-copy` runs a focused guarded-copy test, including destination
 collision refusal and cleanup after an injected data-write failure.
+
+`make test-elf64` checks the restricted static ELF64 loader input format,
+including valid load layouts and rejection of malformed or unsupported images.

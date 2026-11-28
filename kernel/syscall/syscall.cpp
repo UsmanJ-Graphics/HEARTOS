@@ -6,6 +6,7 @@
 #include "../drivers/serial.hpp"
 #include "../drivers/vga.hpp"
 #include "../drivers/keyboard.hpp"
+#include "../../include/heartos_keyboard.h"
 #include "../process/scheduler.hpp"
 #include "../process/process.hpp"
 #include "../ipc/message_queue.hpp"
@@ -17,6 +18,11 @@ namespace
     constexpr uint64_t EFAULT_VALUE = static_cast<uint64_t>(-14);
     constexpr uint64_t EINVAL_VALUE = static_cast<uint64_t>(-22);
     constexpr uint64_t EAGAIN_VALUE = static_cast<uint64_t>(-11);
+
+    bool keyboard_queue_empty()
+    {
+        return !Keyboard::has_key();
+    }
     constexpr uint64_t ESRCH_VALUE = static_cast<uint64_t>(-3);
     constexpr size_t MAX_WRITE_LENGTH = 256;
     constexpr size_t MAX_FILE_IO_LENGTH = 256;
@@ -130,10 +136,8 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         }
 
         for (uint64_t index = 0; index < argument2; ++index)
-        {
             VGA::putc(buffer[index]);
-            Serial::putc(buffer[index]);
-        }
+        Serial::write(buffer, static_cast<unsigned long>(argument2));
         user_test_write_passed = argument2 != 0;
         number = argument2;
         return 0;
@@ -151,16 +155,16 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
 
     if (number == Syscall::WAIT_CHAR)
     {
-        char character = 0;
-        while (!Keyboard::read_char(&character))
+        uint16_t key = 0;
+        while (!Keyboard::read_key(&key))
         {
             /* Atomically sleep if another scheduler thread can run. If this
                is the only runnable thread, halt until an interrupt arrives. */
-            if (Scheduler::block_current_if(Keyboard::has_char))
+            if (Scheduler::block_current_if(keyboard_queue_empty))
                 continue;
             __asm__ __volatile__("sti; hlt; cli" ::: "memory");
         }
-        number = static_cast<uint8_t>(character);
+        number = key;
         return 0;
     }
 

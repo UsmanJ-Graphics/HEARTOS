@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include "../../include/heartos_ipc.h"
 #include "../../include/heartos_syscall.h"
+#include "../../include/heartos_keyboard.h"
 
 enum
 {
@@ -33,8 +34,12 @@ enum
     LINE_CAPACITY = HEARTOS_MAX_FAT32_WRITE_SIZE + 64,
     PATH_CAPACITY = HEARTOS_MAX_FILE_PATH_LENGTH + 1,
     TREE_MAX_DIRECTORIES = 32,
-    TREE_MAX_DEPTH = 8
+    TREE_MAX_DEPTH = 8,
+    HISTORY_COUNT = 16,
+    HISTORY_LINE_CAPACITY = 128
 };
+
+static const char SHELL_USERNAME[] = "guest";
 
 typedef struct
 {
@@ -117,6 +122,17 @@ static size_t string_length(const char* text)
     return length;
 }
 
+static int strings_equal_n(const char* left, const char* right,
+                           size_t length)
+{
+    for (size_t index = 0; index < length; ++index)
+    {
+        if (left[index] != right[index])
+            return 0;
+    }
+    return 1;
+}
+
 static char ascii_lower(char character)
 {
     if (character >= 'A' && character <= 'Z')
@@ -127,6 +143,56 @@ static char ascii_lower(char character)
 static void write_text(const char* text)
 {
     write_bytes(text, string_length(text));
+}
+
+static void write_prompt(const char* current_directory)
+{
+    static const char prefix[] = "HeartOS ";
+    char prompt[sizeof(prefix) - 1 + sizeof(SHELL_USERNAME) +
+                PATH_CAPACITY + 3];
+    size_t length = 0;
+    for (size_t index = 0; index < sizeof(prefix) - 1; ++index)
+        prompt[length++] = prefix[index];
+    for (size_t index = 0; index < sizeof(SHELL_USERNAME) - 1; ++index)
+        prompt[length++] = SHELL_USERNAME[index];
+    prompt[length++] = ':';
+    for (size_t index = 0; current_directory[index] != '\0'; ++index)
+        prompt[length++] = current_directory[index];
+    prompt[length++] = '>';
+    prompt[length++] = ' ';
+    write_bytes(prompt, length);
+}
+
+static void write_repeated(char character, size_t count)
+{
+    char buffer[64];
+    for (size_t index = 0; index < sizeof(buffer); ++index)
+        buffer[index] = character;
+    while (count != 0)
+    {
+        const size_t chunk = count < sizeof(buffer) ? count : sizeof(buffer);
+        write_bytes(buffer, chunk);
+        count -= chunk;
+    }
+}
+
+static void redraw_input_line(const char* current_directory,
+                              const char* line,
+                              size_t length,
+                              size_t cursor,
+                              size_t displayed_length)
+{
+    write_text("\r");
+    write_prompt(current_directory);
+    write_bytes(line, length);
+    if (displayed_length > length)
+    {
+        const size_t clear_count = displayed_length - length;
+        write_repeated(' ', clear_count);
+        write_repeated('\b', clear_count);
+    }
+    if (cursor < length)
+        write_repeated('\b', length - cursor);
 }
 
 static int string_equals(const char* left, const char* right)
@@ -887,8 +953,13 @@ static void execute_command(const char* command, char* current_directory)
 __attribute__((noreturn, section(".text.entry"), used)) void _start(void)
 {
     char line[LINE_CAPACITY];
+    char history[HISTORY_COUNT][HISTORY_LINE_CAPACITY] = {};
     char current_directory[PATH_CAPACITY] = "/";
     size_t length = 0;
+    size_t cursor = 0;
+    size_t displayed_length = 0;
+    size_t history_count = 0;
+    size_t history_position = 0;
     write_text(file_syscall_self_test()
         ? "[INFO] User file syscall self-test passed.\r\n"
         : "[ERROR] User file syscall self-test failed.\r\n");
@@ -896,10 +967,65 @@ __attribute__((noreturn, section(".text.entry"), used)) void _start(void)
 
     for (;;)
     {
-        write_text("HeartOS> ");
+        write_prompt(current_directory);
+        history_position = history_count;
+        cursor = 0;
+        displayed_length = 0;
         for (;;)
         {
             const uint64_t result = syscall0(SYS_WAIT_CHAR);
+            if (result == HEARTOS_KEY_UP || result == HEARTOS_KEY_DOWN)
+            {
+                if (history_count == 0)
+                    continue;
+                if (result == HEARTOS_KEY_UP)
+                {
+                    if (history_position == 0 ||
+                        history_position >= history_count)
+                        history_position = history_count - 1;
+                    else
+                        --history_position;
+                }
+                else if (history_position < history_count - 1)
+                    ++history_position;
+                else
+                    history_position = history_count;
+
+                if (history_position == history_count)
+                {
+                    length = 0;
+                }
+                else
+                {
+                    length = string_length(history[history_position]);
+                }
+                for (size_t index = 0; index < length; ++index)
+                    line[index] = history[history_position][index];
+                line[length] = '\0';
+                cursor = length;
+                redraw_input_line(current_directory, line, length, cursor,
+                                  displayed_length);
+                displayed_length = length;
+                continue;
+            }
+            if (result == HEARTOS_KEY_LEFT)
+            {
+                if (cursor != 0)
+                {
+                    --cursor;
+                    write_text("\b");
+                }
+                continue;
+            }
+            if (result == HEARTOS_KEY_RIGHT)
+            {
+                if (cursor < length)
+                {
+                    write_bytes(&line[cursor], 1);
+                    ++cursor;
+                }
+                continue;
+            }
             if (result > 0xFF)
                 continue;
 
@@ -908,24 +1034,64 @@ __attribute__((noreturn, section(".text.entry"), used)) void _start(void)
             {
                 write_text("\r\n");
                 line[length] = '\0';
+                if (length != 0 && length < HISTORY_LINE_CAPACITY &&
+                    (history_count == 0 ||
+                     string_length(history[history_count - 1]) != length ||
+                     !strings_equal_n(history[history_count - 1], line,
+                                      length)))
+                {
+                    if (history_count == HISTORY_COUNT)
+                    {
+                        for (size_t entry = 1; entry < HISTORY_COUNT; ++entry)
+                        {
+                            for (size_t index = 0;
+                                 index < HISTORY_LINE_CAPACITY; ++index)
+                                history[entry - 1][index] = history[entry][index];
+                        }
+                        --history_count;
+                    }
+                    for (size_t index = 0; index <= length; ++index)
+                        history[history_count][index] = line[index];
+                    ++history_count;
+                }
                 execute_command(line, current_directory);
                 length = 0;
+                cursor = 0;
+                displayed_length = 0;
                 break;
             }
             if (character == '\b')
             {
-                if (length != 0)
+                if (cursor != 0)
                 {
+                    for (size_t index = cursor; index < length; ++index)
+                        line[index - 1] = line[index];
                     --length;
-                    write_text("\b \b");
+                    --cursor;
+                    line[length] = '\0';
+                    if (cursor == length)
+                        write_text("\b \b");
+                    else
+                        redraw_input_line(current_directory, line, length,
+                                          cursor, displayed_length);
+                    displayed_length = length;
                 }
                 continue;
             }
             if (character >= 0x20 && character <= 0x7E &&
                 length < LINE_CAPACITY - 1)
             {
-                line[length++] = character;
-                write_bytes(&character, 1);
+                for (size_t index = length; index > cursor; --index)
+                    line[index] = line[index - 1];
+                line[cursor++] = character;
+                ++length;
+                line[length] = '\0';
+                if (cursor == length)
+                    write_bytes(&character, 1);
+                else
+                    redraw_input_line(current_directory, line, length,
+                                      cursor, displayed_length);
+                displayed_length = length;
             }
         }
     }
