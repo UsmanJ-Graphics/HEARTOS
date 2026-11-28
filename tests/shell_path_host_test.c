@@ -21,6 +21,20 @@ static int expect_path(const char* input, const char* current_directory,
 
 int main(void)
 {
+    char username[USERNAME_CAPACITY] = "guest";
+    if (!set_shell_username(username, "usman") ||
+        strcmp(username, "usman") != 0 ||
+        set_shell_username(username, "bad name") ||
+        strcmp(username, "usman") != 0 ||
+        set_shell_username(username, "0123456789abcdef") ||
+        strcmp(username, "usman") != 0 ||
+        !set_shell_username(username, "guest") ||
+        strcmp(username, "guest") != 0)
+    {
+        fputs("FAIL: shell identity validation or update\n", stderr);
+        return 1;
+    }
+
     char current_directory[PATH_CAPACITY] = "/";
     if (!expect_path("DOCS", current_directory, "/DOCS") ||
         !expect_path("/DOCS", current_directory, "/DOCS"))
@@ -68,6 +82,6 @@ int main(void)
         return 1;
     }
 
-    puts("PASS: shell path normalization and Htree child-path validation");
+    puts("PASS: shell identity validation, path normalization, and Htree child-path validation");
     return 0;
 }

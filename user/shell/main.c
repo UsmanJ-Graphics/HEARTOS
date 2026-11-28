@@ -40,7 +40,7 @@ enum
     HISTORY_LINE_CAPACITY = 128
 };
 
-static const char SHELL_USERNAME[] = "guest";
+enum { USERNAME_CAPACITY = 16 };
 
 typedef struct
 {
@@ -146,22 +146,69 @@ static void write_text(const char* text)
     write_bytes(text, string_length(text));
 }
 
-static void write_prompt(const char* current_directory)
+static void write_prompt(const char* current_directory,
+                         const char* shell_username)
 {
     static const char prefix[] = "HeartOS ";
-    char prompt[sizeof(prefix) - 1 + sizeof(SHELL_USERNAME) +
+    char prompt[sizeof(prefix) - 1 + USERNAME_CAPACITY +
                 PATH_CAPACITY + 3];
     size_t length = 0;
     for (size_t index = 0; index < sizeof(prefix) - 1; ++index)
         prompt[length++] = prefix[index];
-    for (size_t index = 0; index < sizeof(SHELL_USERNAME) - 1; ++index)
-        prompt[length++] = SHELL_USERNAME[index];
+    for (size_t index = 0; shell_username[index] != '\0'; ++index)
+        prompt[length++] = shell_username[index];
     prompt[length++] = ':';
     for (size_t index = 0; current_directory[index] != '\0'; ++index)
         prompt[length++] = current_directory[index];
     prompt[length++] = '>';
     prompt[length++] = ' ';
     write_bytes(prompt, length);
+}
+
+static int starts_with(const char* text, const char* prefix);
+
+static int set_shell_username(char* shell_username, const char* name)
+{
+    const size_t name_length = string_length(name);
+    if (!shell_username || name_length == 0 ||
+        name_length >= USERNAME_CAPACITY)
+        return 0;
+    for (size_t index = 0; index < name_length; ++index)
+    {
+        const char character = name[index];
+        if (!((character >= 'A' && character <= 'Z') ||
+              (character >= 'a' && character <= 'z') ||
+              (character >= '0' && character <= '9') ||
+              character == '_' || character == '-'))
+            return 0;
+    }
+    for (size_t index = 0; index <= name_length; ++index)
+        shell_username[index] = name[index];
+    return 1;
+}
+
+static void execute_config(const char* arguments, char* shell_username)
+{
+    static const char user_option[] = "user ";
+    if (!starts_with(arguments, user_option))
+    {
+        write_text("Usage: Hconfig user <name>\r\n");
+        return;
+    }
+
+    const char* const name = arguments + sizeof(user_option) - 1;
+    if (!set_shell_username(shell_username, name))
+    {
+        write_text("Name must be 1 to 15 letters, digits, '_' or '-'.\r\n");
+        return;
+    }
+    write_text("Shell name updated for this session.\r\n");
+}
+
+static void execute_whoami(const char* shell_username)
+{
+    write_text(shell_username);
+    write_text("\r\n");
 }
 
 static void write_repeated(char character, size_t count)
@@ -178,13 +225,14 @@ static void write_repeated(char character, size_t count)
 }
 
 static void redraw_input_line(const char* current_directory,
+                              const char* shell_username,
                               const char* line,
                               size_t length,
                               size_t cursor,
                               size_t displayed_length)
 {
     write_text("\r");
-    write_prompt(current_directory);
+    write_prompt(current_directory, shell_username);
     write_bytes(line, length);
     if (displayed_length > length)
     {
@@ -879,14 +927,23 @@ static int file_syscall_self_test(void)
     return passed && close_result == 0 && stale_result == (uint64_t)-9;
 }
 
-static void execute_command(const char* command, char* current_directory)
+static void execute_command(const char* command, char* current_directory,
+                            char* shell_username)
 {
     if (command[0] == '\0')
         return;
 
     if (string_equals(command, "help"))
     {
-        write_text("Commands: help, ticks, mem, echo text, Hpwd, Hcd path, Hls [path], Htree [path], Hrun path, Htouch name, Hcreate path/name, Hmkdir path/name, Hrmdir path/name, Hrename old => new, Hcopy source => new, Hrm path/name, write name text, Hcat path, Hwrite path text\r\n");
+        write_text("Commands: help, ticks, mem, echo text, Hwhoami, Hconfig user name, Hpwd, Hcd path, Hls [path], Htree [path], Hrun path, Htouch name, Hcreate path/name, Hmkdir path/name, Hrmdir path/name, Hrename old => new, Hcopy source => new, Hrm path/name, write name text, Hcat path, Hwrite path text\r\n");
+    }
+    else if (string_equals(command, "Hwhoami"))
+    {
+        execute_whoami(shell_username);
+    }
+    else if (starts_with(command, "Hconfig "))
+    {
+        execute_config(command + 8, shell_username);
     }
     else if (string_equals(command, "Hpwd"))
     {
@@ -987,6 +1044,7 @@ __attribute__((noreturn, section(".text.entry"), used)) void _start(void)
     char line[LINE_CAPACITY];
     char history[HISTORY_COUNT][HISTORY_LINE_CAPACITY] = {};
     char current_directory[PATH_CAPACITY] = "/";
+    char shell_username[USERNAME_CAPACITY] = "guest";
     size_t length = 0;
     size_t cursor = 0;
     size_t displayed_length = 0;
@@ -999,7 +1057,7 @@ __attribute__((noreturn, section(".text.entry"), used)) void _start(void)
 
     for (;;)
     {
-        write_prompt(current_directory);
+        write_prompt(current_directory, shell_username);
         history_position = history_count;
         cursor = 0;
         displayed_length = 0;
@@ -1035,8 +1093,8 @@ __attribute__((noreturn, section(".text.entry"), used)) void _start(void)
                     line[index] = history[history_position][index];
                 line[length] = '\0';
                 cursor = length;
-                redraw_input_line(current_directory, line, length, cursor,
-                                  displayed_length);
+                redraw_input_line(current_directory, shell_username, line,
+                                  length, cursor, displayed_length);
                 displayed_length = length;
                 continue;
             }
@@ -1086,7 +1144,7 @@ __attribute__((noreturn, section(".text.entry"), used)) void _start(void)
                         history[history_count][index] = line[index];
                     ++history_count;
                 }
-                execute_command(line, current_directory);
+                execute_command(line, current_directory, shell_username);
                 length = 0;
                 cursor = 0;
                 displayed_length = 0;
@@ -1104,8 +1162,9 @@ __attribute__((noreturn, section(".text.entry"), used)) void _start(void)
                     if (cursor == length)
                         write_text("\b \b");
                     else
-                        redraw_input_line(current_directory, line, length,
-                                          cursor, displayed_length);
+                        redraw_input_line(current_directory, shell_username,
+                                          line, length, cursor,
+                                          displayed_length);
                     displayed_length = length;
                 }
                 continue;
@@ -1121,8 +1180,8 @@ __attribute__((noreturn, section(".text.entry"), used)) void _start(void)
                 if (cursor == length)
                     write_bytes(&character, 1);
                 else
-                    redraw_input_line(current_directory, line, length,
-                                      cursor, displayed_length);
+                    redraw_input_line(current_directory, shell_username, line,
+                                      length, cursor, displayed_length);
                 displayed_length = length;
             }
         }

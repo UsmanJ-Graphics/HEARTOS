@@ -27,12 +27,17 @@ load segments without dynamic linking or writable/executable pages. Command
 line arguments and background jobs are not implemented. The interactive shell
 continues after the child exits.
 
+`Hwhoami` displays the shell's current session name. `Hconfig user <name>`
+changes that name in the prompt; names are limited to 15 ASCII letters, digits,
+underscores, or hyphens. The setting is session-only and returns to `guest`
+after reboot. HeartOS user accounts and authentication are not implemented.
+
 The GOP text console renders upper- and lowercase characters. The interactive
 shell waits for keyboard input through the blocking `WAIT_CHAR` syscall, so it
 does not continuously poll while idle. Up and Down arrows cycle through the
 shell's 16-entry command history; commands longer than 127 characters are not
 saved in history. Left and Right move the input cursor; typing inserts at the
 cursor, and Backspace removes the character before it. The prompt uses the
-temporary `guest` identity and displays
-the current directory. HeartOS does not have user accounts or authentication
+temporary `guest` identity by default and displays the current directory.
+HeartOS does not have user accounts or authentication
 yet, and the shell has no mouse selection or host clipboard integration.
