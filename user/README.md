@@ -19,10 +19,13 @@ names are not yet supported by the path interface. Files created by `Htouch`
 and `write` remain in RAM until reboot; those two RAM-file commands still
 create files at the root.
 
-The ELF64 inspection foundation now validates a restricted static x86-64
-executable format, but it does not yet map or launch applications. The shell
-still runs as the embedded ring-3 program; general application launching is
-future work.
+`Hrun <path>` launches a restricted static x86-64 ELF executable as a ring-3
+child, waits for it to exit, and prints its exit code. `HELLO.ELF` is included
+in the disposable FAT32 QEMU test disk as a first runnable program. Executables
+must fit in the VFS 4096-byte file limit and use page-aligned, non-overlapping
+load segments without dynamic linking or writable/executable pages. Command
+line arguments and background jobs are not implemented. The interactive shell
+continues after the child exits.
 
 The GOP text console renders upper- and lowercase characters. The interactive
 shell waits for keyboard input through the blocking `WAIT_CHAR` syscall, so it

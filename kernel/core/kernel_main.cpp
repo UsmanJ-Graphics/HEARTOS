@@ -816,22 +816,38 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                     Log::error("FAT32/VFS nested directory listing self-test failed.");
 
                                 char listed_names[64];
-                                const char expected_names[] =
+                                const char expected_base_names[] =
                                     "HELLO.TXT\0DOCS/\0RWTEST.TXT\0";
+                                const char expected_launcher_names[] =
+                                    "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0";
                                 const int64_t listed_bytes = VFS::list_root(
                                     listed_names, sizeof(listed_names));
-                                bool listing_test_passed =
-                                    listed_bytes ==
-                                        static_cast<int64_t>(
-                                            sizeof(expected_names) - 1);
-                                for (size_t index = 0;
-                                     listing_test_passed &&
-                                         index < sizeof(expected_names) - 1;
-                                     ++index)
+                                const char* const expected_options[] = {
+                                    expected_base_names,
+                                    expected_launcher_names
+                                };
+                                const size_t expected_lengths[] = {
+                                    sizeof(expected_base_names) - 1,
+                                    sizeof(expected_launcher_names) - 1
+                                };
+                                bool listing_test_passed = false;
+                                for (size_t option = 0;
+                                     option < 2 && !listing_test_passed;
+                                     ++option)
                                 {
-                                    listing_test_passed =
-                                        listed_names[index] ==
-                                        expected_names[index];
+                                    if (listed_bytes != static_cast<int64_t>(
+                                            expected_lengths[option]))
+                                        continue;
+                                    listing_test_passed = true;
+                                    for (size_t index = 0;
+                                         listing_test_passed &&
+                                             index < expected_lengths[option];
+                                         ++index)
+                                    {
+                                        listing_test_passed =
+                                            listed_names[index] ==
+                                            expected_options[option][index];
+                                    }
                                 }
                                 if (listing_test_passed)
                                     Log::info("FAT32/VFS root listing self-test passed.");

@@ -9,6 +9,7 @@
 #include "../../include/heartos_keyboard.h"
 #include "../process/scheduler.hpp"
 #include "../process/process.hpp"
+#include "../process/elf_loader.hpp"
 #include "../ipc/message_queue.hpp"
 #include "../filesystem/fat32.hpp"
 
@@ -18,6 +19,7 @@ namespace
     constexpr uint64_t EFAULT_VALUE = static_cast<uint64_t>(-14);
     constexpr uint64_t EINVAL_VALUE = static_cast<uint64_t>(-22);
     constexpr uint64_t EAGAIN_VALUE = static_cast<uint64_t>(-11);
+    constexpr uint64_t ENOEXEC_VALUE = static_cast<uint64_t>(-8);
 
     bool keyboard_queue_empty()
     {
@@ -504,6 +506,31 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         }
         number = static_cast<uint64_t>(Process::close_file(
             static_cast<uint32_t>(argument1)));
+        return 0;
+    }
+
+    if (number == Syscall::RUN_PROGRAM)
+    {
+        char path[VFS::MAX_PATH_LENGTH + 1];
+        if (!copy_user_path(path, argument1) ||
+            !Memory::Virtual::user_range_writable(argument2, sizeof(int32_t)))
+        {
+            number = EFAULT_VALUE;
+            return 0;
+        }
+        int32_t exit_code = 0;
+        if (!Process::ELF64::launch(path, &exit_code))
+        {
+            number = ENOEXEC_VALUE;
+            return 0;
+        }
+        if (!Memory::Virtual::copy_to_user(argument2, &exit_code,
+                                           sizeof(exit_code)))
+        {
+            number = EFAULT_VALUE;
+            return 0;
+        }
+        number = 0;
         return 0;
     }
 

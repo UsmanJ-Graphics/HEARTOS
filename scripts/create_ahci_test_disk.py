@@ -98,10 +98,13 @@ def make_long_name_entries(name: str, short_name: bytes):
 
 
 def main() -> None:
-    if len(sys.argv) != 2:
-        raise SystemExit(f"usage: {sys.argv[0]} OUTPUT.img")
+    if len(sys.argv) not in (2, 3):
+        raise SystemExit(f"usage: {sys.argv[0]} OUTPUT.img [HELLO.ELF]")
 
     image_path = pathlib.Path(sys.argv[1])
+    hello_elf = pathlib.Path(sys.argv[2]).read_bytes() if len(sys.argv) == 3 else None
+    if hello_elf is not None and (not hello_elf or len(hello_elf) > SECTOR_SIZE):
+        raise SystemExit("HELLO.ELF must fit within one 512-byte FAT32 cluster")
     image_path.parent.mkdir(parents=True, exist_ok=True)
 
     entries = bytearray(ENTRY_COUNT * ENTRY_SIZE)
@@ -176,6 +179,8 @@ def main() -> None:
     struct.pack_into("<I", fat, 6 * 4, 0x0FFFFFFF)
     struct.pack_into("<I", fat, 7 * 4, 0x0FFFFFFF)
     struct.pack_into("<I", fat, 8 * 4, 0x0FFFFFFF)
+    if hello_elf is not None:
+        struct.pack_into("<I", fat, 9 * 4, 0x0FFFFFFF)
 
     root_directory = bytearray(SECTOR_SIZE)
     root_directory[0:32] = make_directory_entry(
@@ -185,6 +190,10 @@ def main() -> None:
     root_directory[64:96] = make_directory_entry(
         b"RWTEST  TXT", 0x20, 8, len(FAT32_WRITE_ORIGINAL)
     )
+    if hello_elf is not None:
+        root_directory[96:128] = make_directory_entry(
+            b"HELLO   ELF", 0x20, 9, len(hello_elf)
+        )
 
     docs_directory = bytearray(SECTOR_SIZE)
     docs_directory[0:32] = make_directory_entry(b".          ", 0x10, 5)
@@ -251,6 +260,9 @@ def main() -> None:
         image.write(root_directory)
         image.seek((first_data_lba + 6) * SECTOR_SIZE)
         image.write(FAT32_WRITE_ORIGINAL)
+        if hello_elf is not None:
+            image.seek((first_data_lba + 7) * SECTOR_SIZE)
+            image.write(hello_elf)
         image.seek((first_data_lba + 3) * SECTOR_SIZE)
         image.write(docs_directory)
         image.seek((first_data_lba + 4) * SECTOR_SIZE)
@@ -264,7 +276,8 @@ def main() -> None:
         image.seek(AHCI_WRITE_TEST_LBA * SECTOR_SIZE)
         image.write(AHCI_WRITE_TEST_MARKER.ljust(SECTOR_SIZE, b"\0"))
 
-    print(f"Created {image_path} with FAT32 read and guarded-write fixtures.")
+    suffix = " and HELLO.ELF launcher fixture" if hello_elf is not None else ""
+    print(f"Created {image_path} with FAT32 read/write fixtures{suffix}.")
 
 
 if __name__ == "__main__":

@@ -56,8 +56,10 @@ are closed on process exit. The UEFI shell runs in ring 3 and uses syscalls for
 keyboard input, output, ticks, free memory, and file operations. Multiple user
 processes can coexist and exchange messages; SMP remains unsupported.
 
-The first process-launcher step adds a host-testable ELF64 inspection API. It
-accepts only static x86-64 `ET_EXEC` images with bounded, page-aligned,
+The static x86-64 `ET_EXEC` inspection API accepts bounded, page-aligned,
 non-overlapping `PT_LOAD` segments in the initial user-image window. It rejects
 dynamic linking, interpreters, TLS, writable/executable segments, and entry
-points outside executable segments. It does not yet map or launch applications.
+points outside executable segments. The launcher maps a bounded VFS file into
+a child address space, starts it in ring 3, waits for exit, and reclaims its
+image and stack pages. Executables are limited to 4096 bytes and do not support
+arguments or dynamic linking.

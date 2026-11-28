@@ -27,6 +27,8 @@ namespace VFS
         Error
     };
 
+    using FileLoadResult = ReadOnlyLoadResult;
+
     using ReadOnlyFileLoader = ReadOnlyLoadResult (*)(
         const char* path, uint8_t* buffer, size_t capacity,
         size_t* file_size);
@@ -49,6 +51,9 @@ namespace VFS
     /* Writes NUL-delimited entries; directory names end in '/'. */
     int64_t list_directory(const char* path, char* output, size_t capacity);
     int32_t open(const char* path, uint32_t flags, Handle* handle);
+    /* Loads a bounded file into a kernel buffer without creating a VFS handle. */
+    FileLoadResult load_file(const char* path, uint8_t* destination,
+                             size_t capacity, size_t* file_size);
     int64_t read(Handle handle, void* buffer, size_t length);
     int64_t write(Handle handle, const void* buffer, size_t length);
     int32_t seek(Handle handle, size_t offset);

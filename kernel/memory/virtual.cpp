@@ -545,7 +545,10 @@ namespace Memory
                 return false;
             address_space->root_physical_address = 0;
 
-            const uint64_t source_root = current_cr3();
+            /* Always clone the clean kernel root. Cloning current CR3 here
+               would copy the caller's user mappings into the new address
+               space, where they can block or expose child mappings. */
+            const uint64_t source_root = root_table_address;
             if (!source_root || source_root >= MAX_PHYSICAL_ADDRESS)
                 return false;
 
@@ -897,6 +900,29 @@ namespace Memory
                     physical_alias[0] == 0x4845415254555352ULL;
             }
 
+            /* Creating a process while a user address space is active must
+               start from the clean kernel root, so the child can map the
+               same user VA without inheriting the parent's page tables. */
+            AddressSpace child_space{};
+            const bool child_created = activated &&
+                create_address_space(&child_space);
+            const uint64_t child_page = child_created
+                ? Memory::Physical::allocate_page()
+                : 0;
+            const bool child_mapping_created = child_page != 0 &&
+                map_user_page(&child_space, test_virtual_address, child_page,
+                              true);
+            uint64_t parent_translation = 0;
+            uint64_t child_translation = 0;
+            const bool child_mapping_isolated = child_mapping_created &&
+                translate_user_in_address_space(&test_space,
+                    test_virtual_address, &parent_translation) &&
+                translate_user_in_address_space(&child_space,
+                    test_virtual_address, &child_translation) &&
+                parent_translation == test_page &&
+                child_translation == child_page &&
+                parent_translation != child_translation;
+
             const bool mapping_removed = mapping_created &&
                 unmap_user_page(&test_space, test_virtual_address) &&
                 !translate_in_address_space(&test_space, test_virtual_address,
@@ -912,11 +938,17 @@ namespace Memory
 
             const bool space_destroyed = test_space.root_physical_address &&
                 destroy_address_space(&test_space);
+            const bool child_space_destroyed = child_space.root_physical_address &&
+                destroy_address_space(&child_space);
             const bool page_freed = test_page != 0 &&
                 Memory::Physical::free_page(test_page);
+            const bool child_page_freed = child_page != 0 &&
+                Memory::Physical::free_page(child_page);
             return passed && kernel_initially_unmapped && mapping_created &&
-                   isolated_translation && activated && mapping_removed &&
-                   space_destroyed && page_freed &&
+                   isolated_translation && activated && child_created &&
+                   child_mapping_isolated && mapping_removed &&
+                   space_destroyed && child_space_destroyed && page_freed &&
+                   child_page_freed &&
                    Memory::Physical::available_pages() == original_free_pages;
         }
     }

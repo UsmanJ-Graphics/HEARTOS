@@ -29,8 +29,9 @@ UEFI_APP:=$(UEFI_DIR)/EFI/BOOT/BOOTX64.EFI
 UEFI_KERNEL:=$(UEFI_DIR)/EFI/HEARTOS/kernel.elf
 UEFI_USB_IMAGE:=$(BUILD)/heartos-uefi-usb.img
 AHCI_TEST_DISK:=$(BUILD)/heartos-ahci-test.img
+AHCI_LAUNCHER_DISK:=$(BUILD)/heartos-launcher-test.img
 
-.PHONY: all bios uefi usb-image run run-vga run-uefi clean check prepare-ahci-test-disk test-filesystem test-fat32-copy test-elf64 test-shell-path
+.PHONY: all bios uefi usb-image run run-vga run-uefi clean check prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-shell-path test-elf64-disk
 
 all: bios uefi
 
@@ -78,7 +79,7 @@ $(BUILD)/segments.o: kernel/cpu/segments.cpp kernel/cpu/segments.hpp kernel/proc
 $(BUILD)/user_mode.o: kernel/cpu/user_mode.cpp kernel/cpu/user_mode.hpp kernel/cpu/segments.hpp kernel/core/logger.hpp kernel/interrupts/interrupts.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp kernel/process/scheduler.hpp kernel/syscall/syscall.hpp include/heartos_syscall.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/syscall.o: kernel/syscall/syscall.cpp kernel/syscall/syscall.hpp kernel/interrupts/interrupts.hpp kernel/memory/virtual.hpp kernel/memory/physical.hpp kernel/drivers/serial.hpp kernel/drivers/vga.hpp kernel/drivers/keyboard.hpp kernel/process/scheduler.hpp kernel/process/process.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp kernel/filesystem/fat32.hpp include/heartos_syscall.h include/heartos_keyboard.h include/heartos_ipc.h | $(BUILD)
+$(BUILD)/syscall.o: kernel/syscall/syscall.cpp kernel/syscall/syscall.hpp kernel/interrupts/interrupts.hpp kernel/memory/virtual.hpp kernel/memory/physical.hpp kernel/drivers/serial.hpp kernel/drivers/vga.hpp kernel/drivers/keyboard.hpp kernel/process/scheduler.hpp kernel/process/process.hpp kernel/process/elf_loader.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp kernel/filesystem/fat32.hpp include/heartos_syscall.h include/heartos_keyboard.h include/heartos_ipc.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/user_mode_entry.o: kernel/cpu/user_mode.asm | $(BUILD)
@@ -129,6 +130,9 @@ $(BUILD)/process.o: kernel/process/process.cpp kernel/process/process.hpp kernel
 $(BUILD)/elf64.o: kernel/process/elf64.cpp kernel/process/elf64.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
+$(BUILD)/elf_loader.o: kernel/process/elf_loader.cpp kernel/process/elf_loader.hpp kernel/process/elf64.hpp kernel/process/process.hpp kernel/core/logger.hpp kernel/filesystem/vfs.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp | $(BUILD)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
 $(BUILD)/message_queue.o: kernel/ipc/message_queue.cpp kernel/ipc/message_queue.hpp include/heartos_ipc.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
@@ -144,10 +148,13 @@ $(BUILD)/fat32.o: kernel/filesystem/fat32.cpp kernel/filesystem/fat32.hpp kernel
 $(BUILD)/user_shell_loader.o: kernel/process/user_shell.cpp kernel/process/user_shell.hpp kernel/process/process.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c kernel/process/user_shell.cpp -o $@
 
+$(BUILD)/HELLO.ELF: scripts/build_hello_elf.py | $(BUILD)
+	$(PYTHON) scripts/build_hello_elf.py $@
+
 $(BUILD)/context_switch.o: kernel/process/context_switch.S | $(BUILD)
 	$(CC) -c $< -o $@
 
-KERNEL_COMMON_OBJECTS := $(BUILD)/kernel_entry.o $(BUILD)/segments.o $(BUILD)/user_mode.o $(BUILD)/user_mode_entry.o $(BUILD)/syscall.o $(BUILD)/shell.o $(BUILD)/interrupts.o $(BUILD)/isr.o $(BUILD)/physical.o $(BUILD)/heap.o $(BUILD)/virtual.o $(BUILD)/scheduler.o $(BUILD)/process.o $(BUILD)/elf64.o $(BUILD)/message_queue.o $(BUILD)/vfs.o $(BUILD)/partition_table.o $(BUILD)/fat32.o $(BUILD)/context_switch.o $(BUILD)/logger.o $(BUILD)/vga.o $(BUILD)/serial.o $(BUILD)/keyboard.o $(BUILD)/pci.o $(BUILD)/ahci.o
+KERNEL_COMMON_OBJECTS := $(BUILD)/kernel_entry.o $(BUILD)/segments.o $(BUILD)/user_mode.o $(BUILD)/user_mode_entry.o $(BUILD)/syscall.o $(BUILD)/shell.o $(BUILD)/interrupts.o $(BUILD)/isr.o $(BUILD)/physical.o $(BUILD)/heap.o $(BUILD)/virtual.o $(BUILD)/scheduler.o $(BUILD)/process.o $(BUILD)/elf64.o $(BUILD)/elf_loader.o $(BUILD)/message_queue.o $(BUILD)/vfs.o $(BUILD)/partition_table.o $(BUILD)/fat32.o $(BUILD)/context_switch.o $(BUILD)/logger.o $(BUILD)/vga.o $(BUILD)/serial.o $(BUILD)/keyboard.o $(BUILD)/pci.o $(BUILD)/ahci.o
 
 $(BUILD)/kernel.elf: $(BUILD)/kernel_main_uefi.o $(KERNEL_COMMON_OBJECTS) $(BUILD)/user_shell_blob.o $(BUILD)/user_shell_loader.o kernel/linker.ld | $(BUILD)
 	$(LD) $(LDFLAGS) -o $@ $(BUILD)/kernel_main_uefi.o $(KERNEL_COMMON_OBJECTS) $(BUILD)/user_shell_blob.o $(BUILD)/user_shell_loader.o
@@ -175,6 +182,9 @@ $(BUILD)/uefi/BOOTX64.EFI: boot/HeartBoot/uefi/x86_64/loader.c include/heartos_b
 prepare-ahci-test-disk: | $(BUILD)
 	$(PYTHON) scripts/create_ahci_test_disk.py $(AHCI_TEST_DISK)
 
+prepare-ahci-launcher-disk: $(BUILD)/HELLO.ELF | $(BUILD)
+	$(PYTHON) scripts/create_ahci_test_disk.py $(AHCI_LAUNCHER_DISK) $(BUILD)/HELLO.ELF
+
 $(BUILD)/fat32_path_host_test: tests/fat32_path_host_test.cpp kernel/filesystem/fat32.cpp kernel/filesystem/vfs.cpp kernel/filesystem/fat32.hpp kernel/filesystem/vfs.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \
 		tests/fat32_path_host_test.cpp kernel/filesystem/fat32.cpp \
@@ -194,6 +204,14 @@ $(BUILD)/elf64_host_test: tests/elf64_host_test.cpp kernel/process/elf64.cpp ker
 
 test-elf64: $(BUILD)/elf64_host_test
 	$(BUILD)/elf64_host_test
+
+$(BUILD)/elf64_disk_host_test: tests/elf64_disk_host_test.cpp kernel/process/elf64.cpp kernel/filesystem/fat32.cpp kernel/filesystem/vfs.cpp | $(BUILD)
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \
+		tests/elf64_disk_host_test.cpp kernel/process/elf64.cpp \
+		kernel/filesystem/fat32.cpp kernel/filesystem/vfs.cpp -o $@
+
+test-elf64-disk: $(BUILD)/elf64_disk_host_test prepare-ahci-launcher-disk
+	$(BUILD)/elf64_disk_host_test $(AHCI_LAUNCHER_DISK)
 
 $(BUILD)/shell_path_host_test: tests/shell_path_host_test.c user/shell/main.c include/heartos_syscall.h include/heartos_ipc.h | $(BUILD)
 	$(CC) -std=c11 -O2 -Wall -Wextra -D_start=heartos_shell_entry \
@@ -222,7 +240,7 @@ run: $(IMAGE)
 run-vga: $(IMAGE)
 	$(QEMU) -machine pc -drive if=ide,index=0,media=disk,format=raw,file=$(IMAGE) -serial null -monitor none
 
-run-uefi: uefi prepare-ahci-test-disk
+run-uefi: uefi prepare-ahci-launcher-disk
 	@test -f "$(OVMF_CODE)" || { echo "OVMF firmware not found: $(OVMF_CODE)"; exit 1; }
 	@test -f "$(OVMF_VARS)" || { echo "OVMF VARS not found: $(OVMF_VARS)"; exit 1; }
 	@mkdir -p $(BUILD)
@@ -232,7 +250,7 @@ run-uefi: uefi prepare-ahci-test-disk
 		-drive if=pflash,format=raw,file=$(BUILD)/OVMF_VARS_4M.fd \
 		-drive if=none,id=uefiusb,format=raw,file=fat:rw:$(UEFI_DIR) \
 		-device qemu-xhci -device usb-storage,drive=uefiusb \
-		-drive if=none,id=heartos-sata,format=raw,file=$(AHCI_TEST_DISK) \
+		-drive if=none,id=heartos-sata,format=raw,file=$(AHCI_LAUNCHER_DISK) \
 		-device ide-hd,drive=heartos-sata,bus=ide.0 \
 		-serial stdio -monitor none
 

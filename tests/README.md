@@ -31,3 +31,5 @@ collision refusal and cleanup after an injected data-write failure.
 
 `make test-elf64` checks the restricted static ELF64 loader input format,
 including valid load layouts and rejection of malformed or unsupported images.
+`make test-elf64-disk` builds the sample application, places it in the FAT32
+fixture, and confirms VFS can load it and the ELF parser accepts it.

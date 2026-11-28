@@ -524,6 +524,54 @@ namespace VFS
         return result;
     }
 
+    FileLoadResult load_file(const char* path, uint8_t* destination,
+                             size_t capacity, size_t* file_size)
+    {
+        size_t path_length = 0;
+        if (!destination || !file_size || capacity == 0 ||
+            !valid_path(path, &path_length))
+        {
+            return FileLoadResult::Error;
+        }
+        *file_size = 0;
+
+        uint64_t saved_flags = save_and_disable_interrupts();
+        if (!initialized)
+        {
+            restore_interrupts(saved_flags);
+            return FileLoadResult::Error;
+        }
+        const int file_index = find_file(path);
+        if (file_index >= 0)
+        {
+            const File& file = files[file_index];
+            if (file.size > capacity)
+            {
+                restore_interrupts(saved_flags);
+                return FileLoadResult::TooLarge;
+            }
+            for (size_t index = 0; index < file.size; ++index)
+                destination[index] = file.bytes[index];
+            *file_size = file.size;
+            restore_interrupts(saved_flags);
+            return FileLoadResult::Loaded;
+        }
+        const ReadOnlyFileLoader loader = read_only_file_loader;
+        restore_interrupts(saved_flags);
+        if (!loader)
+            return FileLoadResult::NotFound;
+
+        size_t loaded_size = 0;
+        const FileLoadResult result = loader(path, destination, capacity,
+                                             &loaded_size);
+        if (result != FileLoadResult::Loaded)
+            return result;
+        if (loaded_size > capacity)
+            return FileLoadResult::TooLarge;
+        *file_size = loaded_size;
+        return FileLoadResult::Loaded;
+    }
+
     int64_t read(Handle handle, void* buffer, size_t length)
     {
         if (length && !buffer)

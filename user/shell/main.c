@@ -27,6 +27,7 @@ enum
     SYS_GUARDED_FAT32_RMDIR = HEARTOS_SYSCALL_GUARDED_FAT32_RMDIR,
     SYS_GUARDED_FAT32_RENAME = HEARTOS_SYSCALL_GUARDED_FAT32_RENAME,
     SYS_GUARDED_FAT32_COPY = HEARTOS_SYSCALL_GUARDED_FAT32_COPY,
+    SYS_RUN_PROGRAM = HEARTOS_SYSCALL_RUN_PROGRAM,
     FILE_OPEN_READ = HEARTOS_FILE_OPEN_READ,
     FILE_OPEN_WRITE = HEARTOS_FILE_OPEN_WRITE,
     FILE_OPEN_CREATE = HEARTOS_FILE_OPEN_CREATE,
@@ -607,6 +608,33 @@ static void execute_cat(const char* name, const char* current_directory)
     write_text("\r\n");
 }
 
+static void execute_program(const char* input_path,
+                            const char* current_directory)
+{
+    const size_t input_length = string_length(input_path);
+    char path[PATH_CAPACITY];
+    if (!make_path(input_path, input_length, current_directory, path))
+    {
+        write_text("Usage: Hrun <executable path>\r\n");
+        return;
+    }
+
+    int32_t exit_code = 0;
+    const uint64_t result = syscall2(
+        SYS_RUN_PROGRAM, (uint64_t)(uintptr_t)path,
+        (uint64_t)(uintptr_t)&exit_code);
+    if (result == 0)
+    {
+        write_text("Program completed with exit code ");
+        write_hex((uint32_t)exit_code);
+        write_text(".\r\n");
+    }
+    else
+    {
+        write_text("Hrun failed: file is missing, invalid, or could not be launched.\r\n");
+    }
+}
+
 static void execute_list(const char* directory,
                          const char* current_directory)
 {
@@ -858,7 +886,7 @@ static void execute_command(const char* command, char* current_directory)
 
     if (string_equals(command, "help"))
     {
-        write_text("Commands: help, ticks, mem, echo text, Hpwd, Hcd path, Hls [path], Htree [path], Htouch name, Hcreate path/name, Hmkdir path/name, Hrmdir path/name, Hrename old => new, Hcopy source => new, Hrm path/name, write name text, Hcat path, Hwrite path text\r\n");
+        write_text("Commands: help, ticks, mem, echo text, Hpwd, Hcd path, Hls [path], Htree [path], Hrun path, Htouch name, Hcreate path/name, Hmkdir path/name, Hrmdir path/name, Hrename old => new, Hcopy source => new, Hrm path/name, write name text, Hcat path, Hwrite path text\r\n");
     }
     else if (string_equals(command, "Hpwd"))
     {
@@ -923,6 +951,10 @@ static void execute_command(const char* command, char* current_directory)
     else if (starts_with(command, "Hcopy "))
     {
         execute_hcopy(command + 6, current_directory);
+    }
+    else if (starts_with(command, "Hrun "))
+    {
+        execute_program(command + 5, current_directory);
     }
     else if (starts_with(command, "Hcat "))
     {
