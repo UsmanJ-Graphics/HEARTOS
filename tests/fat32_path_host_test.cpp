@@ -685,12 +685,8 @@ int main(int argc, char** argv)
                 FAT32::FileReadResult::Loaded && empty_size == 0;
         passed = expect(created && empty_file_readable &&
                             !FAT32::guarded_create_file(
-                                "/NEWFILE.TXT") &&
-                            !FAT32::guarded_create_file(
-                                "/TOOLONGNAME.TXT") &&
-                            !FAT32::guarded_create_file(
-                                "/BAD.NAME.TXT"),
-                        "create only new root-level FAT 8.3 files");
+                                "/NEWFILE.TXT"),
+                        "create a new root-level FAT 8.3 file and reject duplicates");
         Listing created_listing{};
         passed = expect(
             passed && FAT32::list_root_files(read_sector, &volume,
@@ -1048,6 +1044,157 @@ int main(int argc, char** argv)
                                 collect_entry, &new_child_listing) &&
                             new_child_listing.count == 0,
                         "extend a full parent directory to create and resolve a child directory");
+
+        bool emptied_parent = passed &&
+            FAT32::guarded_delete_directory("/PARENT/CHILD");
+        for (unsigned index = 0; index < 14 && emptied_parent; ++index)
+        {
+            std::snprintf(path, sizeof(path), "/PARENT/P%02u.TMP", index);
+            emptied_parent = FAT32::guarded_delete_file(path);
+        }
+
+        uint32_t parent_clusters[2]{};
+        const uint64_t root_lba = volume.first_data_lba +
+            static_cast<uint64_t>(volume.root_cluster - 2) *
+                volume.sectors_per_cluster;
+        uint8_t sector[512]{};
+        if (emptied_parent && read_sector(root_lba, sector))
+        {
+            for (size_t offset = 0; offset < sizeof(sector); offset += 32)
+            {
+                if (std::memcmp(sector + offset, "PARENT     ", 11) == 0)
+                {
+                    parent_clusters[0] =
+                        (static_cast<uint32_t>(sector[offset + 20]) << 16) |
+                        (static_cast<uint32_t>(sector[offset + 21]) << 24) |
+                        sector[offset + 26] |
+                        (static_cast<uint32_t>(sector[offset + 27]) << 8);
+                    break;
+                }
+            }
+        }
+        if (parent_clusters[0] >= 2 &&
+            parent_clusters[0] <= volume.cluster_count + 1)
+        {
+            const uint64_t fat_lba = PARTITION_START + 32 +
+                                     parent_clusters[0] / 128;
+            if (read_sector(fat_lba, sector))
+            {
+                const size_t offset =
+                    static_cast<size_t>(parent_clusters[0] % 128) * 4;
+                parent_clusters[1] =
+                    static_cast<uint32_t>(sector[offset]) |
+                    (static_cast<uint32_t>(sector[offset + 1]) << 8) |
+                    (static_cast<uint32_t>(sector[offset + 2]) << 16) |
+                    (static_cast<uint32_t>(sector[offset + 3]) << 24);
+                parent_clusters[1] &= 0x0FFFFFFFU;
+            }
+        }
+        const bool parent_chain_valid =
+            parent_clusters[0] >= 2 && parent_clusters[1] >= 2 &&
+            parent_clusters[1] <= volume.cluster_count + 1;
+        fail_write_at = sector_write_count + 5;
+        const bool failed_multicluster_rmdir_rolled_back =
+            parent_chain_valid &&
+            !FAT32::guarded_delete_directory("/PARENT");
+        Listing parent_after_failed_delete{};
+        bool parent_restored = false;
+        if (failed_multicluster_rmdir_rolled_back &&
+            FAT32::list_root_files(read_sector, &volume, collect_entry,
+                                   &parent_after_failed_delete))
+        {
+            for (size_t index = 0;
+                 index < parent_after_failed_delete.count; ++index)
+            {
+                parent_restored = parent_restored ||
+                    std::strcmp(parent_after_failed_delete.names[index],
+                                "PARENT") == 0;
+            }
+        }
+        passed = expect(emptied_parent && parent_chain_valid &&
+                            failed_multicluster_rmdir_rolled_back &&
+                            parent_restored,
+                        "roll back a multi-cluster directory removal failure");
+        const bool removed_multicluster_parent = parent_chain_valid &&
+            passed && FAT32::guarded_delete_directory("/PARENT");
+        Listing root_after_parent_delete{};
+        bool parent_visible = false;
+        if (removed_multicluster_parent && FAT32::list_root_files(
+                read_sector, &volume, collect_entry, &root_after_parent_delete))
+        {
+            for (size_t index = 0; index < root_after_parent_delete.count; ++index)
+                parent_visible = parent_visible ||
+                    std::strcmp(root_after_parent_delete.names[index], "PARENT") == 0;
+        }
+        bool parent_clusters_freed = removed_multicluster_parent &&
+                                     !parent_visible;
+        for (size_t copy = 0; copy < 2 && parent_clusters_freed; ++copy)
+        {
+            for (size_t cluster_index = 0; cluster_index < 2; ++cluster_index)
+            {
+                const uint32_t cluster = parent_clusters[cluster_index];
+                const uint64_t lba = PARTITION_START + 32 + copy * 1024 +
+                                     cluster / 128;
+                const size_t offset = static_cast<size_t>(cluster % 128) * 4;
+                parent_clusters_freed = read_sector(lba, sector) &&
+                    sector[offset] == 0 && sector[offset + 1] == 0 &&
+                    sector[offset + 2] == 0 && sector[offset + 3] == 0;
+            }
+        }
+        passed = expect(passed && emptied_parent && parent_chain_valid &&
+                            removed_multicluster_parent &&
+                            parent_clusters_freed,
+                        "remove an empty multi-cluster directory and free its full chain");
+    }
+
+    if (passed)
+    {
+        fail_next_write_partially = true;
+        size_t absent_size = 0;
+        const bool failed_long_create_rolled_back =
+            !FAT32::guarded_create_file("/DOCS/Failed Long Name.txt") &&
+            FAT32::read_file_result(read_sector, &volume,
+                                    "/DOCS/Failed Long Name.txt", nullptr, 0,
+                                    &absent_size) ==
+                FAT32::FileReadResult::NotFound;
+        passed = expect(failed_long_create_rolled_back,
+                        "roll back a partial long-filename directory entry write");
+
+        const bool long_file_created = passed &&
+            FAT32::guarded_create_file("/DOCS/Long Created File.txt");
+        const bool duplicate_long_name_rejected =
+            !FAT32::guarded_create_file("/docs/long created file.TXT");
+        size_t alias_size = 1;
+        const bool generated_alias_works =
+            FAT32::read_file_result(read_sector, &volume,
+                                    "/DOCS/LONGCR~1.TXT", nullptr, 0,
+                                    &alias_size) ==
+                FAT32::FileReadResult::Loaded && alias_size == 0;
+        VFS::Handle long_file_handle = 0;
+        const bool long_file_readable = long_file_created &&
+            VFS::open("/docs/long created file.txt", VFS::READ,
+                      &long_file_handle) == 0 &&
+            VFS::read(long_file_handle, write_file_data,
+                      sizeof(write_file_data)) == 0;
+        if (long_file_handle)
+            VFS::close(long_file_handle);
+        Listing docs_after_long_create{};
+        bool long_name_listed = false;
+        if (long_file_readable && FAT32::list_directory(
+                                      read_sector, &volume, "/DOCS",
+                                      collect_entry, &docs_after_long_create))
+        {
+            for (size_t index = 0; index < docs_after_long_create.count; ++index)
+            {
+                long_name_listed = long_name_listed ||
+                    std::strcmp(docs_after_long_create.names[index],
+                                "Long Created File.txt") == 0;
+            }
+        }
+        passed = expect(long_file_readable && duplicate_long_name_rejected &&
+                            generated_alias_works &&
+                            long_name_listed,
+                        "create, list, and read an ASCII FAT32 long filename");
     }
 
     std::fclose(disk_image);

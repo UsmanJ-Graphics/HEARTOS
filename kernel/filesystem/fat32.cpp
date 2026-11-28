@@ -849,6 +849,100 @@ namespace
         return base_length != 0 && (!in_extension || extension_length != 0);
     }
 
+    static char alias_character(char character)
+    {
+        if (character >= 'a' && character <= 'z')
+            character = static_cast<char>(character - 'a' + 'A');
+        if ((character >= 'A' && character <= 'Z') ||
+            (character >= '0' && character <= '9') || character == '_' ||
+            character == '-' || character == '~')
+            return character;
+        return 0;
+    }
+
+    static bool generate_short_alias(FAT32::SectorReader read_sector,
+                                     const FAT32::Volume* volume,
+                                     uint32_t directory_cluster,
+                                     const char* component, size_t length,
+                                     char alias[11])
+    {
+        if (!component || !alias || length == 0)
+            return false;
+        size_t dot = length;
+        for (size_t index = 0; index < length; ++index)
+        {
+            if (component[index] == '.')
+                dot = index;
+        }
+        const size_t base_length = dot == length ? length : dot;
+        const size_t extension_start = dot == length ? length : dot + 1;
+        char base[8]{};
+        size_t cleaned_base_length = 0;
+        for (size_t index = 0; index < base_length && cleaned_base_length < 8;
+             ++index)
+        {
+            const char character = alias_character(component[index]);
+            if (character)
+                base[cleaned_base_length++] = character;
+        }
+        if (cleaned_base_length == 0)
+        {
+            base[0] = 'F';
+            base[1] = 'I';
+            base[2] = 'L';
+            base[3] = 'E';
+            cleaned_base_length = 4;
+        }
+
+        char extension[3]{};
+        size_t extension_length = 0;
+        for (size_t index = extension_start;
+             index < length && extension_length < 3; ++index)
+        {
+            const char character = alias_character(component[index]);
+            if (character)
+                extension[extension_length++] = character;
+        }
+
+        for (uint32_t attempt = 1; attempt <= 99999; ++attempt)
+        {
+            char digits[5];
+            size_t digit_count = 0;
+            uint32_t value = attempt;
+            do
+            {
+                digits[digit_count++] = static_cast<char>('0' + value % 10);
+                value /= 10;
+            } while (value != 0 && digit_count < sizeof(digits));
+            if (value != 0 || digit_count >= 8)
+                continue;
+
+            for (size_t index = 0; index < 11; ++index)
+                alias[index] = ' ';
+            const size_t prefix_length = 8 - digit_count - 1;
+            const size_t copy_length = cleaned_base_length < prefix_length
+                ? cleaned_base_length : prefix_length;
+            for (size_t index = 0; index < copy_length; ++index)
+                alias[index] = base[index];
+            size_t alias_index = copy_length;
+            alias[alias_index++] = '~';
+            while (digit_count != 0)
+                alias[alias_index++] = digits[--digit_count];
+            for (size_t index = 0; index < extension_length; ++index)
+                alias[8 + index] = extension[index];
+
+            DirectoryEntry existing{};
+            const EntryLookupResult lookup = find_directory_entry(
+                read_sector, volume, directory_cluster, alias, nullptr, 0,
+                &existing);
+            if (lookup == EntryLookupResult::NotFound)
+                return true;
+            if (lookup == EntryLookupResult::Error)
+                return false;
+        }
+        return false;
+    }
+
     static bool split_path_parent_and_name(
         const char* path, char parent_path[VFS::MAX_PATH_LENGTH + 1],
         const char** name, size_t* name_length)
@@ -1586,7 +1680,6 @@ namespace FAT32
         uint32_t directory_cluster = 0;
         if (!split_path_parent_and_name(path, parent_path, &name,
                                         &name_length) ||
-            name_length > 12 ||
             !resolve_directory_cluster(guarded_read_sector,
                                        &guarded_write_volume, parent_path,
                                        &directory_cluster))
@@ -1595,12 +1688,26 @@ namespace FAT32
         }
 
         char name_83[11];
-        if (!parse_short_component(name, name_length, name_83))
-            return false;
+        const bool short_name =
+            parse_short_component(name, name_length, name_83);
+        uint32_t long_entry_count = 0;
+        if (!short_name)
+        {
+            if (!valid_path_component(name, name_length) ||
+                !generate_short_alias(guarded_read_sector,
+                                      &guarded_write_volume,
+                                      directory_cluster, name, name_length,
+                                      name_83))
+                return false;
+            long_entry_count = static_cast<uint32_t>(
+                (name_length + 1 + FAT32_LFN_UNITS_PER_ENTRY - 1) /
+                FAT32_LFN_UNITS_PER_ENTRY);
+        }
+        const uint32_t required_slots = long_entry_count + 1;
         DirectoryEntry existing{};
         const EntryLookupResult lookup = find_directory_entry(
             guarded_read_sector, &guarded_write_volume, directory_cluster,
-            name_83, nullptr, 0, &existing);
+            short_name ? name_83 : nullptr, name, name_length, &existing);
         if (lookup != EntryLookupResult::NotFound)
             return false;
 
@@ -1617,6 +1724,7 @@ namespace FAT32
         bool found_free_entry = false;
         bool reached_chain_end = false;
         bool extending_directory = false;
+        bool directory_end = false;
         for (uint32_t chain_index = 0;
              chain_index < guarded_write_volume.cluster_count &&
              !found_free_entry;
@@ -1639,10 +1747,19 @@ namespace FAT32
                 {
                     return false;
                 }
+                uint32_t free_run_start = 0;
+                uint32_t free_run_length = 0;
                 for (uint32_t offset = 0; offset < SECTOR_SIZE; offset += 32)
                 {
-                    if (sector[offset] == 0 || sector[offset] == 0xE5)
+                    if (sector[offset] == 0)
+                        directory_end = true;
+                    if (directory_end || sector[offset] == 0xE5)
                     {
+                        if (free_run_length == 0)
+                            free_run_start = offset;
+                        ++free_run_length;
+                        if (free_run_length < required_slots)
+                            continue;
                         if (guarded_write_volume.partition_start_lba >
                             UINT64_MAX - relative_lba)
                         {
@@ -1651,10 +1768,11 @@ namespace FAT32
                         free_entry_lba =
                             guarded_write_volume.partition_start_lba +
                             relative_lba;
-                        free_entry_offset = offset;
+                        free_entry_offset = free_run_start;
                         found_free_entry = true;
                         break;
                     }
+                    free_run_length = 0;
                 }
             }
             if (!found_free_entry)
@@ -1749,23 +1867,71 @@ namespace FAT32
         {
             return false;
         }
-        if (!extending_directory &&
-            mutation->original[free_entry_offset] != 0 &&
-            mutation->original[free_entry_offset] != 0xE5)
-        {
+        if (free_entry_offset > SECTOR_SIZE - required_slots * 32)
             return false;
+        if (!extending_directory && !directory_end)
+        {
+            for (uint32_t slot = 0; slot < required_slots; ++slot)
+            {
+                const uint8_t first = mutation->original[
+                    free_entry_offset + slot * 32];
+                if (first != 0 && first != 0xE5)
+                    return false;
+            }
         }
-        for (size_t index = 0; index < 32; ++index)
+        for (uint32_t index = 0; index < required_slots * 32; ++index)
             mutation->updated[free_entry_offset + index] = 0;
+
+        const uint32_t short_entry_offset = free_entry_offset +
+                                            long_entry_count * 32;
         for (size_t index = 0; index < sizeof(name_83); ++index)
         {
             char character = name_83[index];
             if (character >= 'a' && character <= 'z')
                 character = static_cast<char>(character - 'a' + 'A');
-            mutation->updated[free_entry_offset + index] =
+            mutation->updated[short_entry_offset + index] =
                 static_cast<uint8_t>(character);
         }
-        mutation->updated[free_entry_offset + 11] = 0x20;
+        mutation->updated[short_entry_offset + 11] = 0x20;
+
+        if (long_entry_count != 0)
+        {
+            const uint8_t checksum = short_name_checksum(
+                mutation->updated + short_entry_offset);
+            static const uint8_t character_offsets[
+                FAT32_LFN_UNITS_PER_ENTRY] = {
+                    1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30
+                };
+            for (uint32_t slot = 0; slot < long_entry_count; ++slot)
+            {
+                const uint32_t ordinal = long_entry_count - slot;
+                uint8_t* entry = mutation->updated + free_entry_offset +
+                                 slot * 32;
+                entry[0] = static_cast<uint8_t>(ordinal |
+                                                (slot == 0 ? 0x40U : 0));
+                entry[11] = 0x0F;
+                entry[12] = 0;
+                entry[13] = checksum;
+                entry[26] = 0;
+                entry[27] = 0;
+                const size_t base = static_cast<size_t>(ordinal - 1) *
+                                    FAT32_LFN_UNITS_PER_ENTRY;
+                for (uint32_t unit = 0;
+                     unit < FAT32_LFN_UNITS_PER_ENTRY; ++unit)
+                {
+                    const size_t character_index = base + unit;
+                    uint16_t character = 0xFFFF;
+                    if (character_index < name_length)
+                        character = static_cast<uint8_t>(name[character_index]);
+                    else if (character_index == name_length)
+                        character = 0;
+                    entry[character_offsets[unit]] =
+                        static_cast<uint8_t>(character);
+                    entry[character_offsets[unit] + 1] =
+                        static_cast<uint8_t>(character >> 8);
+                }
+            }
+        }
 
         return commit_mutations(guarded_write_sector, guarded_flush,
                                 guarded_read_sector, write_mutations,
@@ -2187,66 +2353,92 @@ namespace FAT32
             directory.sector_offset > SECTOR_SIZE - 32)
             return false;
 
-        uint32_t fat_value = 0;
-        if (!read_fat_entry(guarded_read_sector, volume,
-                            directory.first_cluster, &fat_value) ||
-            fat_value < FAT32_EOC_MIN)
-            return false; /* This operation only frees single-cluster dirs. */
+        uint32_t directory_clusters[MAX_WRITE_CLUSTERS]{};
+        size_t directory_cluster_count = 0;
+        uint32_t current_cluster = directory.first_cluster;
+        bool chain_ended = false;
+        while (!chain_ended &&
+               directory_cluster_count < MAX_WRITE_CLUSTERS)
+        {
+            if (!valid_cluster(volume, current_cluster))
+                return false;
+            directory_clusters[directory_cluster_count++] = current_cluster;
+            uint32_t next = 0;
+            if (!read_fat_entry(guarded_read_sector, volume,
+                                current_cluster, &next))
+                return false;
+            if (next >= FAT32_EOC_MIN)
+                chain_ended = true;
+            else if (next < 2 || next == FAT32_BAD_CLUSTER ||
+                     !valid_cluster(volume, next))
+                return false;
+            else
+                current_cluster = next;
+        }
+        if (!chain_ended)
+            return false; /* Freeing more than eight clusters is not enabled. */
 
         bool saw_dot = false;
         bool saw_dotdot = false;
-        for (uint32_t sector_index = 0;
-             sector_index < volume->sectors_per_cluster; ++sector_index)
+        for (size_t cluster_index = 0;
+             cluster_index < directory_cluster_count; ++cluster_index)
         {
-            uint64_t relative_lba = 0;
-            uint8_t sector[SECTOR_SIZE];
-            if (!cluster_sector_lba(volume, directory.first_cluster,
-                                    sector_index, &relative_lba) ||
-                !read_volume_sector(guarded_read_sector, volume,
-                                    relative_lba, sector))
-                return false;
-            for (uint32_t offset = 0; offset < SECTOR_SIZE; offset += 32)
+            for (uint32_t sector_index = 0;
+                 sector_index < volume->sectors_per_cluster; ++sector_index)
             {
-                const uint8_t* entry = sector + offset;
-                if (entry[0] == 0)
-                    break;
-                if (entry[0] == 0xE5)
-                    continue;
+                uint64_t relative_lba = 0;
+                uint8_t sector[SECTOR_SIZE];
+                if (!cluster_sector_lba(volume,
+                                        directory_clusters[cluster_index],
+                                        sector_index, &relative_lba) ||
+                    !read_volume_sector(guarded_read_sector, volume,
+                                        relative_lba, sector))
+                    return false;
+                for (uint32_t offset = 0; offset < SECTOR_SIZE; offset += 32)
+                {
+                    const uint8_t* entry = sector + offset;
+                    if (entry[0] == 0)
+                        break;
+                    if (entry[0] == 0xE5)
+                        continue;
 
-                bool dot_padding = true;
-                bool dotdot_padding = true;
-                for (size_t name_index = 2; name_index < 11; ++name_index)
-                {
-                    dot_padding = dot_padding && entry[name_index] == ' ';
-                    dotdot_padding = dotdot_padding &&
-                                     entry[name_index] == ' ';
-                }
-                const bool is_dot = entry[0] == '.' && entry[1] == ' ' &&
-                                    dot_padding;
-                const bool is_dotdot = entry[0] == '.' && entry[1] == '.' &&
-                                       dotdot_padding;
-                if (entry[11] == 0x0F || (!is_dot && !is_dotdot) ||
-                    !(entry[11] & 0x10U))
-                    return false; /* Any live ordinary entry means non-empty. */
+                    bool dot_padding = true;
+                    bool dotdot_padding = true;
+                    for (size_t name_index = 2; name_index < 11; ++name_index)
+                    {
+                        dot_padding = dot_padding &&
+                                      entry[name_index] == ' ';
+                        dotdot_padding = dotdot_padding &&
+                                         entry[name_index] == ' ';
+                    }
+                    const bool is_dot = entry[0] == '.' && entry[1] == ' ' &&
+                                        dot_padding;
+                    const bool is_dotdot = entry[0] == '.' &&
+                                           entry[1] == '.' && dotdot_padding;
+                    if (entry[11] == 0x0F || (!is_dot && !is_dotdot) ||
+                        !(entry[11] & 0x10U))
+                        return false; /* A live ordinary entry means non-empty. */
 
-                const uint32_t entry_cluster =
-                    (static_cast<uint32_t>(entry[20]) << 16) |
-                    (static_cast<uint32_t>(entry[21]) << 24) |
-                    entry[26] | (static_cast<uint32_t>(entry[27]) << 8);
-                if (is_dot)
-                {
-                    if (saw_dot || entry_cluster != directory.first_cluster)
-                        return false;
-                    saw_dot = true;
-                }
-                else
-                {
-                    const uint32_t expected_parent =
-                        parent_cluster == volume->root_cluster
-                            ? 0 : parent_cluster;
-                    if (saw_dotdot || entry_cluster != expected_parent)
-                        return false;
-                    saw_dotdot = true;
+                    const uint32_t entry_cluster =
+                        (static_cast<uint32_t>(entry[20]) << 16) |
+                        (static_cast<uint32_t>(entry[21]) << 24) |
+                        entry[26] | (static_cast<uint32_t>(entry[27]) << 8);
+                    if (is_dot)
+                    {
+                        if (saw_dot ||
+                            entry_cluster != directory.first_cluster)
+                            return false;
+                        saw_dot = true;
+                    }
+                    else
+                    {
+                        const uint32_t expected_parent =
+                            parent_cluster == volume->root_cluster
+                                ? 0 : parent_cluster;
+                        if (saw_dotdot || entry_cluster != expected_parent)
+                            return false;
+                        saw_dotdot = true;
+                    }
                 }
             }
         }
@@ -2255,9 +2447,15 @@ namespace FAT32
 
         SectorMutation* const mutations = write_mutations;
         size_t mutation_count = 0;
-        if (!stage_fat_entry(guarded_read_sector, volume, mutations,
-                             &mutation_count, directory.first_cluster, 0) ||
-            !stage_fsinfo_updates(guarded_read_sector, volume, mutations,
+        for (size_t cluster_index = 0;
+             cluster_index < directory_cluster_count; ++cluster_index)
+        {
+            if (!stage_fat_entry(guarded_read_sector, volume, mutations,
+                                 &mutation_count,
+                                 directory_clusters[cluster_index], 0))
+                return false;
+        }
+        if (!stage_fsinfo_updates(guarded_read_sector, volume, mutations,
                                   &mutation_count))
             return false;
 
