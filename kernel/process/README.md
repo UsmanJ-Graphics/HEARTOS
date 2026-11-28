@@ -61,5 +61,7 @@ non-overlapping `PT_LOAD` segments in the initial user-image window. It rejects
 dynamic linking, interpreters, TLS, writable/executable segments, and entry
 points outside executable segments. The launcher maps a bounded VFS file into
 a child address space, starts it in ring 3, waits for exit, and reclaims its
-image and stack pages. Executables are limited to 4096 bytes and do not support
-arguments or dynamic linking.
+image and stack pages. The initial stack contains `argc`, `argv`, and an empty
+environment list; the launcher supports up to seven command-line arguments,
+each up to 256 bytes. Executables are limited to 4096 bytes and dynamic linking
+is unsupported.

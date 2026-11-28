@@ -23,9 +23,12 @@ create files at the root.
 child, waits for it to exit, and prints its exit code. `HELLO.ELF` is included
 in the disposable FAT32 QEMU test disk as a first runnable program. Executables
 must fit in the VFS 4096-byte file limit and use page-aligned, non-overlapping
-load segments without dynamic linking or writable/executable pages. Command
-line arguments and background jobs are not implemented. The interactive shell
-continues after the child exits.
+load segments without dynamic linking or writable/executable pages. `Hrun`
+passes up to seven space-separated arguments; quote an argument to include
+spaces. The argument text is limited to 256 bytes total. Background jobs are not
+implemented. The sample accepts `alpha` and prints it, returning `0x2B`;
+without arguments it returns `0x2A`. The interactive shell continues after the
+child exits.
 
 `Hwhoami` displays the shell's current session name. `Hconfig user <name>`
 changes that name in the prompt; names are limited to 15 ASCII letters, digits,

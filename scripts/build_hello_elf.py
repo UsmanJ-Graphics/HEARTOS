@@ -14,13 +14,21 @@ MESSAGE = b"Hello from a HeartOS user application!\r\n"
 
 
 def build_image() -> bytes:
-    # Linux x86-64 instruction encodings for HeartOS WRITE, then EXIT(42).
+    # Raw x86-64 instructions using HeartOS's int 0x80 syscall ABI.
     code = bytearray(b"\x48\xC7\xC0\x01\x00\x00\x00")  # mov rax, WRITE
     code += b"\x48\x8D\x3D\x00\x00\x00\x00"          # lea rdi, [rip+msg]
     code += b"\x48\xC7\xC6" + struct.pack("<i", len(MESSAGE))
     code += b"\xCD\x80"
+    # With an extra argument, echo argv[1]. The fixture test passes "alpha".
+    code += b"\x48\x83\x3C\x24\x02\x72\x15"  # cmp [rsp],2; jb skip
+    code += b"\x48\x8B\x7C\x24\x10"              # mov rdi,[rsp+16]
+    code += b"\x48\xC7\xC6\x05\x00\x00\x00"  # mov rsi,5
+    code += b"\x48\xC7\xC0\x01\x00\x00\x00"  # mov rax,WRITE
+    code += b"\xCD\x80"
+    # Return 41 + argc: 0x2A without extras, 0x2B with "alpha".
+    code += b"\x48\x8B\x3C\x24"                  # mov rdi,[rsp]
+    code += b"\x48\x83\xC7\x29"                  # add rdi,41
     code += b"\x48\xC7\xC0\x02\x00\x00\x00"          # mov rax, EXIT
-    code += b"\x48\xC7\xC7\x2A\x00\x00\x00"          # mov rdi, 42
     code += b"\xCD\x80\xEB\xFE"                       # exit; halt if returned
 
     message_offset = CODE_OFFSET + len(code)

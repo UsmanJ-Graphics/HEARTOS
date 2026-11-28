@@ -21,10 +21,13 @@ polling `READ_CHAR`.
 `LIST_DIRECTORY` syscall (number `14`) takes an absolute path, writable output
 buffer, and capacity in `RDI`, `RSI`, and `RDX`. It returns a packed sequence of
 NUL-terminated entry names; directory names end in `/`.
-`RUN_PROGRAM` (number `22`) takes an absolute executable path and a writable
-32-bit exit-code pointer in `RDI` and `RSI`. It loads a static ELF64 image,
+`RUN_PROGRAM` (number `22`) takes an absolute executable path, a NUL-terminated
+argument string, and a writable 32-bit exit-code pointer in `RDI`, `RSI`, and
+`RDX`. It builds the initial `argc`/`argv` stack, loads a static ELF64 image,
 runs a child process, waits for it, stores the exit status, and returns zero on
-success. Missing, invalid, or unsupported files return `-8` (`ENOEXEC`).
+success. The argument string is limited to 256 bytes total and supports up to
+seven arguments, with double quotes for spaces. Missing, invalid, or
+unsupported files return `-8` (`ENOEXEC`).
 `GET_FREE_PAGES` (number `4`) returns the number of free physical pages below
 4 GiB in `RAX`.
 `OPEN_FILE` (number `7`) takes a NUL-terminated absolute path in `RDI` and open

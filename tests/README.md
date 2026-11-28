@@ -1,9 +1,9 @@
 # Tests
 Boot, memory, CPU, driver and kernel tests.
 
-`make test-shell-path` checks shell current-directory path joining, absolute
-paths, `.`/`..` normalization, path-length rejection, and Htree child-path
-construction on the host.
+`make test-shell-path` checks shell identity validation, current-directory path
+joining, absolute paths, `.`/`..` normalization, path-length rejection, Hrun
+path/argument parsing, and Htree child-path construction on the host.
 
 `make test-filesystem` builds a host test, generates the disposable GPT/FAT32
 image, then checks case-insensitive nested file reads, root and subdirectory

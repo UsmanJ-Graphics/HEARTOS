@@ -36,6 +36,25 @@ int main(void)
     }
 
     char current_directory[PATH_CAPACITY] = "/";
+    char program_path[PATH_CAPACITY];
+    char program_arguments[PROGRAM_ARGUMENT_CAPACITY];
+    if (!prepare_program_invocation(
+            "HELLO.ELF alpha \"two words\"", current_directory,
+            program_path, program_arguments) ||
+        strcmp(program_path, "/HELLO.ELF") != 0 ||
+        strcmp(program_arguments, "alpha \"two words\"") != 0 ||
+        !prepare_program_invocation(
+            "\"DOCS/My App.ELF\" alpha", current_directory,
+            program_path, program_arguments) ||
+        strcmp(program_path, "/DOCS/My App.ELF") != 0 ||
+        strcmp(program_arguments, "alpha") != 0 ||
+        prepare_program_invocation("\"unterminated.ELF", current_directory,
+                                  program_path, program_arguments))
+    {
+        fputs("FAIL: Hrun path/argument parsing\n", stderr);
+        return 1;
+    }
+
     if (!expect_path("DOCS", current_directory, "/DOCS") ||
         !expect_path("/DOCS", current_directory, "/DOCS"))
         return 1;
@@ -82,6 +101,6 @@ int main(void)
         return 1;
     }
 
-    puts("PASS: shell identity validation, path normalization, and Htree child-path validation");
+    puts("PASS: shell identity, Hrun argument parsing, path normalization, and Htree validation");
     return 0;
 }

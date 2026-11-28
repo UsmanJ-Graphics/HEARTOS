@@ -20,6 +20,7 @@ namespace
     constexpr uint64_t EINVAL_VALUE = static_cast<uint64_t>(-22);
     constexpr uint64_t EAGAIN_VALUE = static_cast<uint64_t>(-11);
     constexpr uint64_t ENOEXEC_VALUE = static_cast<uint64_t>(-8);
+    constexpr size_t MAX_PROGRAM_ARGUMENT_TEXT = 256;
 
     bool keyboard_queue_empty()
     {
@@ -61,20 +62,27 @@ namespace
     volatile uint64_t user_test_tick_value = 0;
     volatile uint64_t user_test_failure_mask = 0;
 
-    static bool copy_user_path(char* destination, uint64_t user_path)
+    static bool copy_user_text(char* destination, uint64_t user_text,
+                               size_t capacity, bool allow_empty)
     {
-        if (!destination || !user_path)
+        if (!destination || !user_text || capacity == 0)
             return false;
-        for (size_t index = 0; index <= VFS::MAX_PATH_LENGTH; ++index)
+        for (size_t index = 0; index < capacity; ++index)
         {
-            if (user_path > UINT64_MAX - index ||
+            if (user_text > UINT64_MAX - index ||
                 !Memory::Virtual::copy_from_user(
-                    &destination[index], user_path + index, 1))
+                    &destination[index], user_text + index, 1))
                 return false;
             if (destination[index] == '\0')
-                return index != 0;
+                return allow_empty || index != 0;
         }
         return false;
+    }
+
+    static bool copy_user_path(char* destination, uint64_t user_path)
+    {
+        return copy_user_text(destination, user_path,
+                              VFS::MAX_PATH_LENGTH + 1, false);
     }
 }
 
@@ -512,19 +520,21 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
     if (number == Syscall::RUN_PROGRAM)
     {
         char path[VFS::MAX_PATH_LENGTH + 1];
+        char arguments[MAX_PROGRAM_ARGUMENT_TEXT + 1];
         if (!copy_user_path(path, argument1) ||
-            !Memory::Virtual::user_range_writable(argument2, sizeof(int32_t)))
+            !copy_user_text(arguments, argument2, sizeof(arguments), true) ||
+            !Memory::Virtual::user_range_writable(argument3, sizeof(int32_t)))
         {
             number = EFAULT_VALUE;
             return 0;
         }
         int32_t exit_code = 0;
-        if (!Process::ELF64::launch(path, &exit_code))
+        if (!Process::ELF64::launch(path, arguments, &exit_code))
         {
             number = ENOEXEC_VALUE;
             return 0;
         }
-        if (!Memory::Virtual::copy_to_user(argument2, &exit_code,
+        if (!Memory::Virtual::copy_to_user(argument3, &exit_code,
                                            sizeof(exit_code)))
         {
             number = EFAULT_VALUE;

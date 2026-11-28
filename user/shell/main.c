@@ -33,6 +33,7 @@ enum
     FILE_OPEN_CREATE = HEARTOS_FILE_OPEN_CREATE,
     FILE_OPEN_TRUNCATE = HEARTOS_FILE_OPEN_TRUNCATE,
     LINE_CAPACITY = HEARTOS_MAX_FAT32_WRITE_SIZE + 64,
+    PROGRAM_ARGUMENT_CAPACITY = 257,
     PATH_CAPACITY = HEARTOS_MAX_FILE_PATH_LENGTH + 1,
     TREE_MAX_DIRECTORIES = 32,
     TREE_MAX_DEPTH = 8,
@@ -656,23 +657,69 @@ static void execute_cat(const char* name, const char* current_directory)
     write_text("\r\n");
 }
 
+static int prepare_program_invocation(const char* input_path,
+                                      const char* current_directory,
+                                      char* path, char* argument_text)
+{
+    char input_file[PATH_CAPACITY];
+    if (!input_path || !path || !argument_text)
+        return 0;
+    size_t input_length = 0;
+    const char* cursor = input_path;
+    const int quoted_path = *cursor == '"';
+    if (quoted_path)
+        ++cursor;
+    while (cursor[input_length] != '\0' &&
+           (quoted_path ? cursor[input_length] != '"' :
+            cursor[input_length] != ' ' && cursor[input_length] != '\t'))
+    {
+        if (input_length >= sizeof(input_file) - 1)
+            return 0;
+        input_file[input_length] = cursor[input_length];
+        ++input_length;
+    }
+    if (input_length == 0 || (quoted_path && cursor[input_length] != '"'))
+        return 0;
+    input_file[input_length] = '\0';
+    cursor += input_length;
+    if (quoted_path)
+    {
+        ++cursor;
+        if (*cursor != '\0' && *cursor != ' ' && *cursor != '\t')
+            return 0;
+    }
+    while (*cursor == ' ' || *cursor == '\t')
+        ++cursor;
+    const size_t arguments_length = string_length(cursor);
+    if (arguments_length >= PROGRAM_ARGUMENT_CAPACITY)
+        return 0;
+    for (size_t index = 0; index <= arguments_length; ++index)
+        argument_text[index] = cursor[index];
+
+    return make_path(input_file, input_length, current_directory, path);
+}
+
 static void execute_program(const char* input_path,
                             const char* current_directory)
 {
-    const size_t input_length = string_length(input_path);
     char path[PATH_CAPACITY];
-    if (!make_path(input_path, input_length, current_directory, path))
+    char argument_text[PROGRAM_ARGUMENT_CAPACITY];
+    if (!prepare_program_invocation(input_path, current_directory, path,
+                                    argument_text))
     {
-        write_text("Usage: Hrun <executable path>\r\n");
+        write_text("Usage: Hrun <path> [arguments]; quote paths or arguments containing spaces.\r\n");
         return;
     }
 
     int32_t exit_code = 0;
-    const uint64_t result = syscall2(
+    const uint64_t result = syscall3(
         SYS_RUN_PROGRAM, (uint64_t)(uintptr_t)path,
+        (uint64_t)(uintptr_t)argument_text,
         (uint64_t)(uintptr_t)&exit_code);
     if (result == 0)
     {
+        if (argument_text[0] != '\0')
+            write_text("\r\n");
         write_text("Program completed with exit code ");
         write_hex((uint32_t)exit_code);
         write_text(".\r\n");
@@ -935,7 +982,7 @@ static void execute_command(const char* command, char* current_directory,
 
     if (string_equals(command, "help"))
     {
-        write_text("Commands: help, ticks, mem, echo text, Hwhoami, Hconfig user name, Hpwd, Hcd path, Hls [path], Htree [path], Hrun path, Htouch name, Hcreate path/name, Hmkdir path/name, Hrmdir path/name, Hrename old => new, Hcopy source => new, Hrm path/name, write name text, Hcat path, Hwrite path text\r\n");
+        write_text("Commands: help, ticks, mem, echo text, Hwhoami, Hconfig user name, Hpwd, Hcd path, Hls [path], Htree [path], Hrun path [arguments], Htouch name, Hcreate path/name, Hmkdir path/name, Hrmdir path/name, Hrename old => new, Hcopy source => new, Hrm path/name, write name text, Hcat path, Hwrite path text\r\n");
     }
     else if (string_equals(command, "Hwhoami"))
     {
