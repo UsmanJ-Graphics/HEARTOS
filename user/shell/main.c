@@ -284,6 +284,18 @@ static void write_hex(uint64_t value)
     write_bytes(buffer, sizeof(buffer));
 }
 
+static void write_telemetry_state(uint32_t state)
+{
+    switch (state)
+    {
+    case HEARTOS_STATE_NORMAL: write_text("NORMAL"); break;
+    case HEARTOS_STATE_ALERT: write_text("ALERT"); break;
+    case HEARTOS_STATE_PROTECT: write_text("PROTECT"); break;
+    case HEARTOS_STATE_RECOVERY: write_text("RECOVERY"); break;
+    default: write_text("UNKNOWN"); break;
+    }
+}
+
 static int make_root_path(const char* name, size_t length,
                           char path[HEARTOS_MAX_FILE_PATH_LENGTH + 1])
 {
@@ -1032,7 +1044,9 @@ static void execute_command(const char* command, char* current_directory,
             write_hex(snapshot.free_pages);
             write_text(" (bytes: ");
             write_hex(snapshot.free_pages * 4096);
-            write_text(")\r\nActive processes: ");
+            write_text(")\r\nSystem state: ");
+            write_telemetry_state(snapshot.system_state);
+            write_text("\r\nActive processes: ");
             write_hex(snapshot.active_processes);
             write_text("\r\n");
         }

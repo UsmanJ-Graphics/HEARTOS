@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdint.h>
+#include "../heart/state_machine.hpp"
 
 namespace ValveManager
 {
@@ -11,13 +12,7 @@ namespace ValveManager
         Block
     };
 
-    enum class SystemState : uint8_t
-    {
-        Normal,
-        Alert,
-        Protect,
-        Recovery
-    };
+    using SystemState = Heart::State;
 
     enum class Action : uint8_t
     {

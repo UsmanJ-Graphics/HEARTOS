@@ -1,5 +1,7 @@
 #include "authorization.hpp"
 
+#include "../heart/state_machine.hpp"
+
 #include "../drivers/keyboard.hpp"
 #include "../drivers/serial.hpp"
 #include "../drivers/vga.hpp"
@@ -42,7 +44,8 @@ namespace ValveManager
 {
     bool authorize(Action action, const char* description)
     {
-        const Decision initial = evaluate(action, SystemState::Normal, false);
+        const SystemState state = Heart::current_state();
+        const Decision initial = evaluate(action, state, false);
         if (initial == Decision::Safe)
             return true;
         if (initial == Decision::Block)
@@ -56,7 +59,7 @@ namespace ValveManager
         write_both(". Press Y to approve or N to cancel: ");
         const bool confirmed = read_confirmation_key();
         write_both(confirmed ? "approved\r\n" : "cancelled\r\n");
-        return evaluate(action, SystemState::Normal, confirmed) ==
+        return evaluate(action, Heart::current_state(), confirmed) ==
                Decision::Safe;
     }
 }

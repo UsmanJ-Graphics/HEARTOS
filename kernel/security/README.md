@@ -2,7 +2,8 @@
 
 `valve_manager.hpp` defines a small decision API for proposed operating-system
 actions. It returns `Safe`, `Confirm`, or `Block` based on the action and the
-current system state (`Normal`, `Alert`, `Protect`, or `Recovery`). Read-only
+current state (`Normal`, `Alert`, `Protect`, or `Recovery`) from the Heart
+state machine. Read-only
 telemetry and file access are allowed. Program launch and test-disk mutation
 require explicit confirmation in normal/alert states; protected and recovery
 states block those operations. Raw hardware access, kernel modification, and
@@ -12,8 +13,11 @@ The syscall layer now asks ValveManager before launching a user program or
 performing guarded FAT32 create, overwrite, rename, copy, or delete operations.
 For `Confirm`, the kernel prints the action and reads Y/N directly from the
 keyboard queue; approval is for that one action only. `Block` is denied. The
-current live system state is NORMAL until the telemetry/state-machine work
-provides a dynamic state.
+state machine starts in NORMAL and its current state is checked again after a
+confirmation prompt. Kernel subsystems can submit high-load,
+severe-memory-pressure, anomaly, critical-failure, and recovery signals; user
+processes cannot set the state. Live sensor signal generation remains future
+work.
 
 The boot self-test and `make test-valve-manager` cover all three decisions,
 protected-state restrictions, and invalid inputs.

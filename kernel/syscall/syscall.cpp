@@ -8,6 +8,7 @@
 #include "../drivers/keyboard.hpp"
 #include "../../include/heartos_keyboard.h"
 #include "../../include/heartos_telemetry.h"
+#include "../heart/state_machine.hpp"
 #include "../process/scheduler.hpp"
 #include "../process/process.hpp"
 #include "../process/elf_loader.hpp"
@@ -200,7 +201,9 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
             sizeof(HeartOSTelemetrySnapshot),
             Interrupts::timer_ticks(),
             Memory::Physical::available_pages(),
-            Process::active_count()
+            Process::active_count(),
+            static_cast<uint32_t>(Heart::current_state()),
+            0
         };
         number = Memory::Virtual::copy_to_user(
                      argument1, &snapshot, sizeof(snapshot))

@@ -34,10 +34,12 @@ mutation syscalls use the same confirmation gate before changing the test disk.
 `GET_FREE_PAGES` (number `4`) returns the number of free physical pages below
 4 GiB in `RAX`.
 `GET_TELEMETRY` (number `23`) copies a versioned `HeartOSTelemetrySnapshot`
-to the writable user buffer in `RDI`. Version 1 contains PIT ticks, free
-physical pages below 4 GiB, and the number of live processes. It returns zero
-on success and `-14` for an invalid output buffer. PIT ticks are configured at
-100 Hz, so uptime seconds derived from ticks are an estimate.
+to the writable user buffer in `RDI`. Version 2 contains PIT ticks, free
+physical pages below 4 GiB, live process count, and the current system state.
+It returns zero on success and `-14` for an invalid output buffer. PIT ticks
+are configured at 100 Hz, so uptime seconds derived from ticks are an estimate.
+The state values are NORMAL (`0`), ALERT (`1`), PROTECT (`2`), and RECOVERY
+(`3`).
 `OPEN_FILE` (number `7`) takes a NUL-terminated absolute path in `RDI` and open
 flags in `RSI`, returning a process-local descriptor in `RAX`. The flags are
 `HEARTOS_FILE_OPEN_READ`, `HEARTOS_FILE_OPEN_WRITE`,

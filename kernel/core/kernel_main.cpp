@@ -17,6 +17,7 @@
 #include "../filesystem/partition_table.hpp"
 #include "../filesystem/fat32.hpp"
 #include "../security/valve_manager.hpp"
+#include "../heart/state_machine.hpp"
 #if defined(HEARTOS_ENABLE_USER_SHELL)
 #include "../process/user_shell.hpp"
 #endif
@@ -93,6 +94,12 @@ extern "C" void kmain(HeartOSBootInfo* boot)
 
     Log::init(boot);
     Log::info("Kernel exception IDT installed.");
+
+    Heart::initialize();
+    if (Heart::self_test())
+        Log::info("Heart system state transition self-test passed.");
+    else
+        Log::error("Heart system state transition self-test failed.");
 
     if (ValveManager::self_test())
         Log::info("ValveManager SAFE/CONFIRM/BLOCK policy self-test passed.");
