@@ -27,8 +27,11 @@ load segments without dynamic linking or writable/executable pages. `Hrun`
 passes up to seven space-separated arguments; quote an argument to include
 spaces. The argument text is limited to 256 bytes total. Background jobs are not
 implemented. The sample accepts `alpha` and prints it, returning `0x2B`;
-without arguments it returns `0x2A`. The interactive shell continues after the
-child exits.
+without arguments it returns `0x2A`. Before launch, the kernel requests a
+one-action Y/N confirmation; Escape cancels. A cancelled or rejected launch
+returns to the shell without starting the child. The interactive shell
+continues after the child exits. Guarded FAT32 mutations use the same prompt in
+the write-enabled test build.
 
 `Hwhoami` displays the shell's current session name. `Hconfig user <name>`
 changes that name in the prompt; names are limited to 15 ASCII letters, digits,

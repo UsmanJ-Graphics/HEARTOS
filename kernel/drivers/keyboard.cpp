@@ -78,6 +78,7 @@ namespace
 
         switch (code)
         {
+            case 0x01: return '\x1B';
             case 0x0E: return '\b';
             case 0x0F: return '\t';
             case 0x1C: return '\n';

@@ -28,6 +28,9 @@ runs a child process, waits for it, stores the exit status, and returns zero on
 success. The argument string is limited to 256 bytes total and supports up to
 seven arguments, with double quotes for spaces. Missing, invalid, or
 unsupported files return `-8` (`ENOEXEC`).
+Program launch passes through the ValveManager and asks for a kernel keyboard
+Y/N confirmation. A declined action returns `-13` (`EACCES`). Guarded FAT32
+mutation syscalls use the same confirmation gate before changing the test disk.
 `GET_FREE_PAGES` (number `4`) returns the number of free physical pages below
 4 GiB in `RAX`.
 `OPEN_FILE` (number `7`) takes a NUL-terminated absolute path in `RDI` and open

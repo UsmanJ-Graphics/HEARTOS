@@ -726,7 +726,10 @@ static void execute_program(const char* input_path,
     }
     else
     {
-        write_text("Hrun failed: file is missing, invalid, or could not be launched.\r\n");
+        if (result == (uint64_t)-13)
+            write_text("Hrun denied or cancelled by ValveManager.\r\n");
+        else
+            write_text("Hrun failed: file is missing, invalid, or could not be launched.\r\n");
     }
 }
 

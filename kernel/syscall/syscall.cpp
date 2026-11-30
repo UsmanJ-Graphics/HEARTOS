@@ -10,6 +10,7 @@
 #include "../process/scheduler.hpp"
 #include "../process/process.hpp"
 #include "../process/elf_loader.hpp"
+#include "../security/authorization.hpp"
 #include "../ipc/message_queue.hpp"
 #include "../filesystem/fat32.hpp"
 
@@ -379,7 +380,6 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
 
     if (number == Syscall::GUARDED_FAT32_OVERWRITE)
     {
-        GuardedFat32WriteGuard write_guard;
         if (argument3 == 0 || argument3 > FAT32::MAX_WRITE_SIZE)
         {
             number = EINVAL_VALUE;
@@ -391,6 +391,13 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
             number = EFAULT_VALUE;
             return 0;
         }
+        if (!ValveManager::authorize(ValveManager::Action::WriteTestDisk,
+                                     "overwrite a test-disk file"))
+        {
+            number = static_cast<uint64_t>(-13);
+            return 0;
+        }
+        GuardedFat32WriteGuard write_guard;
         if (!Memory::Virtual::copy_from_user(
                 guarded_fat32_write_buffer, argument2,
                 static_cast<size_t>(argument3)))
@@ -407,13 +414,19 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
 
     if (number == Syscall::GUARDED_FAT32_CREATE)
     {
-        GuardedFat32WriteGuard write_guard;
         char path[VFS::MAX_PATH_LENGTH + 1];
         if (!copy_user_path(path, argument1))
         {
             number = EFAULT_VALUE;
             return 0;
         }
+        if (!ValveManager::authorize(ValveManager::Action::WriteTestDisk,
+                                     "create a test-disk file"))
+        {
+            number = static_cast<uint64_t>(-13);
+            return 0;
+        }
+        GuardedFat32WriteGuard write_guard;
         number = FAT32::guarded_create_file(path)
             ? 0 : static_cast<uint64_t>(-13);
         return 0;
@@ -421,13 +434,19 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
 
     if (number == Syscall::GUARDED_FAT32_DELETE)
     {
-        GuardedFat32WriteGuard write_guard;
         char path[VFS::MAX_PATH_LENGTH + 1];
         if (!copy_user_path(path, argument1))
         {
             number = EFAULT_VALUE;
             return 0;
         }
+        if (!ValveManager::authorize(ValveManager::Action::DeleteData,
+                                     "delete a test-disk file"))
+        {
+            number = static_cast<uint64_t>(-13);
+            return 0;
+        }
+        GuardedFat32WriteGuard write_guard;
         number = FAT32::guarded_delete_file(path)
             ? 0 : static_cast<uint64_t>(-13);
         return 0;
@@ -435,13 +454,19 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
 
     if (number == Syscall::GUARDED_FAT32_MKDIR)
     {
-        GuardedFat32WriteGuard write_guard;
         char path[VFS::MAX_PATH_LENGTH + 1];
         if (!copy_user_path(path, argument1))
         {
             number = EFAULT_VALUE;
             return 0;
         }
+        if (!ValveManager::authorize(ValveManager::Action::WriteTestDisk,
+                                     "create a test-disk directory"))
+        {
+            number = static_cast<uint64_t>(-13);
+            return 0;
+        }
+        GuardedFat32WriteGuard write_guard;
         number = FAT32::guarded_create_directory(path)
             ? 0 : static_cast<uint64_t>(-13);
         return 0;
@@ -449,13 +474,19 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
 
     if (number == Syscall::GUARDED_FAT32_RMDIR)
     {
-        GuardedFat32WriteGuard write_guard;
         char path[VFS::MAX_PATH_LENGTH + 1];
         if (!copy_user_path(path, argument1))
         {
             number = EFAULT_VALUE;
             return 0;
         }
+        if (!ValveManager::authorize(ValveManager::Action::DeleteData,
+                                     "remove a test-disk directory"))
+        {
+            number = static_cast<uint64_t>(-13);
+            return 0;
+        }
+        GuardedFat32WriteGuard write_guard;
         number = FAT32::guarded_delete_directory(path)
             ? 0 : static_cast<uint64_t>(-13);
         return 0;
@@ -463,7 +494,6 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
 
     if (number == Syscall::GUARDED_FAT32_RENAME)
     {
-        GuardedFat32WriteGuard write_guard;
         char source_path[VFS::MAX_PATH_LENGTH + 1];
         char destination_path[VFS::MAX_PATH_LENGTH + 1];
         if (!copy_user_path(source_path, argument1) ||
@@ -472,6 +502,13 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
             number = EFAULT_VALUE;
             return 0;
         }
+        if (!ValveManager::authorize(ValveManager::Action::WriteTestDisk,
+                                     "rename a test-disk file"))
+        {
+            number = static_cast<uint64_t>(-13);
+            return 0;
+        }
+        GuardedFat32WriteGuard write_guard;
         number = FAT32::guarded_rename_file(source_path, destination_path)
             ? 0 : static_cast<uint64_t>(-13);
         return 0;
@@ -479,7 +516,6 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
 
     if (number == Syscall::GUARDED_FAT32_COPY)
     {
-        GuardedFat32WriteGuard write_guard;
         char source_path[VFS::MAX_PATH_LENGTH + 1];
         char destination_path[VFS::MAX_PATH_LENGTH + 1];
         if (!copy_user_path(source_path, argument1) ||
@@ -488,6 +524,13 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
             number = EFAULT_VALUE;
             return 0;
         }
+        if (!ValveManager::authorize(ValveManager::Action::WriteTestDisk,
+                                     "copy a file to the test disk"))
+        {
+            number = static_cast<uint64_t>(-13);
+            return 0;
+        }
+        GuardedFat32WriteGuard write_guard;
         number = FAT32::guarded_copy_file(source_path, destination_path)
             ? 0 : static_cast<uint64_t>(-13);
         return 0;
@@ -526,6 +569,12 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
             !Memory::Virtual::user_range_writable(argument3, sizeof(int32_t)))
         {
             number = EFAULT_VALUE;
+            return 0;
+        }
+        if (!ValveManager::authorize(ValveManager::Action::LaunchProgram,
+                                     "launch a user program"))
+        {
+            number = static_cast<uint64_t>(-13);
             return 0;
         }
         int32_t exit_code = 0;

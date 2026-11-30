@@ -16,6 +16,7 @@
 #include "../filesystem/vfs.hpp"
 #include "../filesystem/partition_table.hpp"
 #include "../filesystem/fat32.hpp"
+#include "../security/valve_manager.hpp"
 #if defined(HEARTOS_ENABLE_USER_SHELL)
 #include "../process/user_shell.hpp"
 #endif
@@ -92,6 +93,11 @@ extern "C" void kmain(HeartOSBootInfo* boot)
 
     Log::init(boot);
     Log::info("Kernel exception IDT installed.");
+
+    if (ValveManager::self_test())
+        Log::info("ValveManager SAFE/CONFIRM/BLOCK policy self-test passed.");
+    else
+        Log::error("ValveManager safety policy self-test failed.");
 
     if (PCI::initialize() && PCI::self_test())
     {
