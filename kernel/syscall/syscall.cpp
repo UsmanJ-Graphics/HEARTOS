@@ -1,6 +1,7 @@
 #include "syscall.hpp"
 
 #include "../interrupts/interrupts.hpp"
+#include "../core/logger.hpp"
 #include "../memory/virtual.hpp"
 #include "../memory/physical.hpp"
 #include "../drivers/serial.hpp"
@@ -8,7 +9,9 @@
 #include "../drivers/keyboard.hpp"
 #include "../../include/heartos_keyboard.h"
 #include "../../include/heartos_telemetry.h"
+#include "../../include/heartos_heart.h"
 #include "../heart/state_machine.hpp"
+#include "../heart/instincts.hpp"
 #include "../process/scheduler.hpp"
 #include "../process/process.hpp"
 #include "../process/elf_loader.hpp"
@@ -18,6 +21,9 @@
 
 namespace
 {
+    static_assert(sizeof(HeartOSHeartRecord) == 32,
+                  "Heart record syscall ABI size changed");
+
     constexpr uint64_t ENOSYS_VALUE = static_cast<uint64_t>(-38);
     constexpr uint64_t EFAULT_VALUE = static_cast<uint64_t>(-14);
     constexpr uint64_t EINVAL_VALUE = static_cast<uint64_t>(-22);
@@ -62,6 +68,7 @@ namespace
     volatile bool user_test_write_passed = false;
     volatile bool user_test_completed = false;
     volatile bool user_test_valid = false;
+    volatile bool user_test_active = false;
     volatile uint64_t user_test_tick_value = 0;
     volatile uint64_t user_test_failure_mask = 0;
 
@@ -97,6 +104,7 @@ namespace Syscall
         user_test_write_passed = false;
         user_test_completed = false;
         user_test_valid = false;
+        user_test_active = true;
         user_test_tick_value = 0;
         user_test_failure_mask = 0;
     }
@@ -208,6 +216,58 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         number = Memory::Virtual::copy_to_user(
                      argument1, &snapshot, sizeof(snapshot))
                      ? 0 : EFAULT_VALUE;
+        return 0;
+    }
+
+    if (number == Syscall::GET_HEART_RECORDS)
+    {
+        if (argument2 == 0 ||
+            argument2 > HEARTOS_HEART_RECORD_CAPACITY)
+        {
+            number = EINVAL_VALUE;
+            return 0;
+        }
+
+        const uint64_t total = Heart::record_count();
+        if (total == 0)
+        {
+            number = 0;
+            return 0;
+        }
+
+        const size_t capacity = static_cast<size_t>(argument2);
+        const size_t count = total < capacity
+            ? static_cast<size_t>(total) : capacity;
+        const size_t bytes = count * sizeof(HeartOSHeartRecord);
+        if (!argument1 || !Memory::Virtual::user_range_writable(argument1, bytes))
+        {
+            number = EFAULT_VALUE;
+            return 0;
+        }
+
+        HeartOSHeartRecord output[HEARTOS_HEART_RECORD_CAPACITY]{};
+        const uint64_t first_sequence = total - count + 1;
+        for (size_t index = 0; index < count; ++index)
+        {
+            Heart::Record record{};
+            if (!Heart::read_record(first_sequence + index, &record))
+            {
+                number = EAGAIN_VALUE;
+                return 0;
+            }
+
+            output[index].version = HEARTOS_HEART_RECORD_VERSION;
+            output[index].size = sizeof(HeartOSHeartRecord);
+            output[index].sequence = record.sequence;
+            output[index].previous_state =
+                static_cast<uint32_t>(record.previous_state);
+            output[index].signal = static_cast<uint32_t>(record.signal);
+            output[index].next_state = static_cast<uint32_t>(record.next_state);
+            output[index].reserved = 0;
+        }
+
+        number = Memory::Virtual::copy_to_user(argument1, output, bytes)
+            ? count : EFAULT_VALUE;
         return 0;
     }
 
@@ -634,6 +694,7 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
     if (number == Syscall::TEST_COMPLETE)
     {
         user_test_completed = true;
+        user_test_active = false;
         uint64_t failures = 0;
         if (!user_test_saw_ticks)
             failures |= 1ULL << 0;
@@ -661,6 +722,19 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         user_test_valid = failures == 0;
         /* Always leave ring 3 cleanly; report failed assertions to the caller. */
         return 1;
+    }
+
+    if (!user_test_active)
+    {
+        const Heart::State previous_state = Heart::current_state();
+        const Heart::Instincts::Response response =
+            Heart::Instincts::observe_unsupported_syscall(
+                Interrupts::timer_ticks());
+        if (response == Heart::Instincts::Response::Protect &&
+            previous_state != Heart::State::Protect)
+        {
+            Log::warn("Repeated unsupported syscalls triggered Heart PROTECT.");
+        }
     }
 
     number = ENOSYS_VALUE;

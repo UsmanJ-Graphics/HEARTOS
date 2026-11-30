@@ -4,6 +4,7 @@
 #include "../../include/heartos_syscall.h"
 #include "../../include/heartos_keyboard.h"
 #include "../../include/heartos_telemetry.h"
+#include "../../include/heartos_heart.h"
 
 enum
 {
@@ -30,6 +31,7 @@ enum
     SYS_GUARDED_FAT32_COPY = HEARTOS_SYSCALL_GUARDED_FAT32_COPY,
     SYS_RUN_PROGRAM = HEARTOS_SYSCALL_RUN_PROGRAM,
     SYS_GET_TELEMETRY = HEARTOS_SYSCALL_GET_TELEMETRY,
+    SYS_GET_HEART_RECORDS = HEARTOS_SYSCALL_GET_HEART_RECORDS,
     FILE_OPEN_READ = HEARTOS_FILE_OPEN_READ,
     FILE_OPEN_WRITE = HEARTOS_FILE_OPEN_WRITE,
     FILE_OPEN_CREATE = HEARTOS_FILE_OPEN_CREATE,
@@ -294,6 +296,90 @@ static void write_telemetry_state(uint32_t state)
     case HEARTOS_STATE_RECOVERY: write_text("RECOVERY"); break;
     default: write_text("UNKNOWN"); break;
     }
+}
+
+static void write_heart_signal(uint32_t signal)
+{
+    switch (signal)
+    {
+    case HEARTOS_HEART_SIGNAL_HIGH_LOAD: write_text("HIGH_LOAD"); break;
+    case HEARTOS_HEART_SIGNAL_SEVERE_MEMORY_PRESSURE:
+        write_text("SEVERE_MEMORY_PRESSURE"); break;
+    case HEARTOS_HEART_SIGNAL_SECURITY_BREACH:
+        write_text("SECURITY_BREACH"); break;
+    case HEARTOS_HEART_SIGNAL_CRITICAL_FAILURE:
+        write_text("CRITICAL_FAILURE"); break;
+    case HEARTOS_HEART_SIGNAL_ALERT_CLEARED:
+        write_text("ALERT_CLEARED"); break;
+    case HEARTOS_HEART_SIGNAL_RECOVERY_STARTED:
+        write_text("RECOVERY_STARTED"); break;
+    case HEARTOS_HEART_SIGNAL_RECOVERY_COMPLETE:
+        write_text("RECOVERY_COMPLETE"); break;
+    default: write_text("UNKNOWN"); break;
+    }
+}
+
+static void execute_heart_records(void)
+{
+    HeartOSHeartRecord records[HEARTOS_HEART_RECORD_CAPACITY] = {{0}};
+    const uint64_t count = syscall2(
+        SYS_GET_HEART_RECORDS, (uint64_t)(uintptr_t)records,
+        HEARTOS_HEART_RECORD_CAPACITY);
+    if (count > HEARTOS_HEART_RECORD_CAPACITY)
+    {
+        write_text("Heart event history unavailable.\r\n");
+        return;
+    }
+    if (count == 0)
+    {
+        write_text("No Heart events recorded this boot.\r\n");
+        return;
+    }
+
+    write_text("Heart event history (oldest shown first):\r\n");
+    for (uint64_t index = 0; index < count; ++index)
+    {
+        const HeartOSHeartRecord* const record = &records[index];
+        if (record->version != HEARTOS_HEART_RECORD_VERSION ||
+            record->size != sizeof(HeartOSHeartRecord))
+        {
+            write_text("Heart event record format mismatch.\r\n");
+            return;
+        }
+
+        write_text("#");
+        write_hex(record->sequence);
+        write_text(" ");
+        write_heart_signal(record->signal);
+        write_text(" | ");
+        write_telemetry_state(record->previous_state);
+        write_text(" -> ");
+        write_telemetry_state(record->next_state);
+        write_text("\r\n");
+    }
+}
+
+static int heart_records_syscall_self_test(void)
+{
+    HeartOSHeartRecord records[HEARTOS_HEART_RECORD_CAPACITY] = {{0}};
+    const uint64_t count = syscall2(
+        SYS_GET_HEART_RECORDS, (uint64_t)(uintptr_t)records,
+        HEARTOS_HEART_RECORD_CAPACITY);
+    if (count > HEARTOS_HEART_RECORD_CAPACITY ||
+        syscall2(SYS_GET_HEART_RECORDS, (uint64_t)(uintptr_t)records, 0) !=
+            (uint64_t)-22)
+        return 0;
+
+    for (uint64_t index = 0; index < count; ++index)
+    {
+        if (records[index].version != HEARTOS_HEART_RECORD_VERSION ||
+            records[index].size != sizeof(HeartOSHeartRecord) ||
+            records[index].sequence == 0 ||
+            (index != 0 && records[index - 1].sequence >=
+                               records[index].sequence))
+            return 0;
+    }
+    return 1;
 }
 
 static int make_root_path(const char* name, size_t length,
@@ -999,7 +1085,7 @@ static void execute_command(const char* command, char* current_directory,
 
     if (string_equals(command, "help"))
     {
-        write_text("Commands: help, status, ticks, mem, echo text, Hwhoami, Hconfig user name, Hpwd, Hcd path, Hls [path], Htree [path], Hrun path [arguments], Htouch name, Hcreate path/name, Hmkdir path/name, Hrmdir path/name, Hrename old => new, Hcopy source => new, Hrm path/name, write name text, Hcat path, Hwrite path text\r\n");
+        write_text("Commands: help, status, Hrecords, ticks, mem, echo text, Hwhoami, Hconfig user name, Hpwd, Hcd path, Hls [path], Htree [path], Hrun path [arguments], Htouch name, Hcreate path/name, Hmkdir path/name, Hrmdir path/name, Hrename old => new, Hcopy source => new, Hrm path/name, write name text, Hcat path, Hwrite path text\r\n");
     }
     else if (string_equals(command, "Hwhoami"))
     {
@@ -1050,6 +1136,10 @@ static void execute_command(const char* command, char* current_directory,
             write_hex(snapshot.active_processes);
             write_text("\r\n");
         }
+    }
+    else if (string_equals(command, "Hrecords"))
+    {
+        execute_heart_records();
     }
     else if (string_equals(command, "mem"))
     {
@@ -1145,6 +1235,9 @@ __attribute__((noreturn, section(".text.entry"), used)) void _start(void)
     write_text(file_syscall_self_test()
         ? "[INFO] User file syscall self-test passed.\r\n"
         : "[ERROR] User file syscall self-test failed.\r\n");
+    write_text(heart_records_syscall_self_test()
+        ? "[INFO] User Heart record syscall self-test passed.\r\n"
+        : "[ERROR] User Heart record syscall self-test failed.\r\n");
     write_text("HeartOS user shell ready.\r\n");
 
     for (;;)

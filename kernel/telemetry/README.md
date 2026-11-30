@@ -8,8 +8,10 @@ Heart state (`NORMAL`, `ALERT`, `PROTECT`, or `RECOVERY`).
 
 The HeartOS shell's `status` command displays these values. This is an initial
 telemetry interface, not a complete monitoring service. CPU utilization,
-per-process memory usage, device/storage health, event history, and tracing are
-not available yet. The kernel does not account for idle CPU time, so it must
+per-process memory usage, device/storage health, and tracing are not available
+yet. The Heart state machine keeps a separate 32-entry volatile signal history
+that ring 3 can inspect through the read-only `GET_HEART_RECORDS` syscall. The
+kernel does not account for idle CPU time, so it must
 not report a fabricated utilization percentage. The state machine starts in
 `NORMAL` and is connected to ValveManager, but live sensors do not yet submit
 load or anomaly signals.

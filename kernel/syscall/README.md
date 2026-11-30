@@ -40,6 +40,14 @@ It returns zero on success and `-14` for an invalid output buffer. PIT ticks
 are configured at 100 Hz, so uptime seconds derived from ticks are an estimate.
 The state values are NORMAL (`0`), ALERT (`1`), PROTECT (`2`), and RECOVERY
 (`3`).
+`GET_HEART_RECORDS` (number `24`) copies up to 32 of the newest versioned
+`HeartOSHeartRecord` entries to the writable user buffer in `RDI`; `RSI` is the
+entry capacity (1 through 32). Records are returned oldest-to-newest and
+contain the sequence, accepted signal, and prior/next Heart states. `RAX`
+returns the number copied, zero when history is empty, `-22` for an invalid
+capacity, or a negative errno-style error for a failed read/copy. The `Hrecords`
+shell command displays this read-only history. Entries exist only in memory,
+the oldest are overwritten after 32 events, and they reset at boot.
 `OPEN_FILE` (number `7`) takes a NUL-terminated absolute path in `RDI` and open
 flags in `RSI`, returning a process-local descriptor in `RAX`. The flags are
 `HEARTOS_FILE_OPEN_READ`, `HEARTOS_FILE_OPEN_WRITE`,
@@ -51,7 +59,13 @@ a readable buffer. `SEEK_FILE` (number `10`) takes descriptor and absolute
 offset in `RDI` and `RSI`. `CLOSE_FILE` (number `11`) takes the descriptor in
 `RDI`. File reads and writes are limited to 256 bytes per call. EOF returns
 zero, and errors use negative errno-style results.
-Unknown numbers return `-38` (`ENOSYS`). Invalid buffers return `-14`
+Unknown numbers return `-38` (`ENOSYS`). Eight unsupported user syscall numbers
+within one PIT second are additionally treated as a security probe: the kernel
+records a Heart security-breach event and enters PROTECT. The disposable QEMU
+test disk contains `PROBE.ELF`, which makes eight such calls; after approving
+`Hrun PROBE.ELF`, use `status` and `Hrecords` to verify the transition. This
+threshold is a narrow heuristic and does not identify general malicious code.
+Invalid buffers return `-14`
 (`EFAULT`) and oversized writes return `-22` (`EINVAL`). The ring-3 boot
 self-test also uses a private completion number to leave its test routine;
 that number is not part of the user ABI.

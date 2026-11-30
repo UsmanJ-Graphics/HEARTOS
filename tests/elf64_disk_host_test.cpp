@@ -49,6 +49,24 @@ int main(int argc, char** argv)
         return 1;
     }
 
+    char root_names[64]{};
+    constexpr char expected_root_names[] =
+        "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0";
+    const int64_t root_bytes = VFS::list_root(root_names, sizeof(root_names));
+    if (root_bytes != static_cast<int64_t>(sizeof(expected_root_names) - 1))
+    {
+        std::cerr << "VFS root listing omitted a launcher fixture\n";
+        return 1;
+    }
+    for (size_t index = 0; index < sizeof(expected_root_names) - 1; ++index)
+    {
+        if (root_names[index] != expected_root_names[index])
+        {
+            std::cerr << "VFS root listing did not match launcher fixtures\n";
+            return 1;
+        }
+    }
+
     uint8_t image[VFS::MAX_FILE_SIZE]{};
     size_t image_size = 0;
     if (VFS::load_file("/HELLO.ELF", image, sizeof(image), &image_size) !=
@@ -67,6 +85,22 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    std::cout << "PASS: FAT32 VFS loads the runnable static ELF64 fixture\n";
+    image_size = 0;
+    if (VFS::load_file("/PROBE.ELF", image, sizeof(image), &image_size) !=
+            VFS::FileLoadResult::Loaded)
+    {
+        std::cerr << "VFS did not load PROBE.ELF\n";
+        return 1;
+    }
+    Process::ELF64::ImagePlan probe_plan{};
+    if (!Process::ELF64::inspect(image, image_size, &probe_plan) ||
+        probe_plan.entry < Process::ELF64::USER_IMAGE_BASE ||
+        probe_plan.segment_count != 1)
+    {
+        std::cerr << "PROBE.ELF failed static ELF64 inspection\n";
+        return 1;
+    }
+
+    std::cout << "PASS: FAT32 VFS loads both runnable static ELF64 fixtures\n";
     return 0;
 }

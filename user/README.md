@@ -6,9 +6,12 @@ console output, ticks, free memory, and per-process RAM-file descriptors.
 The `status` command requests one versioned HeartTelemetry snapshot containing
 PIT ticks, estimated uptime at the configured 100 Hz PIT rate, free physical
 pages below 4 GiB, active process count, and the current safety state. CPU
-utilization, per-process resource usage, storage health, and event tracing are
-not measured yet. `Heart::report` is a kernel-only state transition input; the
-shell cannot set safety state.
+utilization, per-process resource usage, and storage health are not measured
+yet. `Hrecords` displays the newest 32 kernel-recorded Heart signals with their
+state transitions. Eight unsupported syscall numbers within one PIT second
+trigger the initial probe detector; the disposable QEMU disk includes
+`PROBE.ELF` for testing. `Heart::report` is kernel-only, so the shell can inspect
+records but cannot create events or set safety state.
 Available file commands are `Htouch <name>`, `write <name> <text>`,
 `Hcat <path>`, and `Hls [directory]`. `Hcd <directory>` changes the current
 directory and `Hpwd` prints it. Relative disk paths use the current directory;

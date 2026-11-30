@@ -98,13 +98,17 @@ def make_long_name_entries(name: str, short_name: bytes):
 
 
 def main() -> None:
-    if len(sys.argv) not in (2, 3):
-        raise SystemExit(f"usage: {sys.argv[0]} OUTPUT.img [HELLO.ELF]")
+    if len(sys.argv) not in (2, 3, 4):
+        raise SystemExit(
+            f"usage: {sys.argv[0]} OUTPUT.img [HELLO.ELF [PROBE.ELF]]"
+        )
 
     image_path = pathlib.Path(sys.argv[1])
-    hello_elf = pathlib.Path(sys.argv[2]).read_bytes() if len(sys.argv) == 3 else None
-    if hello_elf is not None and (not hello_elf or len(hello_elf) > SECTOR_SIZE):
-        raise SystemExit("HELLO.ELF must fit within one 512-byte FAT32 cluster")
+    hello_elf = pathlib.Path(sys.argv[2]).read_bytes() if len(sys.argv) >= 3 else None
+    probe_elf = pathlib.Path(sys.argv[3]).read_bytes() if len(sys.argv) == 4 else None
+    for name, elf in (("HELLO.ELF", hello_elf), ("PROBE.ELF", probe_elf)):
+        if elf is not None and (not elf or len(elf) > SECTOR_SIZE):
+            raise SystemExit(f"{name} must fit within one 512-byte FAT32 cluster")
     image_path.parent.mkdir(parents=True, exist_ok=True)
 
     entries = bytearray(ENTRY_COUNT * ENTRY_SIZE)
@@ -181,6 +185,8 @@ def main() -> None:
     struct.pack_into("<I", fat, 8 * 4, 0x0FFFFFFF)
     if hello_elf is not None:
         struct.pack_into("<I", fat, 9 * 4, 0x0FFFFFFF)
+    if probe_elf is not None:
+        struct.pack_into("<I", fat, 10 * 4, 0x0FFFFFFF)
 
     root_directory = bytearray(SECTOR_SIZE)
     root_directory[0:32] = make_directory_entry(
@@ -193,6 +199,10 @@ def main() -> None:
     if hello_elf is not None:
         root_directory[96:128] = make_directory_entry(
             b"HELLO   ELF", 0x20, 9, len(hello_elf)
+        )
+    if probe_elf is not None:
+        root_directory[128:160] = make_directory_entry(
+            b"PROBE   ELF", 0x20, 10, len(probe_elf)
         )
 
     docs_directory = bytearray(SECTOR_SIZE)
@@ -263,6 +273,9 @@ def main() -> None:
         if hello_elf is not None:
             image.seek((first_data_lba + 7) * SECTOR_SIZE)
             image.write(hello_elf)
+        if probe_elf is not None:
+            image.seek((first_data_lba + 8) * SECTOR_SIZE)
+            image.write(probe_elf)
         image.seek((first_data_lba + 3) * SECTOR_SIZE)
         image.write(docs_directory)
         image.seek((first_data_lba + 4) * SECTOR_SIZE)
@@ -276,7 +289,11 @@ def main() -> None:
         image.seek(AHCI_WRITE_TEST_LBA * SECTOR_SIZE)
         image.write(AHCI_WRITE_TEST_MARKER.ljust(SECTOR_SIZE, b"\0"))
 
-    suffix = " and HELLO.ELF launcher fixture" if hello_elf is not None else ""
+    suffix = ""
+    if hello_elf is not None:
+        suffix += " and HELLO.ELF launcher fixture"
+    if probe_elf is not None:
+        suffix += " and PROBE.ELF syscall-protection fixture"
     print(f"Created {image_path} with FAT32 read/write fixtures{suffix}.")
 
 

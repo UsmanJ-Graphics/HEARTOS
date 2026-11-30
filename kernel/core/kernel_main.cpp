@@ -18,6 +18,7 @@
 #include "../filesystem/fat32.hpp"
 #include "../security/valve_manager.hpp"
 #include "../heart/state_machine.hpp"
+#include "../heart/instincts.hpp"
 #if defined(HEARTOS_ENABLE_USER_SHELL)
 #include "../process/user_shell.hpp"
 #endif
@@ -96,10 +97,26 @@ extern "C" void kmain(HeartOSBootInfo* boot)
     Log::info("Kernel exception IDT installed.");
 
     Heart::initialize();
+    Heart::Instincts::initialize();
     if (Heart::self_test())
         Log::info("Heart system state transition self-test passed.");
     else
         Log::error("Heart system state transition self-test failed.");
+
+    if (Heart::record_self_test())
+        Log::info("Heart cardiac record history self-test passed.");
+    else
+        Log::error("Heart cardiac record history self-test failed.");
+
+    if (Heart::Instincts::self_test())
+        Log::info("Heart Instinct Engine response self-test passed.");
+    else
+        Log::error("Heart Instinct Engine response self-test failed.");
+
+    if (Heart::Instincts::unsupported_syscall_self_test())
+        Log::info("Heart unsupported syscall monitor self-test passed.");
+    else
+        Log::error("Heart unsupported syscall monitor self-test failed.");
 
     if (ValveManager::self_test())
         Log::info("ValveManager SAFE/CONFIRM/BLOCK policy self-test passed.");
@@ -833,19 +850,23 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                     "HELLO.TXT\0DOCS/\0RWTEST.TXT\0";
                                 const char expected_launcher_names[] =
                                     "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0";
+                                const char expected_probe_names[] =
+                                    "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0";
                                 const int64_t listed_bytes = VFS::list_root(
                                     listed_names, sizeof(listed_names));
                                 const char* const expected_options[] = {
                                     expected_base_names,
-                                    expected_launcher_names
+                                    expected_launcher_names,
+                                    expected_probe_names
                                 };
                                 const size_t expected_lengths[] = {
                                     sizeof(expected_base_names) - 1,
-                                    sizeof(expected_launcher_names) - 1
+                                    sizeof(expected_launcher_names) - 1,
+                                    sizeof(expected_probe_names) - 1
                                 };
                                 bool listing_test_passed = false;
                                 for (size_t option = 0;
-                                     option < 2 && !listing_test_passed;
+                                     option < 3 && !listing_test_passed;
                                      ++option)
                                 {
                                     if (listed_bytes != static_cast<int64_t>(

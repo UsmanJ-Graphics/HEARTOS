@@ -15,9 +15,12 @@ For `Confirm`, the kernel prints the action and reads Y/N directly from the
 keyboard queue; approval is for that one action only. `Block` is denied. The
 state machine starts in NORMAL and its current state is checked again after a
 confirmation prompt. Kernel subsystems can submit high-load,
-severe-memory-pressure, anomaly, critical-failure, and recovery signals; user
-processes cannot set the state. Live sensor signal generation remains future
-work.
+severe-memory-pressure, security-breach, critical-failure, and recovery signals;
+user processes cannot set the state. A narrow trusted monitor in syscall
+dispatch treats eight unsupported syscall numbers within one PIT second as a
+security probe, records one `SecurityBreach`, and enters PROTECT. The disposable
+QEMU disk includes `PROBE.ELF` to exercise that path. This heuristic is limited
+to repeated unknown syscall numbers; it is not a general malware detector.
 
 The boot self-test and `make test-valve-manager` cover all three decisions,
 protected-state restrictions, and invalid inputs.

@@ -17,11 +17,11 @@ class HeartAITrainingTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.csv_path = self.root / "samples.csv"
         base = {
-            "NORMAL": (100, 100, 100, 100, 100),
-            "HIGH_LOAD": (950, 100, 850, 850, 100),
-            "MEMORY_PRESSURE": (100, 950, 100, 100, 100),
-            "ANOMALY": (100, 100, 100, 100, 950),
-            "CRITICAL": (100, 950, 100, 100, 950),
+            "NORMAL": (100, 100, 100, 100, 100, 0),
+            "HIGH_LOAD": (950, 100, 850, 850, 100, 0),
+            "MEMORY_PRESSURE": (100, 950, 100, 100, 100, 0),
+            "ANOMALY": (100, 100, 100, 100, 100, 950),
+            "CRITICAL": (100, 950, 100, 100, 950, 0),
         }
         with self.csv_path.open("w", newline="", encoding="utf-8") as stream:
             writer = csv.writer(stream)
@@ -51,7 +51,7 @@ class HeartAITrainingTests(unittest.TestCase):
         train_heart_ai.export_model(model, output)
         exported = output.read_text(encoding="utf-8")
         self.assertIn("namespace HeartAIModel", exported)
-        self.assertIn("hidden_weights[5][5]", exported)
+        self.assertIn("hidden_weights[5][6]", exported)
         self.assertIn("output_weights[5][5]", exported)
 
     def test_cli_exports_only_after_validation(self):
@@ -69,8 +69,8 @@ class HeartAITrainingTests(unittest.TestCase):
         with only_normal.open("w", newline="", encoding="utf-8") as stream:
             writer = csv.writer(stream)
             writer.writerow(list(train_heart_ai.FEATURES) + ["label"])
-            writer.writerow([100, 100, 100, 100, 100, "NORMAL"])
-            writer.writerow([110, 100, 100, 100, 100, "NORMAL"])
+            writer.writerow([100, 100, 100, 100, 100, 0, "NORMAL"])
+            writer.writerow([110, 100, 100, 100, 100, 0, "NORMAL"])
         with self.assertRaisesRegex(ValueError, "at least two examples"):
             train_heart_ai.stratified_split(
                 train_heart_ai.load_dataset(only_normal), 0.2, 1)
@@ -79,7 +79,7 @@ class HeartAITrainingTests(unittest.TestCase):
         with invalid.open("w", newline="", encoding="utf-8") as stream:
             writer = csv.writer(stream)
             writer.writerow(list(train_heart_ai.FEATURES) + ["label"])
-            writer.writerow([1001, 100, 100, 100, 100, "NORMAL"])
+            writer.writerow([1001, 100, 100, 100, 100, 0, "NORMAL"])
         with self.assertRaisesRegex(ValueError, "0..1000"):
             train_heart_ai.load_dataset(invalid)
 

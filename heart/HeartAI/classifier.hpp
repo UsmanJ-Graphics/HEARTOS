@@ -24,6 +24,7 @@ namespace HeartAI
         uint16_t process_load;
         uint16_t io_load;
         uint16_t temperature_pressure;
+        uint16_t security_threat;
     };
 
     struct Result

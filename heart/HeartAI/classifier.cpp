@@ -11,7 +11,7 @@
 namespace
 {
     constexpr int32_t WEIGHT_SCALE = 1000;
-    constexpr size_t INPUT_COUNT = 5;
+    constexpr size_t INPUT_COUNT = 6;
     constexpr size_t HIDDEN_COUNT = 5;
     constexpr size_t CLASS_COUNT = 5;
 
@@ -35,7 +35,8 @@ namespace
         case 1: return features.memory_pressure;
         case 2: return features.process_load;
         case 3: return features.io_load;
-        default: return features.temperature_pressure;
+        case 4: return features.temperature_pressure;
+        default: return features.security_threat;
         }
     }
 }

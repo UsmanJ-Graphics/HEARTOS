@@ -14,20 +14,20 @@ namespace
 
 int main()
 {
-    if (!expect({100, 100, 100, 100, 100},
+    if (!expect({100, 100, 100, 100, 100, 0},
                 HeartAI::Classification::Normal) ||
-        !expect({950, 100, 800, 800, 100},
+        !expect({950, 100, 800, 800, 100, 0},
                 HeartAI::Classification::HighLoad) ||
-        !expect({100, 950, 100, 100, 100},
+        !expect({100, 950, 100, 100, 100, 0},
                 HeartAI::Classification::MemoryPressure) ||
-        !expect({100, 100, 100, 100, 1000},
+        !expect({100, 100, 100, 100, 100, 1000},
                 HeartAI::Classification::Anomaly) ||
-        !expect({100, 1000, 100, 100, 1000},
+        !expect({100, 1000, 100, 100, 1000, 0},
                 HeartAI::Classification::Critical))
         return 1;
 
     HeartAI::Result result{};
-    HeartAI::Features invalid = {1001, 0, 0, 0, 0};
+    HeartAI::Features invalid = {1001, 0, 0, 0, 0, 0};
     if (HeartAI::classify(&invalid, &result) ||
         HeartAI::classify(nullptr, &result) ||
         HeartAI::classify(&invalid, nullptr))
