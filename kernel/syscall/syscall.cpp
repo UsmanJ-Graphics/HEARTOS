@@ -7,6 +7,7 @@
 #include "../drivers/vga.hpp"
 #include "../drivers/keyboard.hpp"
 #include "../../include/heartos_keyboard.h"
+#include "../../include/heartos_telemetry.h"
 #include "../process/scheduler.hpp"
 #include "../process/process.hpp"
 #include "../process/elf_loader.hpp"
@@ -182,6 +183,28 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
     if (number == Syscall::GET_FREE_PAGES)
     {
         number = Memory::Physical::available_pages();
+        return 0;
+    }
+
+    if (number == Syscall::GET_TELEMETRY)
+    {
+        if (!argument1 || !Memory::Virtual::user_range_writable(
+                              argument1, sizeof(HeartOSTelemetrySnapshot)))
+        {
+            number = EFAULT_VALUE;
+            return 0;
+        }
+
+        const HeartOSTelemetrySnapshot snapshot = {
+            HEARTOS_TELEMETRY_VERSION,
+            sizeof(HeartOSTelemetrySnapshot),
+            Interrupts::timer_ticks(),
+            Memory::Physical::available_pages(),
+            Process::active_count()
+        };
+        number = Memory::Virtual::copy_to_user(
+                     argument1, &snapshot, sizeof(snapshot))
+                     ? 0 : EFAULT_VALUE;
         return 0;
     }
 

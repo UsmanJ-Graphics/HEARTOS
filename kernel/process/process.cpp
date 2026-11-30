@@ -817,6 +817,23 @@ namespace Process
         return true;
     }
 
+    uint64_t active_count()
+    {
+        if (!process_table_initialized)
+            return 0;
+
+        const uint64_t flags = save_and_disable_interrupts();
+        uint64_t count = 0;
+        for (size_t index = 0; index < MAX_PROCESSES; ++index)
+        {
+            const State state = processes[index].state;
+            if (state != State::Unused && state != State::Exited)
+                ++count;
+        }
+        restore_interrupts(flags);
+        return count;
+    }
+
     bool wait_for_process(uint64_t process_id, int32_t* exit_code)
     {
         if (exit_code)

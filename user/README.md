@@ -3,6 +3,10 @@
 The current x86-64 user program is the UEFI ring-3 HeartOS shell embedded in
 the kernel image. It uses the `int 0x80` syscall ABI for keyboard input,
 console output, ticks, free memory, and per-process RAM-file descriptors.
+The `status` command requests one versioned HeartTelemetry snapshot containing
+PIT ticks, estimated uptime at the configured 100 Hz PIT rate, free physical
+pages below 4 GiB, and active process count. CPU utilization, per-process
+resource usage, storage health, and event tracing are not measured yet.
 Available file commands are `Htouch <name>`, `write <name> <text>`,
 `Hcat <path>`, and `Hls [directory]`. `Hcd <directory>` changes the current
 directory and `Hpwd` prints it. Relative disk paths use the current directory;

@@ -3,6 +3,7 @@
 #include "../../include/heartos_ipc.h"
 #include "../../include/heartos_syscall.h"
 #include "../../include/heartos_keyboard.h"
+#include "../../include/heartos_telemetry.h"
 
 enum
 {
@@ -28,6 +29,7 @@ enum
     SYS_GUARDED_FAT32_RENAME = HEARTOS_SYSCALL_GUARDED_FAT32_RENAME,
     SYS_GUARDED_FAT32_COPY = HEARTOS_SYSCALL_GUARDED_FAT32_COPY,
     SYS_RUN_PROGRAM = HEARTOS_SYSCALL_RUN_PROGRAM,
+    SYS_GET_TELEMETRY = HEARTOS_SYSCALL_GET_TELEMETRY,
     FILE_OPEN_READ = HEARTOS_FILE_OPEN_READ,
     FILE_OPEN_WRITE = HEARTOS_FILE_OPEN_WRITE,
     FILE_OPEN_CREATE = HEARTOS_FILE_OPEN_CREATE,
@@ -985,7 +987,7 @@ static void execute_command(const char* command, char* current_directory,
 
     if (string_equals(command, "help"))
     {
-        write_text("Commands: help, ticks, mem, echo text, Hwhoami, Hconfig user name, Hpwd, Hcd path, Hls [path], Htree [path], Hrun path [arguments], Htouch name, Hcreate path/name, Hmkdir path/name, Hrmdir path/name, Hrename old => new, Hcopy source => new, Hrm path/name, write name text, Hcat path, Hwrite path text\r\n");
+        write_text("Commands: help, status, ticks, mem, echo text, Hwhoami, Hconfig user name, Hpwd, Hcd path, Hls [path], Htree [path], Hrun path [arguments], Htouch name, Hcreate path/name, Hmkdir path/name, Hrmdir path/name, Hrename old => new, Hcopy source => new, Hrm path/name, write name text, Hcat path, Hwrite path text\r\n");
     }
     else if (string_equals(command, "Hwhoami"))
     {
@@ -1008,6 +1010,32 @@ static void execute_command(const char* command, char* current_directory,
         write_text("PIT ticks: ");
         write_hex(syscall0(SYS_GET_TICKS));
         write_text("\r\n");
+    }
+    else if (string_equals(command, "status"))
+    {
+        HeartOSTelemetrySnapshot snapshot = {0};
+        const uint64_t result = syscall1(
+            SYS_GET_TELEMETRY, (uint64_t)(uintptr_t)&snapshot);
+        if (result != 0 || snapshot.version != HEARTOS_TELEMETRY_VERSION ||
+            snapshot.size != sizeof(snapshot))
+        {
+            write_text("HeartTelemetry snapshot unavailable.\r\n");
+        }
+        else
+        {
+            write_text("HeartTelemetry snapshot\r\n");
+            write_text("PIT ticks: ");
+            write_hex(snapshot.pit_ticks);
+            write_text(" (uptime seconds at 100 Hz: ");
+            write_hex(snapshot.pit_ticks / 100);
+            write_text(")\r\nFree pages below 4 GiB: ");
+            write_hex(snapshot.free_pages);
+            write_text(" (bytes: ");
+            write_hex(snapshot.free_pages * 4096);
+            write_text(")\r\nActive processes: ");
+            write_hex(snapshot.active_processes);
+            write_text("\r\n");
+        }
     }
     else if (string_equals(command, "mem"))
     {

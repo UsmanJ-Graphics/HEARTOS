@@ -47,6 +47,7 @@ namespace Process
                              uint64_t* process_id);
     bool wait_for_process(uint64_t process_id, int32_t* exit_code = nullptr);
     bool get_info(uint64_t process_id, ProcessInfo* info);
+    uint64_t active_count();
     /* Nonblocking; sender ID is taken from the currently running process. */
     bool send_message(uint64_t recipient_id, const IPC::Message* message);
     /* Receives only from the current process's mailbox. */
