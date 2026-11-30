@@ -65,3 +65,10 @@ image and stack pages. The initial stack contains `argc`, `argv`, and an empty
 environment list; the launcher supports up to seven command-line arguments,
 each up to 256 bytes. Executables are limited to 4096 bytes and dynamic linking
 is unsupported.
+
+ELF-launched processes are marked as untrusted applications. In Heart
+`PROTECT` or `RECOVERY`, a PIT interrupt exits a running marked application
+through its normal process return path. The parent then reaps the thread and
+address space through `wait_for_process`; the built-in HeartShell is not marked
+as an application and remains available for status, records, and recovery.
+`Hrun` reports `Program stopped by Heart protection.` for this exit status.

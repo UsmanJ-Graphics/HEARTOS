@@ -5,13 +5,18 @@ monitors into Heart state transitions. It routes high load to ALERT, severe
 memory pressure and security breaches to PROTECT, critical failures to
 RECOVERY, and supports explicit alert/recovery transitions.
 
-The first event source counts unsupported user syscall numbers. Eight within
-one PIT second produce a security-breach observation and enter PROTECT. The
-disposable QEMU disk's `PROBE.ELF` triggers the rule for manual verification.
-In PROTECT, ValveManager blocks user-program launches and guarded disk changes
-while keeping telemetry and file reads available. HeartAI is not an authority
-for these observations or actions.
+Trusted event sources currently include repeated unsupported syscall probes
+and free-memory pressure. Eight unsupported syscall numbers within one PIT
+second produce a security-breach observation; a once-per-second sample of 128
+or fewer free physical pages produces a severe-memory-pressure observation.
+The memory trigger is latched until free pages recover to at least 256. The
+disposable QEMU disk's `PROBE.ELF` exercises the syscall rule. In PROTECT,
+ValveManager blocks user-program launches and guarded disk changes while
+keeping telemetry and file reads available. A running ELF application is
+terminated on its next PIT scheduling tick while in PROTECT or RECOVERY;
+`Hrun` reports the protection exit, and the interactive shell remains
+available. HeartAI is not an authority for these observations or actions.
 
-This is a narrow probe detector, not broad attack detection. HeartOS does not
-yet suspend or quarantine already-running processes; that requires
-service/process containment controls.
+These are narrow signals, not broad attack detection. HeartOS terminates
+marked ELF applications under PROTECT/RECOVERY but has no general suspension
+or service quarantine controls yet.

@@ -8,6 +8,7 @@ namespace
     uint8_t unsupported_count = 0;
     bool unsupported_window_active = false;
     bool unsupported_breach_emitted = false;
+    bool memory_pressure_active = false;
 
     bool map_observation(Heart::Instincts::Observation observation,
                         Heart::Signal* signal)
@@ -84,6 +85,7 @@ namespace Heart
             unsupported_count = 0;
             unsupported_window_active = false;
             unsupported_breach_emitted = false;
+            memory_pressure_active = false;
         }
 
         Response observe_unsupported_syscall(uint64_t pit_ticks)
@@ -108,6 +110,21 @@ namespace Heart
                 return observe(Observation::SecurityBreach);
             }
 
+            return Response::NoChange;
+        }
+
+        Response observe_free_pages(uint64_t free_pages)
+        {
+            if (free_pages <= MEMORY_PRESSURE_LIMIT_PAGES)
+            {
+                if (memory_pressure_active)
+                    return Response::NoChange;
+                memory_pressure_active = true;
+                return observe(Observation::SevereMemoryPressure);
+            }
+
+            if (free_pages >= MEMORY_PRESSURE_CLEAR_PAGES)
+                memory_pressure_active = false;
             return Response::NoChange;
         }
 
@@ -166,6 +183,37 @@ namespace Heart
                          20 + UNSUPPORTED_SYSCALL_WINDOW_TICKS) ==
                          Response::Protect &&
                      Heart::record_count() == 2;
+
+            Heart::initialize();
+            initialize();
+            return passed;
+        }
+
+        bool memory_pressure_self_test()
+        {
+            Heart::initialize();
+            initialize();
+
+            bool passed = observe_free_pages(
+                              MEMORY_PRESSURE_LIMIT_PAGES + 1) ==
+                              Response::NoChange &&
+                          observe_free_pages(
+                              MEMORY_PRESSURE_LIMIT_PAGES) ==
+                              Response::Protect &&
+                          Heart::current_state() == State::Protect &&
+                          Heart::record_count() == 1 &&
+                          observe_free_pages(0) == Response::NoChange &&
+                          Heart::record_count() == 1 &&
+                          observe_free_pages(
+                              MEMORY_PRESSURE_CLEAR_PAGES - 1) ==
+                              Response::NoChange &&
+                          Heart::record_count() == 1 &&
+                          observe_free_pages(MEMORY_PRESSURE_CLEAR_PAGES) ==
+                              Response::NoChange &&
+                          observe_free_pages(
+                              MEMORY_PRESSURE_LIMIT_PAGES) ==
+                              Response::Protect &&
+                          Heart::record_count() == 2;
 
             Heart::initialize();
             initialize();

@@ -32,6 +32,7 @@ namespace
         Process::Entry entry;
         void* argument;
         bool user_mode;
+        bool untrusted_application;
         uint64_t user_entry;
         uint64_t user_stack_top;
         bool wait_claimed;
@@ -179,6 +180,7 @@ namespace
         process->entry = nullptr;
         process->argument = nullptr;
         process->user_mode = false;
+        process->untrusted_application = false;
         process->user_entry = 0;
         process->user_stack_top = 0;
         process->wait_claimed = false;
@@ -227,6 +229,8 @@ namespace
                                  process->user_stack_top);
             int32_t user_exit_code = -1;
             Scheduler::current_user_exit_code(&user_exit_code);
+            if (user_exit_code == Process::PROTECT_TERMINATION_EXIT_CODE)
+                Log::warn("Heart PROTECT terminated a running user application.");
             close_process_files(process);
             const uint64_t flags = save_and_disable_interrupts();
             process->exit_code = user_exit_code;
@@ -597,14 +601,15 @@ namespace
             Process::create_user_process(
                 &user_space, USER_CODE_ADDRESS,
                 USER_STACK_ADDRESS + Memory::Virtual::PAGE_SIZE,
-                &user_process_id);
+                &user_process_id, true);
         process_test_user_process_created = user_created;
         Process::ProcessInfo user_info{};
         process_test_user_process_info_valid = user_created &&
             user_space.root_physical_address == 0 &&
             Process::get_info(user_process_id, &user_info) &&
             user_info.id == user_process_id && user_info.parent_id == 0 &&
-            user_info.address_space_root != process_test_parent_root;
+            user_info.address_space_root != process_test_parent_root &&
+            Process::is_untrusted_application(user_process_id);
         int32_t user_exit_code = -1;
         const bool user_waited = user_created && Process::wait_for_process(
             user_process_id, &user_exit_code);
@@ -719,7 +724,8 @@ namespace Process
 
     bool create_user_process(Memory::Virtual::AddressSpace* address_space,
                              uint64_t user_entry, uint64_t user_stack_top,
-                             uint64_t* process_id)
+                             uint64_t* process_id,
+                             bool untrusted_application)
     {
         if (process_id)
             *process_id = 0;
@@ -763,6 +769,7 @@ namespace Process
         process->state = State::Starting;
         process->address_space_root = address_space->root_physical_address;
         process->user_mode = true;
+        process->untrusted_application = untrusted_application;
         process->user_entry = user_entry;
         process->user_stack_top = user_stack_top;
 
@@ -782,6 +789,25 @@ namespace Process
         address_space->root_physical_address = 0;
         restore_interrupts(flags);
         return true;
+    }
+
+    bool is_untrusted_application(uint64_t process_id)
+    {
+        if (!process_table_initialized || !process_id)
+            return false;
+
+        const uint64_t flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(process_id);
+        const bool untrusted = process && process->user_mode &&
+                               process->untrusted_application &&
+                               process->state != State::Exited;
+        restore_interrupts(flags);
+        return untrusted;
+    }
+
+    bool current_is_untrusted_application()
+    {
+        return is_untrusted_application(Scheduler::current_process_id());
     }
 
     bool get_info(uint64_t process_id, ProcessInfo* info)

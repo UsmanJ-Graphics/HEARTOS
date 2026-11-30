@@ -26,6 +26,9 @@
 #define HEARTOS_SYSCALL_GET_TELEMETRY 23
 #define HEARTOS_SYSCALL_GET_HEART_RECORDS 24
 
+/* Program exit status returned when Heart protection stops an app. */
+#define HEARTOS_EXIT_PROTECT_TERMINATED (-125)
+
 #define HEARTOS_FILE_OPEN_READ (1u << 0)
 #define HEARTOS_FILE_OPEN_WRITE (1u << 1)
 #define HEARTOS_FILE_OPEN_CREATE (1u << 2)

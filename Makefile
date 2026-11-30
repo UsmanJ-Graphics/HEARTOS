@@ -88,7 +88,7 @@ $(BUILD)/user_mode_entry.o: kernel/cpu/user_mode.asm | $(BUILD)
 $(BUILD)/shell.o: kernel/core/shell.cpp kernel/core/shell.hpp kernel/drivers/keyboard.hpp kernel/drivers/serial.hpp kernel/drivers/vga.hpp kernel/interrupts/interrupts.hpp kernel/memory/physical.hpp kernel/process/scheduler.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/interrupts.o: kernel/interrupts/interrupts.cpp kernel/interrupts/interrupts.hpp kernel/drivers/serial.hpp kernel/process/scheduler.hpp | $(BUILD)
+$(BUILD)/interrupts.o: kernel/interrupts/interrupts.cpp kernel/interrupts/interrupts.hpp kernel/drivers/serial.hpp kernel/process/scheduler.hpp kernel/process/process.hpp kernel/memory/physical.hpp kernel/heart/instincts.hpp kernel/heart/state_machine.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/physical.o: kernel/memory/physical.cpp kernel/memory/physical.hpp include/heartos_boot.h | $(BUILD)
@@ -124,13 +124,13 @@ $(BUILD)/keyboard.o: kernel/drivers/keyboard.cpp kernel/drivers/keyboard.hpp ker
 $(BUILD)/scheduler.o: kernel/process/scheduler.cpp kernel/process/scheduler.hpp kernel/memory/heap.hpp kernel/memory/virtual.hpp kernel/cpu/segments.hpp kernel/interrupts/interrupts.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/process.o: kernel/process/process.cpp kernel/process/process.hpp kernel/process/scheduler.hpp kernel/memory/virtual.hpp kernel/memory/physical.hpp kernel/cpu/user_mode.hpp kernel/interrupts/interrupts.hpp kernel/syscall/syscall.hpp kernel/core/logger.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp include/heartos_ipc.h | $(BUILD)
+$(BUILD)/process.o: kernel/process/process.cpp kernel/process/process.hpp kernel/process/scheduler.hpp kernel/memory/virtual.hpp kernel/memory/physical.hpp kernel/cpu/user_mode.hpp kernel/interrupts/interrupts.hpp kernel/syscall/syscall.hpp kernel/core/logger.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp include/heartos_ipc.h include/heartos_syscall.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/elf64.o: kernel/process/elf64.cpp kernel/process/elf64.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/elf_loader.o: kernel/process/elf_loader.cpp kernel/process/elf_loader.hpp kernel/process/elf64.hpp kernel/process/process.hpp kernel/core/logger.hpp kernel/filesystem/vfs.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp | $(BUILD)
+$(BUILD)/elf_loader.o: kernel/process/elf_loader.cpp kernel/process/elf_loader.hpp kernel/process/elf64.hpp kernel/process/process.hpp kernel/core/logger.hpp kernel/filesystem/vfs.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp include/heartos_syscall.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/valve_manager.o: kernel/security/valve_manager.cpp kernel/security/valve_manager.hpp | $(BUILD)

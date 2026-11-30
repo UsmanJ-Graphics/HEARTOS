@@ -4,6 +4,10 @@
 #include "../drivers/serial.hpp"
 #include "../drivers/keyboard.hpp"
 #include "../process/scheduler.hpp"
+#include "../process/process.hpp"
+#include "../memory/physical.hpp"
+#include "../heart/instincts.hpp"
+#include "../heart/state_machine.hpp"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -23,7 +27,7 @@ extern "C" void isr_255();
 extern "C" void user_syscall_interrupt_stub();
 extern "C" [[noreturn]] void __attribute__((sysv_abi))
     exception_dispatch(const ExceptionFrame* frame);
-extern "C" void __attribute__((sysv_abi))
+extern "C" uint64_t __attribute__((sysv_abi))
     irq_dispatch(const ExceptionFrame* frame);
 
 namespace
@@ -217,14 +221,22 @@ namespace Interrupts
 
 }
 
-extern "C" void __attribute__((sysv_abi))
+extern "C" uint64_t __attribute__((sysv_abi))
     irq_dispatch(const ExceptionFrame* frame)
 {
+    bool terminate_protected_application = false;
     if (frame->vector >= 32 && frame->vector < 48)
     {
         const uint64_t irq = frame->vector - 32;
         if (irq == 0)
+        {
             pit_tick_count = pit_tick_count + 1;
+            if (pit_tick_count % 100 == 0)
+            {
+                Heart::Instincts::observe_free_pages(
+                    Memory::Physical::available_pages());
+            }
+        }
         else if (irq == 1)
             Keyboard::handle_interrupt();
 
@@ -237,7 +249,22 @@ extern "C" void __attribute__((sysv_abi))
             Scheduler::on_timer_tick();
         else if (irq == 1)
             Scheduler::wake_one_blocked();
+
+        if (irq == 0)
+        {
+            const Heart::State state = Heart::current_state();
+            if ((state == Heart::State::Protect ||
+                 state == Heart::State::Recovery) &&
+                Process::current_is_untrusted_application())
+            {
+                terminate_protected_application =
+                    Scheduler::record_current_user_exit(
+                        Process::PROTECT_TERMINATION_EXIT_CODE);
+            }
+        }
     }
+
+    return terminate_protected_application ? 1 : 0;
 }
 
 extern "C" [[noreturn]] void __attribute__((sysv_abi))

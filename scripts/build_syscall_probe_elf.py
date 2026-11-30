@@ -18,9 +18,7 @@ def build_image() -> bytes:
     for _ in range(PROBE_COUNT):
         code += b"\x48\xC7\xC0\xFF\xFF\xFF\xFF"  # mov rax, -1 (unknown syscall)
         code += b"\xCD\x80"                          # int 0x80
-    code += b"\x48\xC7\xC7\x00\x00\x00\x00"      # exit code 0
-    code += b"\x48\xC7\xC0\x02\x00\x00\x00"      # EXIT syscall
-    code += b"\xCD\x80\xEB\xFE"                    # exit; halt if returned
+    code += b"\xEB\xFE"                              # spin until PIT containment
 
     file_size = CODE_OFFSET + len(code)
     ident = b"\x7fELF" + bytes((2, 1, 1, 0, 0)) + bytes(7)

@@ -8,6 +8,8 @@ namespace Heart
     {
         constexpr uint8_t UNSUPPORTED_SYSCALL_LIMIT = 8;
         constexpr uint64_t UNSUPPORTED_SYSCALL_WINDOW_TICKS = 100;
+        constexpr uint64_t MEMORY_PRESSURE_LIMIT_PAGES = 128;
+        constexpr uint64_t MEMORY_PRESSURE_CLEAR_PAGES = 256;
 
         /* Inputs are supplied only by trusted kernel monitors. This interface
            is not exposed through the user syscall ABI. */
@@ -39,8 +41,12 @@ namespace Heart
            within one PIT second emit a security-breach observation. */
         void initialize();
         Response observe_unsupported_syscall(uint64_t pit_ticks);
+        /* Samples free physical pages; low-memory escalation is latched until
+           the allocator recovers above the hysteresis threshold. */
+        Response observe_free_pages(uint64_t free_pages);
 
         bool self_test();
         bool unsupported_syscall_self_test();
+        bool memory_pressure_self_test();
     }
 }

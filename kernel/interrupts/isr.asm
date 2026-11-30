@@ -119,6 +119,9 @@ irq_common:
     call irq_dispatch
     mov rsp, r12
 
+    test al, al
+    jnz .irq_user_exit
+
     pop r15
     pop r14
     pop r13
@@ -136,6 +139,25 @@ irq_common:
     pop rax
     add rsp, 16
     iretq
+
+.irq_user_exit:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rbp
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
+    add rsp, 16
+    jmp near heartos_user_mode_returned
 
 user_syscall_common:
     cld

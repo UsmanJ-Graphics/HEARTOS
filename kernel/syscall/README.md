@@ -63,8 +63,10 @@ Unknown numbers return `-38` (`ENOSYS`). Eight unsupported user syscall numbers
 within one PIT second are additionally treated as a security probe: the kernel
 records a Heart security-breach event and enters PROTECT. The disposable QEMU
 test disk contains `PROBE.ELF`, which makes eight such calls; after approving
-`Hrun PROBE.ELF`, use `status` and `Hrecords` to verify the transition. This
-threshold is a narrow heuristic and does not identify general malicious code.
+`Hrun PROBE.ELF`, use `status` and `Hrecords` to verify the transition. The
+fixture then spins so the PIT can terminate it through the marked-application
+containment path; the parent reports the protected exit status. This threshold
+is a narrow heuristic and does not identify general malicious code.
 Invalid buffers return `-14`
 (`EFAULT`) and oversized writes return `-22` (`EINVAL`). The ring-3 boot
 self-test also uses a private completion number to leave its test routine;

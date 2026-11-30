@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "../../include/heartos_ipc.h"
+#include "../../include/heartos_syscall.h"
 #include "../filesystem/vfs.hpp"
 
 namespace IPC { using Message = HeartOSIPCMessage; }
@@ -13,6 +14,8 @@ namespace Process
 {
     constexpr size_t MAX_PROCESSES = 16;
     constexpr uint32_t FIRST_FILE_DESCRIPTOR = 3;
+    constexpr int32_t PROTECT_TERMINATION_EXIT_CODE =
+        HEARTOS_EXIT_PROTECT_TERMINATED;
 
     enum class State : uint8_t
     {
@@ -44,7 +47,10 @@ namespace Process
        processes may be live together. Success transfers address-space ownership. */
     bool create_user_process(Memory::Virtual::AddressSpace* address_space,
                              uint64_t user_entry, uint64_t user_stack_top,
-                             uint64_t* process_id);
+                             uint64_t* process_id,
+                             bool untrusted_application = false);
+    bool is_untrusted_application(uint64_t process_id);
+    bool current_is_untrusted_application();
     bool wait_for_process(uint64_t process_id, int32_t* exit_code = nullptr);
     bool get_info(uint64_t process_id, ProcessInfo* info);
     uint64_t active_count();

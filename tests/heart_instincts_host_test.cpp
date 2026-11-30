@@ -9,8 +9,26 @@ int main()
     using Heart::State;
 
     if (!Heart::Instincts::self_test() ||
-        !Heart::Instincts::unsupported_syscall_self_test())
+        !Heart::Instincts::unsupported_syscall_self_test() ||
+        !Heart::Instincts::memory_pressure_self_test())
         return 1;
+
+    Heart::initialize();
+    Heart::Instincts::initialize();
+    if (Heart::Instincts::observe_free_pages(
+            Heart::Instincts::MEMORY_PRESSURE_LIMIT_PAGES + 1) !=
+            Response::NoChange ||
+        Heart::Instincts::observe_free_pages(
+            Heart::Instincts::MEMORY_PRESSURE_LIMIT_PAGES) !=
+            Response::Protect ||
+        Heart::current_state() != State::Protect ||
+        ValveManager::evaluate(ValveManager::Action::LaunchProgram,
+                               Heart::current_state(), true) !=
+            ValveManager::Decision::Block ||
+        ValveManager::evaluate(ValveManager::Action::ReadTelemetry,
+                               Heart::current_state(), false) !=
+            ValveManager::Decision::Safe)
+        return 5;
 
     Heart::initialize();
     Heart::Instincts::initialize();

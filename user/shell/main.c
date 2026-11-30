@@ -820,9 +820,16 @@ static void execute_program(const char* input_path,
     {
         if (argument_text[0] != '\0')
             write_text("\r\n");
-        write_text("Program completed with exit code ");
-        write_hex((uint32_t)exit_code);
-        write_text(".\r\n");
+        if (exit_code == HEARTOS_EXIT_PROTECT_TERMINATED)
+        {
+            write_text("Program stopped by Heart protection.\r\n");
+        }
+        else
+        {
+            write_text("Program completed with exit code ");
+            write_hex((uint32_t)exit_code);
+            write_text(".\r\n");
+        }
     }
     else
     {

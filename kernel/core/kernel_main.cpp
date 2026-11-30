@@ -118,6 +118,11 @@ extern "C" void kmain(HeartOSBootInfo* boot)
     else
         Log::error("Heart unsupported syscall monitor self-test failed.");
 
+    if (Heart::Instincts::memory_pressure_self_test())
+        Log::info("Heart memory pressure monitor self-test passed.");
+    else
+        Log::error("Heart memory pressure monitor self-test failed.");
+
     if (ValveManager::self_test())
         Log::info("ValveManager SAFE/CONFIRM/BLOCK policy self-test passed.");
     else

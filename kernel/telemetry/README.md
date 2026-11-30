@@ -13,5 +13,6 @@ yet. The Heart state machine keeps a separate 32-entry volatile signal history
 that ring 3 can inspect through the read-only `GET_HEART_RECORDS` syscall. The
 kernel does not account for idle CPU time, so it must
 not report a fabricated utilization percentage. The state machine starts in
-`NORMAL` and is connected to ValveManager, but live sensors do not yet submit
-load or anomaly signals.
+`NORMAL` and is connected to ValveManager. Runtime trusted observations include
+repeated unsupported syscall probes and critically low free physical memory;
+CPU-load and device-health signals are not wired yet.
