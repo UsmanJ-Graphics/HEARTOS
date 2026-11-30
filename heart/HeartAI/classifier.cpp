@@ -2,6 +2,12 @@
 
 #include <stddef.h>
 
+#if __has_include("trained_model.hpp")
+#include "trained_model.hpp"
+#else
+#include "starter_model.hpp"
+#endif
+
 namespace
 {
     constexpr int32_t WEIGHT_SCALE = 1000;
@@ -9,27 +15,10 @@ namespace
     constexpr size_t HIDDEN_COUNT = 5;
     constexpr size_t CLASS_COUNT = 5;
 
-    /* Hand-authored starter weights; this is not a trained model. */
-    constexpr int16_t hidden_weights[HIDDEN_COUNT][INPUT_COUNT] = {
-        {1000, 0, 500, 500, 0},
-        {0, 1000, 0, 0, 0},
-        {0, 0, 0, 0, 1000},
-        {0, 500, 0, 0, 500},
-        {-500, 0, 0, 0, 1000}
-    };
-    constexpr int32_t hidden_bias[HIDDEN_COUNT] = {
-        -700, -650, -650, -800, -600
-    };
-    constexpr int16_t output_weights[CLASS_COUNT][HIDDEN_COUNT] = {
-        {-2, -2, -2, -2, -2},
-        {3, 0, 0, 0, 0},
-        {0, 3, 0, 0, 0},
-        {0, 0, 0, 0, 3},
-        {0, 0, 2, 4, 0}
-    };
-    constexpr int32_t output_bias[CLASS_COUNT] = {
-        1000, 0, 0, 0, 0
-    };
+    using HeartAIModel::hidden_bias;
+    using HeartAIModel::hidden_weights;
+    using HeartAIModel::output_bias;
+    using HeartAIModel::output_weights;
     constexpr HeartAI::Classification classes[CLASS_COUNT] = {
         HeartAI::Classification::Normal,
         HeartAI::Classification::HighLoad,
@@ -87,7 +76,7 @@ namespace HeartAI
             for (size_t neuron = 0; neuron < HIDDEN_COUNT; ++neuron)
             {
                 score += static_cast<int64_t>(hidden[neuron]) *
-                         output_weights[output][neuron];
+                         output_weights[output][neuron] / WEIGHT_SCALE;
             }
             if (score > best_score)
             {

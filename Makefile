@@ -31,7 +31,7 @@ UEFI_USB_IMAGE:=$(BUILD)/heartos-uefi-usb.img
 AHCI_TEST_DISK:=$(BUILD)/heartos-ahci-test.img
 AHCI_LAUNCHER_DISK:=$(BUILD)/heartos-launcher-test.img
 
-.PHONY: all bios uefi usb-image run run-vga run-uefi clean check prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-shell-path test-elf64-disk test-valve-manager test-heart-state-machine test-heart-ai
+.PHONY: all bios uefi usb-image run run-vga run-uefi clean check prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-shell-path test-elf64-disk test-valve-manager test-heart-state-machine test-heart-ai test-heart-ai-training train-heart-ai
 
 all: bios uefi
 
@@ -151,11 +151,19 @@ $(BUILD)/heart_state_machine_host_test: tests/heart_state_machine_host_test.cpp 
 test-heart-state-machine: $(BUILD)/heart_state_machine_host_test
 	$(BUILD)/heart_state_machine_host_test
 
-$(BUILD)/heart_ai_host_test: tests/heart_ai_host_test.cpp heart/HeartAI/classifier.cpp heart/HeartAI/classifier.hpp | $(BUILD)
+$(BUILD)/heart_ai_host_test: tests/heart_ai_host_test.cpp heart/HeartAI/classifier.cpp heart/HeartAI/classifier.hpp heart/HeartAI/starter_model.hpp $(wildcard heart/HeartAI/trained_model.hpp) | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. tests/heart_ai_host_test.cpp heart/HeartAI/classifier.cpp -o $@
 
 test-heart-ai: $(BUILD)/heart_ai_host_test
 	$(BUILD)/heart_ai_host_test
+
+test-heart-ai-training:
+	$(PYTHON) tests/heart_ai_training_test.py
+
+HEARTAI_DATA?=
+train-heart-ai:
+	@if [ -z "$(HEARTAI_DATA)" ]; then echo "Set HEARTAI_DATA to a labeled CSV path."; exit 2; fi
+	$(PYTHON) tools/train_heart_ai.py "$(HEARTAI_DATA)" --output heart/HeartAI/trained_model.hpp
 
 test-valve-manager: $(BUILD)/valve_manager_host_test
 	$(BUILD)/valve_manager_host_test

@@ -10,6 +10,11 @@ prototype with normal, high-load, memory-pressure, anomaly, and critical input
 vectors, plus invalid input handling. It does not validate trained weights or
 live hardware telemetry.
 
+`make test-heart-ai-training` checks CSV validation, stratified splitting,
+deterministic training, validation metrics, and export-header generation using
+temporary synthetic fixtures. Those fixtures test the tooling only; they are
+not a HeartAI training dataset.
+
 `make test-shell-path` checks shell identity validation, current-directory path
 joining, absolute paths, `.`/`..` normalization, path-length rejection, Hrun
 path/argument parsing, and Htree child-path construction on the host.
