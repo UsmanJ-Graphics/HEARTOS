@@ -5,6 +5,11 @@ Boot, memory, CPU, driver and kernel tests.
 confirmation-required launches and disk mutations, protected/recovery state
 blocks, and always-blocked kernel/raw-hardware actions.
 
+`make test-heart-ai` checks the deterministic fixed-point HeartAI inference
+prototype with normal, high-load, memory-pressure, anomaly, and critical input
+vectors, plus invalid input handling. It does not validate trained weights or
+live hardware telemetry.
+
 `make test-shell-path` checks shell identity validation, current-directory path
 joining, absolute paths, `.`/`..` normalization, path-length rejection, Hrun
 path/argument parsing, and Htree child-path construction on the host.
