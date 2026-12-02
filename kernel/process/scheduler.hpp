@@ -97,6 +97,8 @@ namespace Scheduler
         uint64_t address_space_root, uint64_t* thread_id = nullptr,
         bool joinable = false);
     uint64_t current_process_id();
+    /* True only while the bootstrap scheduler context is waiting in HLT. */
+    bool is_idle();
     bool get_thread_state(uint64_t thread_id, ThreadState* state,
                           uint64_t* process_id = nullptr);
     /* Returns zero for the bootstrap scheduler context. */

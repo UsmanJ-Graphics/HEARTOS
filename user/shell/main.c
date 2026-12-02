@@ -1133,7 +1133,13 @@ static void execute_command(const char* command, char* current_directory,
             write_hex(snapshot.pit_ticks);
             write_text(" (uptime seconds at 100 Hz: ");
             write_hex(snapshot.pit_ticks / 100);
-            write_text(")\r\nFree pages below 4 GiB: ");
+            write_text(")\r\nCPU ticks by context: idle=");
+            write_hex(snapshot.idle_ticks);
+            write_text(" kernel=");
+            write_hex(snapshot.kernel_ticks);
+            write_text(" process=");
+            write_hex(snapshot.process_ticks);
+            write_text("\r\nFree pages below 4 GiB: ");
             write_hex(snapshot.free_pages);
             write_text(" (bytes: ");
             write_hex(snapshot.free_pages * 4096);

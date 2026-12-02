@@ -8,6 +8,7 @@
 #include "../memory/physical.hpp"
 #include "../heart/instincts.hpp"
 #include "../heart/state_machine.hpp"
+#include "../telemetry/cpu_accounting.hpp"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -167,6 +168,7 @@ namespace Interrupts
         outb(PIT_CHANNEL_0, static_cast<uint8_t>(divisor >> 8));
 
         pit_tick_count = 0;
+        Telemetry::reset_cpu_ticks();
         pit_started = true;
         __asm__ __volatile__("sti" : : : "memory");
         return true;
@@ -231,6 +233,8 @@ extern "C" uint64_t __attribute__((sysv_abi))
         if (irq == 0)
         {
             pit_tick_count = pit_tick_count + 1;
+            Telemetry::record_cpu_tick(
+                Scheduler::is_idle(), Scheduler::current_process_id() != 0);
             if (pit_tick_count % 100 == 0)
             {
                 Heart::Instincts::observe_free_pages(

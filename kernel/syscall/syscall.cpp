@@ -12,6 +12,7 @@
 #include "../../include/heartos_heart.h"
 #include "../heart/state_machine.hpp"
 #include "../heart/instincts.hpp"
+#include "../telemetry/cpu_accounting.hpp"
 #include "../process/scheduler.hpp"
 #include "../process/process.hpp"
 #include "../process/elf_loader.hpp"
@@ -204,10 +205,14 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
             return 0;
         }
 
+        const Telemetry::CpuTicks cpu_ticks = Telemetry::cpu_ticks();
         const HeartOSTelemetrySnapshot snapshot = {
             HEARTOS_TELEMETRY_VERSION,
             sizeof(HeartOSTelemetrySnapshot),
             Interrupts::timer_ticks(),
+            cpu_ticks.idle,
+            cpu_ticks.kernel,
+            cpu_ticks.process,
             Memory::Physical::available_pages(),
             Process::active_count(),
             static_cast<uint32_t>(Heart::current_state()),

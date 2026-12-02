@@ -19,6 +19,7 @@
 #include "../security/valve_manager.hpp"
 #include "../heart/state_machine.hpp"
 #include "../heart/instincts.hpp"
+#include "../telemetry/cpu_accounting.hpp"
 #if defined(HEARTOS_ENABLE_USER_SHELL)
 #include "../process/user_shell.hpp"
 #endif
@@ -127,6 +128,11 @@ extern "C" void kmain(HeartOSBootInfo* boot)
         Log::info("Heart run-queue monitor self-test passed.");
     else
         Log::error("Heart run-queue monitor self-test failed.");
+
+    if (Telemetry::cpu_accounting_self_test())
+        Log::info("Heart CPU accounting self-test passed.");
+    else
+        Log::error("Heart CPU accounting self-test failed.");
 
     if (ValveManager::self_test())
         Log::info("ValveManager SAFE/CONFIRM/BLOCK policy self-test passed.");

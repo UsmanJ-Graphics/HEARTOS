@@ -33,6 +33,7 @@ namespace
     uint64_t next_thread_id = 1;
     volatile uint64_t scheduler_tick_count = 0;
     uint32_t quantum_ticks = 0;
+    volatile bool idle_halt_active = false;
 
     static uint64_t save_and_disable_interrupts()
     {
@@ -542,6 +543,11 @@ namespace Scheduler
         return current_thread ? current_thread->process_id : 0;
     }
 
+    bool is_idle()
+    {
+        return idle_halt_active;
+    }
+
     bool get_thread_state(uint64_t thread_id, ThreadState* state,
                           uint64_t* process_id)
     {
@@ -1044,7 +1050,9 @@ namespace Scheduler
 
             /* STI;HLT avoids missing an IRQ between checking the ready queue
              * and idling the bootstrap scheduler context. */
+            idle_halt_active = true;
             __asm__ __volatile__("sti; hlt" : : : "memory");
+            idle_halt_active = false;
         }
     }
 

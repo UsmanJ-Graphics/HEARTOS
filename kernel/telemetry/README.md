@@ -1,19 +1,21 @@
 # HeartTelemetry
 
-HeartTelemetry v2 exposes one read-only, versioned snapshot to ring 3 through
+HeartTelemetry v3 exposes one read-only, versioned snapshot to ring 3 through
 syscall `GET_TELEMETRY` (23). The snapshot contains PIT ticks, an uptime
-estimate based on the configured 100 Hz timer, free physical pages below 4 GiB
-(4 KiB per page), the number of live process-table entries, and the current
-Heart state (`NORMAL`, `ALERT`, `PROTECT`, or `RECOVERY`).
+estimate based on the configured 100 Hz timer, idle/kernel/process-attributed
+PIT tick counts, free physical pages below 4 GiB (4 KiB per page), the number
+of live process-table entries, and the current Heart state (`NORMAL`, `ALERT`,
+`PROTECT`, or `RECOVERY`).
 
 The HeartOS shell's `status` command displays these values. This is an initial
-telemetry interface, not a complete monitoring service. CPU utilization,
-per-process memory usage, device/storage health, and tracing are not available
-yet. The Heart state machine keeps a separate 32-entry volatile signal history
-that ring 3 can inspect through the read-only `GET_HEART_RECORDS` syscall. The
-kernel does not account for idle CPU time, so it must
-not report a fabricated utilization percentage. The state machine starts in
-`NORMAL` and is connected to ValveManager. Runtime trusted observations include
-repeated unsupported syscall probes, critically low free physical memory, and
-run-queue pressure. The run-queue count is a scheduling-pressure signal, not a
-CPU-utilization measurement; device-health sensors are not wired yet.
+telemetry interface, not a complete monitoring service. Tick counts are coarse
+100 Hz scheduler-context samples, not precise CPU utilization. `process` means
+a live process was current when the tick arrived; it includes kernel syscall
+handling for that process and is not per-process or ring-3-only accounting.
+Per-process CPU and memory usage, device/storage health, and tracing are not
+available yet. The Heart state machine keeps a separate 32-entry volatile
+signal history that ring 3 can inspect through the read-only
+`GET_HEART_RECORDS` syscall. The state machine starts in `NORMAL` and is
+connected to ValveManager. Runtime trusted observations include repeated
+unsupported syscall probes, critically low free physical memory, and run-queue
+pressure. Device-health sensors are not wired yet.
