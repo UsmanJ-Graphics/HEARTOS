@@ -123,6 +123,11 @@ extern "C" void kmain(HeartOSBootInfo* boot)
     else
         Log::error("Heart memory pressure monitor self-test failed.");
 
+    if (Heart::Instincts::run_queue_self_test())
+        Log::info("Heart run-queue monitor self-test passed.");
+    else
+        Log::error("Heart run-queue monitor self-test failed.");
+
     if (ValveManager::self_test())
         Log::info("ValveManager SAFE/CONFIRM/BLOCK policy self-test passed.");
     else

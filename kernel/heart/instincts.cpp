@@ -9,6 +9,8 @@ namespace
     bool unsupported_window_active = false;
     bool unsupported_breach_emitted = false;
     bool memory_pressure_active = false;
+    bool run_queue_alert_active = false;
+    bool run_queue_recovery_pending = false;
 
     bool map_observation(Heart::Instincts::Observation observation,
                         Heart::Signal* signal)
@@ -86,6 +88,8 @@ namespace Heart
             unsupported_window_active = false;
             unsupported_breach_emitted = false;
             memory_pressure_active = false;
+            run_queue_alert_active = false;
+            run_queue_recovery_pending = false;
         }
 
         Response observe_unsupported_syscall(uint64_t pit_ticks)
@@ -125,6 +129,45 @@ namespace Heart
 
             if (free_pages >= MEMORY_PRESSURE_CLEAR_PAGES)
                 memory_pressure_active = false;
+            return Response::NoChange;
+        }
+
+        Response observe_ready_threads(uint64_t ready_threads)
+        {
+            if (ready_threads >= RUN_QUEUE_ALERT_THREADS)
+            {
+                if (run_queue_alert_active)
+                    return Response::NoChange;
+
+                run_queue_alert_active = true;
+                if (Heart::current_state() == State::Normal)
+                    return observe(Observation::HighLoad);
+                return Response::NoChange;
+            }
+
+            if (ready_threads > RUN_QUEUE_CLEAR_THREADS)
+                return Response::NoChange;
+
+            if (run_queue_alert_active)
+            {
+                run_queue_alert_active = false;
+                if (Heart::current_state() == State::Alert)
+                {
+                    run_queue_recovery_pending = true;
+                    return observe(Observation::AlertCleared);
+                }
+                if (Heart::current_state() != State::Recovery)
+                    run_queue_recovery_pending = false;
+                return Response::NoChange;
+            }
+
+            if (run_queue_recovery_pending &&
+                Heart::current_state() == State::Recovery)
+            {
+                run_queue_recovery_pending = false;
+                return observe(Observation::RecoveryComplete);
+            }
+
             return Response::NoChange;
         }
 
@@ -214,6 +257,41 @@ namespace Heart
                               MEMORY_PRESSURE_LIMIT_PAGES) ==
                               Response::Protect &&
                           Heart::record_count() == 2;
+
+            Heart::initialize();
+            initialize();
+            return passed;
+        }
+
+        bool run_queue_self_test()
+        {
+            Heart::initialize();
+            initialize();
+
+            bool passed = observe_ready_threads(
+                              RUN_QUEUE_ALERT_THREADS - 1) ==
+                              Response::NoChange &&
+                          observe_ready_threads(RUN_QUEUE_ALERT_THREADS) ==
+                              Response::Alert &&
+                          Heart::current_state() == State::Alert &&
+                          Heart::record_count() == 1 &&
+                          observe_ready_threads(
+                              RUN_QUEUE_ALERT_THREADS) ==
+                              Response::NoChange &&
+                          observe_ready_threads(
+                              RUN_QUEUE_CLEAR_THREADS + 1) ==
+                              Response::NoChange &&
+                          Heart::record_count() == 1 &&
+                          observe_ready_threads(
+                              RUN_QUEUE_CLEAR_THREADS) ==
+                              Response::Recovery &&
+                          Heart::current_state() == State::Recovery &&
+                          Heart::record_count() == 2 &&
+                          observe_ready_threads(
+                              RUN_QUEUE_CLEAR_THREADS) ==
+                              Response::NoChange &&
+                          Heart::current_state() == State::Normal &&
+                          Heart::record_count() == 3;
 
             Heart::initialize();
             initialize();

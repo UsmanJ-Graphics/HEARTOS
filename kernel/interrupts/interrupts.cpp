@@ -235,6 +235,8 @@ extern "C" uint64_t __attribute__((sysv_abi))
             {
                 Heart::Instincts::observe_free_pages(
                     Memory::Physical::available_pages());
+                Heart::Instincts::observe_ready_threads(
+                    Scheduler::ready_count());
             }
         }
         else if (irq == 1)

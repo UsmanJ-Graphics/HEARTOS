@@ -12,9 +12,10 @@ program launches and guarded disk mutations. ELF applications are marked as
 untrusted; while the state is PROTECT or RECOVERY, the PIT interrupt terminates
 one when it is scheduled, then the parent reclaims it through the normal wait
 path. The interactive shell remains available. Trusted sources include the
-runtime syscall-probe detector and a once-per-second low-free-memory monitor
-with a 128-page trigger and 256-page hysteresis. HeartAI recommendations alone
-must not declare a breach or perform privileged actions.
+runtime syscall-probe detector, a once-per-second low-free-memory monitor
+with a 128-page trigger and 256-page hysteresis, and a run-queue pressure
+monitor that moves the system to ALERT at eight ready threads. HeartAI
+recommendations alone must not declare a breach or perform privileged actions.
 
 The state machine keeps the most recent 32 accepted signals in a volatile ring
 history. Kernel code can read records by sequence number; the read-only ring-3

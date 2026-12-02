@@ -10,7 +10,8 @@ int main()
 
     if (!Heart::Instincts::self_test() ||
         !Heart::Instincts::unsupported_syscall_self_test() ||
-        !Heart::Instincts::memory_pressure_self_test())
+        !Heart::Instincts::memory_pressure_self_test() ||
+        !Heart::Instincts::run_queue_self_test())
         return 1;
 
     Heart::initialize();

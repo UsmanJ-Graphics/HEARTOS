@@ -14,5 +14,6 @@ that ring 3 can inspect through the read-only `GET_HEART_RECORDS` syscall. The
 kernel does not account for idle CPU time, so it must
 not report a fabricated utilization percentage. The state machine starts in
 `NORMAL` and is connected to ValveManager. Runtime trusted observations include
-repeated unsupported syscall probes and critically low free physical memory;
-CPU-load and device-health signals are not wired yet.
+repeated unsupported syscall probes, critically low free physical memory, and
+run-queue pressure. The run-queue count is a scheduling-pressure signal, not a
+CPU-utilization measurement; device-health sensors are not wired yet.
