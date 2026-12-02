@@ -8,6 +8,7 @@
 #include "../syscall/syscall.hpp"
 #include "../core/logger.hpp"
 #include "../ipc/message_queue.hpp"
+#include "../security/capabilities.hpp"
 
 namespace
 {
@@ -33,6 +34,7 @@ namespace
         void* argument;
         bool user_mode;
         bool untrusted_application;
+        Security::CapabilitySet capabilities;
         uint64_t user_entry;
         uint64_t user_stack_top;
         bool wait_claimed;
@@ -181,6 +183,7 @@ namespace
         process->argument = nullptr;
         process->user_mode = false;
         process->untrusted_application = false;
+        process->capabilities = Security::NO_CAPABILITIES;
         process->user_entry = 0;
         process->user_stack_top = 0;
         process->wait_claimed = false;
@@ -357,7 +360,8 @@ namespace
             Process::create_user_process(
                 &test_process->address_space, USER_CODE_ADDRESS,
                 USER_STACK_ADDRESS + Memory::Virtual::PAGE_SIZE,
-                &test_process->process_id);
+                &test_process->process_id,
+                Process::UserProcessKind::Application);
         if (test_process->created)
             return true;
 
@@ -601,7 +605,7 @@ namespace
             Process::create_user_process(
                 &user_space, USER_CODE_ADDRESS,
                 USER_STACK_ADDRESS + Memory::Virtual::PAGE_SIZE,
-                &user_process_id, true);
+                &user_process_id, Process::UserProcessKind::Application);
         process_test_user_process_created = user_created;
         Process::ProcessInfo user_info{};
         process_test_user_process_info_valid = user_created &&
@@ -610,6 +614,12 @@ namespace
             user_info.id == user_process_id && user_info.parent_id == 0 &&
             user_info.address_space_root != process_test_parent_root &&
             Process::is_untrusted_application(user_process_id);
+        Security::CapabilitySet user_capabilities =
+            Security::INTERACTIVE_SHELL_CAPABILITIES;
+        process_test_user_process_info_valid =
+            process_test_user_process_info_valid &&
+            Process::get_capabilities(user_process_id, &user_capabilities) &&
+            user_capabilities == Security::NO_CAPABILITIES;
         int32_t user_exit_code = -1;
         const bool user_waited = user_created && Process::wait_for_process(
             user_process_id, &user_exit_code);
@@ -724,14 +734,15 @@ namespace Process
 
     bool create_user_process(Memory::Virtual::AddressSpace* address_space,
                              uint64_t user_entry, uint64_t user_stack_top,
-                             uint64_t* process_id,
-                             bool untrusted_application)
+                             uint64_t* process_id, UserProcessKind kind)
     {
         if (process_id)
             *process_id = 0;
         if (!process_table_initialized || !address_space ||
             !address_space->root_physical_address || !process_id ||
             user_stack_top == 0 ||
+            (kind != UserProcessKind::InteractiveShell &&
+             kind != UserProcessKind::Application) ||
             !Interrupts::install_user_syscall_gate())
         {
             return false;
@@ -769,7 +780,10 @@ namespace Process
         process->state = State::Starting;
         process->address_space_root = address_space->root_physical_address;
         process->user_mode = true;
-        process->untrusted_application = untrusted_application;
+        process->untrusted_application = kind == UserProcessKind::Application;
+        process->capabilities = kind == UserProcessKind::InteractiveShell
+            ? Security::INTERACTIVE_SHELL_CAPABILITIES
+            : Security::NO_CAPABILITIES;
         process->user_entry = user_entry;
         process->user_stack_top = user_stack_top;
 
@@ -808,6 +822,41 @@ namespace Process
     bool current_is_untrusted_application()
     {
         return is_untrusted_application(Scheduler::current_process_id());
+    }
+
+    bool get_capabilities(uint64_t process_id,
+                          Security::CapabilitySet* capabilities)
+    {
+        if (!process_table_initialized || !process_id || !capabilities)
+            return false;
+
+        const uint64_t flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(process_id);
+        if (!process || !process->user_mode ||
+            process->state == State::Exited)
+        {
+            restore_interrupts(flags);
+            return false;
+        }
+
+        *capabilities = process->capabilities;
+        restore_interrupts(flags);
+        return true;
+    }
+
+    Security::CapabilitySet current_capabilities()
+    {
+        const uint64_t process_id = Scheduler::current_process_id();
+        if (!process_table_initialized || !process_id)
+            return Security::NO_CAPABILITIES;
+
+        const uint64_t flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(process_id);
+        const Security::CapabilitySet capabilities = process &&
+                process->user_mode && process->state != State::Exited
+            ? process->capabilities : Security::NO_CAPABILITIES;
+        restore_interrupts(flags);
+        return capabilities;
     }
 
     bool get_info(uint64_t process_id, ProcessInfo* info)

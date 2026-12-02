@@ -342,7 +342,8 @@ namespace ELF64
 
         uint64_t process_id = 0;
         if (!Process::create_user_process(&address_space, plan.entry,
-                                          initial_stack, &process_id, true))
+                                          initial_stack, &process_id,
+                                          Process::UserProcessKind::Application))
         {
             release_image(&address_space, owned_count);
             return launch_error("ELF launcher could not create the user process.");

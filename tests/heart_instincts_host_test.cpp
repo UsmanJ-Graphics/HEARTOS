@@ -24,9 +24,11 @@ int main()
             Response::Protect ||
         Heart::current_state() != State::Protect ||
         ValveManager::evaluate(ValveManager::Action::LaunchProgram,
+                               Security::INTERACTIVE_SHELL_CAPABILITIES,
                                Heart::current_state(), true) !=
             ValveManager::Decision::Block ||
         ValveManager::evaluate(ValveManager::Action::ReadTelemetry,
+                               Security::NO_CAPABILITIES,
                                Heart::current_state(), false) !=
             ValveManager::Decision::Safe)
         return 5;
@@ -41,12 +43,15 @@ int main()
     }
     if (Heart::Instincts::observe_unsupported_syscall(50) != Response::Protect ||
         ValveManager::evaluate(ValveManager::Action::LaunchProgram,
+                              Security::INTERACTIVE_SHELL_CAPABILITIES,
                               Heart::current_state(), true) !=
             ValveManager::Decision::Block ||
         ValveManager::evaluate(ValveManager::Action::WriteTestDisk,
+                              Security::INTERACTIVE_SHELL_CAPABILITIES,
                               Heart::current_state(), true) !=
             ValveManager::Decision::Block ||
         ValveManager::evaluate(ValveManager::Action::ReadTelemetry,
+                              Security::NO_CAPABILITIES,
                               Heart::current_state(), false) !=
             ValveManager::Decision::Safe)
         return 3;
@@ -57,12 +62,15 @@ int main()
             Response::Protect ||
         Heart::current_state() != State::Protect ||
         ValveManager::evaluate(ValveManager::Action::LaunchProgram,
+                              Security::INTERACTIVE_SHELL_CAPABILITIES,
                               Heart::current_state(), true) !=
             ValveManager::Decision::Block ||
         ValveManager::evaluate(ValveManager::Action::WriteTestDisk,
+                              Security::INTERACTIVE_SHELL_CAPABILITIES,
                               Heart::current_state(), true) !=
             ValveManager::Decision::Block ||
         ValveManager::evaluate(ValveManager::Action::ReadTelemetry,
+                              Security::NO_CAPABILITIES,
                               Heart::current_state(), false) !=
             ValveManager::Decision::Safe)
         return 4;

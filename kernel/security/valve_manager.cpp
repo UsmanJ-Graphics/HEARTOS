@@ -15,13 +15,38 @@ namespace
         return confirmed ? ValveManager::Decision::Safe
                          : ValveManager::Decision::Confirm;
     }
+
+    bool has_required_capability(ValveManager::Action action,
+                                 Security::CapabilitySet capabilities)
+    {
+        switch (action)
+        {
+        case ValveManager::Action::ReadTelemetry:
+        case ValveManager::Action::ReadFile:
+            return true;
+        case ValveManager::Action::LaunchProgram:
+            return Security::has_capability(
+                capabilities, Security::Capability::LaunchProgram);
+        case ValveManager::Action::WriteTestDisk:
+        case ValveManager::Action::DeleteData:
+            return Security::has_capability(
+                capabilities, Security::Capability::MutateTestDisk);
+        case ValveManager::Action::RawHardwareAccess:
+        case ValveManager::Action::ModifyKernel:
+        case ValveManager::Action::Invalid:
+            return false;
+        }
+        return false;
+    }
 }
 
 namespace ValveManager
 {
-    Decision evaluate(Action action, SystemState state, bool confirmed)
+    Decision evaluate(Action action, Security::CapabilitySet capabilities,
+                      SystemState state, bool confirmed)
     {
-        if (!valid_state(state))
+        if (!valid_state(state) ||
+            !has_required_capability(action, capabilities))
             return Decision::Block;
 
         switch (action)
@@ -58,30 +83,54 @@ namespace ValveManager
 
     bool self_test()
     {
-        return evaluate(Action::ReadTelemetry, SystemState::Normal, false) ==
+        return evaluate(Action::ReadTelemetry, Security::NO_CAPABILITIES,
+                        SystemState::Normal, false) ==
                    Decision::Safe &&
-               evaluate(Action::ReadFile, SystemState::Protect, false) ==
+               evaluate(Action::ReadFile, Security::NO_CAPABILITIES,
+                        SystemState::Protect, false) ==
                    Decision::Safe &&
-               evaluate(Action::LaunchProgram, SystemState::Normal, false) ==
+               evaluate(Action::LaunchProgram,
+                        Security::INTERACTIVE_SHELL_CAPABILITIES,
+                        SystemState::Normal, false) ==
                    Decision::Confirm &&
-               evaluate(Action::LaunchProgram, SystemState::Normal, true) ==
+               evaluate(Action::LaunchProgram,
+                        Security::INTERACTIVE_SHELL_CAPABILITIES,
+                        SystemState::Normal, true) ==
                    Decision::Safe &&
-               evaluate(Action::WriteTestDisk, SystemState::Alert, false) ==
+               evaluate(Action::WriteTestDisk,
+                        Security::INTERACTIVE_SHELL_CAPABILITIES,
+                        SystemState::Alert, false) ==
                    Decision::Confirm &&
-               evaluate(Action::DeleteData, SystemState::Normal, true) ==
+               evaluate(Action::DeleteData,
+                        Security::INTERACTIVE_SHELL_CAPABILITIES,
+                        SystemState::Normal, true) ==
                    Decision::Safe &&
-               evaluate(Action::WriteTestDisk, SystemState::Protect, true) ==
+               evaluate(Action::WriteTestDisk,
+                        Security::INTERACTIVE_SHELL_CAPABILITIES,
+                        SystemState::Protect, true) ==
                    Decision::Block &&
-               evaluate(Action::LaunchProgram, SystemState::Recovery, true) ==
+               evaluate(Action::LaunchProgram,
+                        Security::INTERACTIVE_SHELL_CAPABILITIES,
+                        SystemState::Recovery, true) ==
                    Decision::Block &&
-               evaluate(Action::RawHardwareAccess, SystemState::Normal, true) ==
+               evaluate(Action::RawHardwareAccess,
+                        Security::INTERACTIVE_SHELL_CAPABILITIES,
+                        SystemState::Normal, true) ==
                    Decision::Block &&
-               evaluate(Action::ModifyKernel, SystemState::Normal, true) ==
+               evaluate(Action::ModifyKernel,
+                        Security::INTERACTIVE_SHELL_CAPABILITIES,
+                        SystemState::Normal, true) ==
                    Decision::Block &&
-               evaluate(Action::Invalid, SystemState::Normal, true) ==
+               evaluate(Action::Invalid,
+                        Security::INTERACTIVE_SHELL_CAPABILITIES,
+                        SystemState::Normal, true) ==
                    Decision::Block &&
-               evaluate(Action::ReadFile,
+               evaluate(Action::ReadFile, Security::NO_CAPABILITIES,
                         static_cast<SystemState>(0xFF), false) ==
-                   Decision::Block;
+                   Decision::Block &&
+               evaluate(Action::LaunchProgram, Security::NO_CAPABILITIES,
+                        SystemState::Normal, true) == Decision::Block &&
+               evaluate(Action::DeleteData, Security::NO_CAPABILITIES,
+                        SystemState::Normal, true) == Decision::Block;
     }
 }

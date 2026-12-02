@@ -124,7 +124,7 @@ $(BUILD)/keyboard.o: kernel/drivers/keyboard.cpp kernel/drivers/keyboard.hpp ker
 $(BUILD)/scheduler.o: kernel/process/scheduler.cpp kernel/process/scheduler.hpp kernel/memory/heap.hpp kernel/memory/virtual.hpp kernel/cpu/segments.hpp kernel/interrupts/interrupts.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/process.o: kernel/process/process.cpp kernel/process/process.hpp kernel/process/scheduler.hpp kernel/memory/virtual.hpp kernel/memory/physical.hpp kernel/cpu/user_mode.hpp kernel/interrupts/interrupts.hpp kernel/syscall/syscall.hpp kernel/core/logger.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp include/heartos_ipc.h include/heartos_syscall.h | $(BUILD)
+$(BUILD)/process.o: kernel/process/process.cpp kernel/process/process.hpp kernel/process/scheduler.hpp kernel/memory/virtual.hpp kernel/memory/physical.hpp kernel/cpu/user_mode.hpp kernel/interrupts/interrupts.hpp kernel/syscall/syscall.hpp kernel/core/logger.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp kernel/security/capabilities.hpp include/heartos_ipc.h include/heartos_syscall.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/elf64.o: kernel/process/elf64.cpp kernel/process/elf64.hpp | $(BUILD)
@@ -133,10 +133,10 @@ $(BUILD)/elf64.o: kernel/process/elf64.cpp kernel/process/elf64.hpp | $(BUILD)
 $(BUILD)/elf_loader.o: kernel/process/elf_loader.cpp kernel/process/elf_loader.hpp kernel/process/elf64.hpp kernel/process/process.hpp kernel/core/logger.hpp kernel/filesystem/vfs.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp include/heartos_syscall.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/valve_manager.o: kernel/security/valve_manager.cpp kernel/security/valve_manager.hpp | $(BUILD)
+$(BUILD)/valve_manager.o: kernel/security/valve_manager.cpp kernel/security/valve_manager.hpp kernel/security/capabilities.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/authorization.o: kernel/security/authorization.cpp kernel/security/authorization.hpp kernel/security/valve_manager.hpp kernel/heart/state_machine.hpp kernel/drivers/keyboard.hpp kernel/drivers/serial.hpp kernel/drivers/vga.hpp kernel/process/scheduler.hpp | $(BUILD)
+$(BUILD)/authorization.o: kernel/security/authorization.cpp kernel/security/authorization.hpp kernel/security/valve_manager.hpp kernel/security/capabilities.hpp kernel/heart/state_machine.hpp kernel/drivers/keyboard.hpp kernel/drivers/serial.hpp kernel/drivers/vga.hpp kernel/process/scheduler.hpp kernel/process/process.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/heart_state_machine.o: kernel/heart/state_machine.cpp kernel/heart/state_machine.hpp | $(BUILD)
@@ -145,13 +145,13 @@ $(BUILD)/heart_state_machine.o: kernel/heart/state_machine.cpp kernel/heart/stat
 $(BUILD)/heart_instincts.o: kernel/heart/instincts.cpp kernel/heart/instincts.hpp kernel/heart/state_machine.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/heart_instincts_host_test: tests/heart_instincts_host_test.cpp kernel/heart/instincts.cpp kernel/heart/state_machine.cpp kernel/heart/instincts.hpp kernel/heart/state_machine.hpp kernel/security/valve_manager.cpp kernel/security/valve_manager.hpp | $(BUILD)
+$(BUILD)/heart_instincts_host_test: tests/heart_instincts_host_test.cpp kernel/heart/instincts.cpp kernel/heart/state_machine.cpp kernel/heart/instincts.hpp kernel/heart/state_machine.hpp kernel/security/valve_manager.cpp kernel/security/valve_manager.hpp kernel/security/capabilities.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. tests/heart_instincts_host_test.cpp kernel/heart/instincts.cpp kernel/heart/state_machine.cpp kernel/security/valve_manager.cpp -o $@
 
 test-heart-instincts: $(BUILD)/heart_instincts_host_test
 	$(BUILD)/heart_instincts_host_test
 
-$(BUILD)/valve_manager_host_test: tests/valve_manager_host_test.cpp kernel/security/valve_manager.cpp kernel/security/valve_manager.hpp | $(BUILD)
+$(BUILD)/valve_manager_host_test: tests/valve_manager_host_test.cpp kernel/security/valve_manager.cpp kernel/security/valve_manager.hpp kernel/security/capabilities.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. tests/valve_manager_host_test.cpp kernel/security/valve_manager.cpp -o $@
 
 $(BUILD)/heart_state_machine_host_test: tests/heart_state_machine_host_test.cpp kernel/heart/state_machine.cpp kernel/heart/state_machine.hpp | $(BUILD)
@@ -189,7 +189,7 @@ $(BUILD)/partition_table.o: kernel/filesystem/partition_table.cpp kernel/filesys
 $(BUILD)/fat32.o: kernel/filesystem/fat32.cpp kernel/filesystem/fat32.hpp kernel/filesystem/vfs.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/user_shell_loader.o: kernel/process/user_shell.cpp kernel/process/user_shell.hpp kernel/process/process.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp | $(BUILD)
+$(BUILD)/user_shell_loader.o: kernel/process/user_shell.cpp kernel/process/user_shell.hpp kernel/process/process.hpp kernel/core/logger.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp kernel/security/capabilities.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c kernel/process/user_shell.cpp -o $@
 
 $(BUILD)/HELLO.ELF: scripts/build_hello_elf.py | $(BUILD)
@@ -197,6 +197,9 @@ $(BUILD)/HELLO.ELF: scripts/build_hello_elf.py | $(BUILD)
 
 $(BUILD)/PROBE.ELF: scripts/build_syscall_probe_elf.py | $(BUILD)
 	$(PYTHON) scripts/build_syscall_probe_elf.py $@
+
+$(BUILD)/CAPTEST.ELF: scripts/build_capability_probe_elf.py | $(BUILD)
+	$(PYTHON) scripts/build_capability_probe_elf.py $@
 
 $(BUILD)/context_switch.o: kernel/process/context_switch.S | $(BUILD)
 	$(CC) -c $< -o $@
@@ -232,8 +235,8 @@ $(BUILD)/uefi/BOOTX64.EFI: boot/HeartBoot/uefi/x86_64/loader.c include/heartos_b
 prepare-ahci-test-disk: | $(BUILD)
 	$(PYTHON) scripts/create_ahci_test_disk.py $(AHCI_TEST_DISK)
 
-prepare-ahci-launcher-disk: $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF | $(BUILD)
-	$(PYTHON) scripts/create_ahci_test_disk.py $(AHCI_LAUNCHER_DISK) $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF
+prepare-ahci-launcher-disk: $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF | $(BUILD)
+	$(PYTHON) scripts/create_ahci_test_disk.py $(AHCI_LAUNCHER_DISK) $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF
 
 $(BUILD)/fat32_path_host_test: tests/fat32_path_host_test.cpp kernel/filesystem/fat32.cpp kernel/filesystem/vfs.cpp kernel/filesystem/fat32.hpp kernel/filesystem/vfs.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \

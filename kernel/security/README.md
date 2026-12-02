@@ -11,6 +11,11 @@ invalid actions are always blocked.
 
 The syscall layer now asks ValveManager before launching a user program or
 performing guarded FAT32 create, overwrite, rename, copy, or delete operations.
+The process table assigns capability bits in kernel-owned metadata: the
+interactive shell receives launch and test-disk mutation capabilities, while
+ELF-launched applications receive neither. ValveManager checks capabilities
+before the Heart state and confirmation flow, so keyboard approval cannot grant
+a missing capability. Read-only telemetry and file access remain available.
 For `Confirm`, the kernel prints the action and reads Y/N directly from the
 keyboard queue; approval is for that one action only. `Block` is denied. The
 state machine starts in NORMAL and its current state is checked again after a
@@ -23,9 +28,15 @@ QEMU disk includes `PROBE.ELF` to exercise that path. This heuristic is limited
 to repeated unknown syscall numbers; it is not a general malware detector.
 
 The boot self-test and `make test-valve-manager` cover all three decisions,
-protected-state restrictions, and invalid inputs.
+protected-state restrictions, missing capabilities even after confirmation,
+and invalid inputs. Process and shell startup checks verify that the ELF
+application profile has no elevated capabilities and the shell has the expected
+profile.
 
-This is an early local confirmation gate, not an account or capability system.
-Consent is not persisted, the caller has no authenticated user identity, and
-the gate does not protect against physical keyboard injection or kernel bugs.
-AI recommendations are not connected to privileged actions.
+This is a limited capability gate, not an authenticated account system. The
+current process profile is chosen by the kernel's launch path; there are no
+user credentials, capability delegation, persisted consent, or capabilities for
+individual files. The gate does not protect against physical keyboard
+injection or kernel bugs. The disposable launcher disk includes `CAPTEST.ELF`,
+which attempts guarded file creation and should be denied before a confirmation
+prompt. AI recommendations are not connected to privileged actions.

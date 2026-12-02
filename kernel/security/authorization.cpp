@@ -6,6 +6,7 @@
 #include "../drivers/serial.hpp"
 #include "../drivers/vga.hpp"
 #include "../process/scheduler.hpp"
+#include "../process/process.hpp"
 
 namespace
 {
@@ -45,7 +46,9 @@ namespace ValveManager
     bool authorize(Action action, const char* description)
     {
         const SystemState state = Heart::current_state();
-        const Decision initial = evaluate(action, state, false);
+        const Security::CapabilitySet capabilities =
+            Process::current_capabilities();
+        const Decision initial = evaluate(action, capabilities, state, false);
         if (initial == Decision::Safe)
             return true;
         if (initial == Decision::Block)
@@ -59,7 +62,7 @@ namespace ValveManager
         write_both(". Press Y to approve or N to cancel: ");
         const bool confirmed = read_confirmation_key();
         write_both(confirmed ? "approved\r\n" : "cancelled\r\n");
-        return evaluate(action, Heart::current_state(), confirmed) ==
+        return evaluate(action, capabilities, Heart::current_state(), confirmed) ==
                Decision::Safe;
     }
 }

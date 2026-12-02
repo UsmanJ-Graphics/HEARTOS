@@ -1,6 +1,7 @@
 #include "user_shell.hpp"
 
 #include "process.hpp"
+#include "../core/logger.hpp"
 #include "../memory/physical.hpp"
 #include "../memory/virtual.hpp"
 
@@ -142,7 +143,7 @@ namespace UserShell
             Process::create_user_process(
                 &space, USER_IMAGE_BASE,
                 USER_STACK_BASE + Memory::Virtual::PAGE_SIZE - 8,
-                &process_id);
+                &process_id, Process::UserProcessKind::InteractiveShell);
         if (!created)
         {
             /* Include a newly allocated but unmapped page in the cleanup. */
@@ -154,7 +155,15 @@ namespace UserShell
             return false;
         }
 
-        shell_launched = process_id != 0;
+        Security::CapabilitySet shell_capabilities =
+            Security::NO_CAPABILITIES;
+        shell_launched = process_id != 0 &&
+            Process::get_capabilities(process_id, &shell_capabilities) &&
+            shell_capabilities == Security::INTERACTIVE_SHELL_CAPABILITIES;
+        if (shell_launched)
+            Log::info("User shell capability profile self-test passed.");
+        else
+            Log::error("User shell capability profile self-test failed.");
         return shell_launched;
     }
 }

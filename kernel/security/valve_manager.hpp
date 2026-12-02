@@ -2,6 +2,7 @@
 
 #include <stdint.h>
 #include "../heart/state_machine.hpp"
+#include "capabilities.hpp"
 
 namespace ValveManager
 {
@@ -26,9 +27,10 @@ namespace ValveManager
         Invalid
     };
 
-    /* Pure policy evaluation. The boolean models prior approval; do not expose
-       it as a caller-controlled authorization interface. */
-    Decision evaluate(Action action, SystemState state, bool confirmed);
+    /* Capabilities are kernel-owned process metadata. Confirmation cannot
+       grant an action the caller is not permitted to request. */
+    Decision evaluate(Action action, Security::CapabilitySet capabilities,
+                      SystemState state, bool confirmed);
 
     bool self_test();
 }

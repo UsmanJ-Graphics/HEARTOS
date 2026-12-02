@@ -5,6 +5,7 @@
 #include "../../include/heartos_ipc.h"
 #include "../../include/heartos_syscall.h"
 #include "../filesystem/vfs.hpp"
+#include "../security/capabilities.hpp"
 
 namespace IPC { using Message = HeartOSIPCMessage; }
 
@@ -27,6 +28,12 @@ namespace Process
         Exited
     };
 
+    enum class UserProcessKind : uint8_t
+    {
+        InteractiveShell,
+        Application
+    };
+
     using Entry = int32_t (*)(void* argument);
 
     struct ProcessInfo
@@ -47,10 +54,11 @@ namespace Process
        processes may be live together. Success transfers address-space ownership. */
     bool create_user_process(Memory::Virtual::AddressSpace* address_space,
                              uint64_t user_entry, uint64_t user_stack_top,
-                             uint64_t* process_id,
-                             bool untrusted_application = false);
+                             uint64_t* process_id, UserProcessKind kind);
     bool is_untrusted_application(uint64_t process_id);
     bool current_is_untrusted_application();
+    bool get_capabilities(uint64_t process_id,
+                          Security::CapabilitySet* capabilities);
     bool wait_for_process(uint64_t process_id, int32_t* exit_code = nullptr);
     bool get_info(uint64_t process_id, ProcessInfo* info);
     uint64_t active_count();
@@ -65,5 +73,6 @@ namespace Process
     int32_t seek_file(uint32_t descriptor, size_t offset);
     int32_t close_file(uint32_t descriptor);
     uint64_t current_id();
+    Security::CapabilitySet current_capabilities();
     bool self_test();
 }
