@@ -27,7 +27,10 @@ enum
     FILE_ROW_HEIGHT = 24,
     TERMINAL_OUTPUT_CAPACITY = 4096,
     TERMINAL_LINE_CAPACITY = 128,
-    TERMINAL_HISTORY_COUNT = 16
+    TERMINAL_HISTORY_COUNT = 16,
+    DOCK_PULSE_DURATION_TICKS = 24,
+    DOCK_PULSE_PHASE_TICKS = 3,
+    DOCK_PULSE_PHASE_COUNT = 8
 };
 
 typedef struct
@@ -175,7 +178,8 @@ static void draw_app_tile(uint32_t x, uint32_t y, const char* icon,
     text(x - 6, y + 65, label, COLOR_TEXT);
 }
 
-static void draw_desktop_dock(const HeartGuiDisplayInfo* display)
+static void draw_desktop_dock(const HeartGuiDisplayInfo* display, int focus,
+                              uint8_t pulse_phase, int pulse_active)
 {
     rect(36, display->height - 116, display->width - 72, 42, COLOR_PANEL);
     rect(36, display->height - 116, 4, 42, COLOR_RED);
@@ -185,6 +189,32 @@ static void draw_desktop_dock(const HeartGuiDisplayInfo* display)
     text(370, display->height - 102, "TERMINAL", COLOR_TEXT);
     text(display->width - 180, display->height - 102,
          "FILES: VFS", COLOR_GREEN);
+
+    static const uint8_t pulse_scale[DOCK_PULSE_PHASE_COUNT] =
+        {16, 24, 36, 48, 64, 48, 36, 24};
+    uint32_t marker_x = 56;
+    uint32_t marker_width = 56;
+    if (focus == 1)
+    {
+        marker_x = 184;
+        marker_width = 40;
+    }
+    else if (focus == 2)
+    {
+        marker_x = 270;
+        marker_width = 56;
+    }
+    else if (focus == 3)
+    {
+        marker_x = 370;
+        marker_width = 64;
+    }
+    const uint32_t pulse_width = pulse_active
+        ? marker_width * pulse_scale[pulse_phase % DOCK_PULSE_PHASE_COUNT] / 64
+        : marker_width;
+    const uint32_t centered_x = marker_x + (marker_width - pulse_width) / 2;
+    rect(centered_x, display->height - 80, pulse_width, 3,
+         pulse_active && (pulse_phase & 1) ? COLOR_PINK : COLOR_RED);
 }
 
 static void draw_desktop(const HeartGuiDisplayInfo* display, int selection)
@@ -855,6 +885,9 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
     int preview_open = 0;
     int focus = start_app == 1 ? 2 : start_app == 2 ? 3 : 1;
     uint64_t last_monitor_refresh = HeartGui_get_ticks();
+    int last_dock_focus = focus;
+    uint32_t dock_pulse_remaining = 0;
+    uint8_t dock_pulse_phase = 0;
     if (!load_directory(&state, path))
         return;
     terminal_initialize_if_empty(&desktop_terminal);
@@ -890,12 +923,28 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                 draw_terminal_window(&desktop_terminal, &terminal_window, 1);
             if (monitor_window.visible && focus == 2)
                 draw_monitor_window(&monitor_window, monitor_tab, 1);
-            draw_desktop_dock(display);
+            draw_desktop_dock(display, focus, dock_pulse_phase,
+                              dock_pulse_remaining != 0);
             (void)HeartGui_set_pointer(*pointer_x, *pointer_y,
                                        *pointer_buttons);
             redraw = 0;
         }
         const uint16_t key = HeartGui_wait_key_or_tick();
+        if (key == 0 && dock_pulse_remaining != 0)
+        {
+            --dock_pulse_remaining;
+            if (dock_pulse_remaining % DOCK_PULSE_PHASE_TICKS == 0)
+            {
+                const uint32_t elapsed =
+                    DOCK_PULSE_DURATION_TICKS - dock_pulse_remaining;
+                dock_pulse_phase = (uint8_t)(elapsed /
+                    DOCK_PULSE_PHASE_TICKS);
+                draw_desktop_dock(display, focus, dock_pulse_phase,
+                                  dock_pulse_remaining != 0);
+                (void)HeartGui_set_pointer(*pointer_x, *pointer_y,
+                                           *pointer_buttons);
+            }
+        }
         if (monitor_window.visible &&
             HeartGui_get_ticks() - last_monitor_refresh >= 100)
         {
@@ -1374,6 +1423,14 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
             *pointer_buttons = buttons;
             event = HeartGui_read_mouse_event();
         }
+
+        if (focus != last_dock_focus)
+        {
+            last_dock_focus = focus;
+            dock_pulse_phase = 0;
+            dock_pulse_remaining = DOCK_PULSE_DURATION_TICKS;
+            redraw = 1;
+        }
     }
 }
 
@@ -1394,6 +1451,7 @@ void heart_desktop_run(void)
         if (redraw)
         {
             draw_desktop(&display, selection);
+            draw_desktop_dock(&display, 0, 0, 0);
             (void)HeartGui_set_pointer(pointer_x, pointer_y, pointer_buttons);
             redraw = 0;
         }

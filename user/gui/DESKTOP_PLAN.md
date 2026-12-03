@@ -55,8 +55,10 @@ those limits clear.
    editor, bounded command history, and Page Up/Down output scrolling. QEMU
    checks confirmed commands, identity updates, history, scrolling, and Escape
    navigation.
-4. **Polish:** add lightweight transitions, settings, and visual refinement
-   after measuring redraw cost and input responsiveness in QEMU.
+4. **Polish:** a 240 ms tick-driven pulse now marks the focused dock item. It
+   redraws only the dock band, and the event loop continues to accept input
+   while it runs. Broader window transitions, settings, and visual refinement
+   remain after further QEMU cost and responsiveness checks.
 
 ## First desktop acceptance checks
 
@@ -67,7 +69,8 @@ those limits clear.
   Up/Down scrolls terminal output without taking away Up/Down shell history.
   Tab cycles only through visible app windows; minimizing preserves window
   state for restore, closing resets that app window, and focus transfers when
-  an app is hidden. The dock remains mouse accessible while windows are open.
+  an app is hidden. The dock remains mouse accessible while windows are open,
+  shows the active app, and pulses without blocking keyboard or pointer input.
 - File Manager lists entries returned by VFS, navigates nested directories,
   and opens a readable text file. The visible drive and access mode match the
   mounted kernel volume.
