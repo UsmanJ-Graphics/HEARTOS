@@ -238,12 +238,12 @@ static void draw_memory(uint32_t x, uint32_t y, uint32_t width,
     const uint64_t used_pages = total_pages > free_pages
         ? total_pages - free_pages : 0;
     const uint64_t used_percent = percent(used_pages, total_pages);
-    text(x + 26, y + 66, "FREE MANAGED", COLOR_MUTED);
-    number(x + 26, y + 94, free_mib, COLOR_PINK);
-    text(x + 88, y + 94, "MIB", COLOR_PINK);
-    text(x + 26, y + 130, "TOTAL MANAGED", COLOR_MUTED);
-    number(x + 112, y + 130, total_mib, COLOR_WHITE);
-    text(x + 170, y + 130, "MIB", COLOR_MUTED);
+    text(x + 18, y + 58, "FREE MANAGED", COLOR_MUTED);
+    number(x + 18, y + 82, free_mib, COLOR_PINK);
+    text(x + 78, y + 82, "MIB", COLOR_PINK);
+    text(x + 18, y + 108, "TOTAL MANAGED", COLOR_MUTED);
+    number(x + 18, y + 132, total_mib, COLOR_WHITE);
+    text(x + 78, y + 132, "MIB", COLOR_MUTED);
     const uint32_t track_width = width - 52;
     rectangle(x + 26, y + 168, track_width, 12, COLOR_TRACK);
     rectangle(x + 26, y + 168,
