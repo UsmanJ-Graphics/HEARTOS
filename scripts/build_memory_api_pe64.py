@@ -90,6 +90,13 @@ def main() -> None:
     emit(b"\x48\x85\xC0")                   # test handle
     branches["open_failed"] = emit(b"\x0F\x88\x00\x00\x00\x00")
     emit(b"\x48\x89\x44\x24\x40")         # save handle
+    emit(b"\x48\x8B\x4C\x24\x40")         # rcx = handle
+    emit(b"\xBA\x01\x00\x00\x00")         # seek to byte offset 1
+    emit(b"\x45\x31\xC0")                   # high offset = NULL
+    emit(b"\x45\x31\xC9")                   # FILE_BEGIN
+    call_import("SetFilePointer")
+    emit(b"\x83\xF8\x01")                   # returned offset must be 1
+    branches["seek_failed"] = emit(b"\x0F\x85\x00\x00\x00\x00")
     # This slot previously held a 64-bit heap pointer. Clear the whole Win64
     # stack argument; a dword store leaves its upper half nonzero.
     emit(b"\x48\xC7\x44\x24\x20\x00\x00\x00\x00") # lpOverlapped = NULL
@@ -102,7 +109,7 @@ def main() -> None:
     branches["read_failed"] = emit(b"\x0F\x84\x00\x00\x00\x00")
     emit(b"\x83\x7C\x24\x30\x05")         # got five bytes?
     branches["short_read"] = emit(b"\x0F\x85\x00\x00\x00\x00")
-    emit(b"\x80\x7C\x24\x28\x48")         # first byte is H?
+    emit(b"\x80\x7C\x24\x28\x65")         # first byte after seek is e?
     branches["wrong_data"] = emit(b"\x0F\x85\x00\x00\x00\x00")
     emit(b"\x48\x8B\x4C\x24\x40")         # rcx = handle
     call_import("CloseHandle")
@@ -129,6 +136,7 @@ def main() -> None:
         "short_read": 6,
         "wrong_data": 7,
         "close_failed": 8,
+        "seek_failed": 9,
     }
     failure_offsets = {}
     for label, exit_code in failure_codes.items():
@@ -159,8 +167,8 @@ def main() -> None:
     patch_rel32(lea_path, 3, 7, path_rva)
 
     names = ("GetProcessHeap", "HeapAlloc", "HeapFree", "GetStdHandle",
-             "CreateFileA", "ReadFile", "CloseHandle", "WriteFile",
-             "ExitProcess")
+             "CreateFileA", "ReadFile", "CloseHandle", "SetFilePointer",
+             "WriteFile", "ExitProcess")
     iat_rvas = {name: 0x20A0 + index * 8
                 for index, name in enumerate(names)}
     for name, instructions in iat_calls.items():

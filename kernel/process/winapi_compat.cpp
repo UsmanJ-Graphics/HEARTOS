@@ -84,6 +84,8 @@ namespace WinAPI
             offset = READ_FILE_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "CloseHandle"))
             offset = CLOSE_HANDLE_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "SetFilePointer"))
+            offset = SET_FILE_POINTER_OFFSET;
         else
         {
             if (error)
@@ -257,6 +259,29 @@ namespace WinAPI
             0x5F,                                     // pop rdi
             0xC3
         };
+        /* SetFilePointer(handle, low, NULL, FILE_BEGIN): bounded absolute seek. */
+        static const uint8_t set_file_pointer[] = {
+            0x85, 0xD2,                               // test edx,edx
+            0x0F, 0x88, 0x37, 0, 0, 0,               // js .invalid
+            0x4D, 0x85, 0xC0,                         // test r8,r8 (high pointer)
+            0x0F, 0x85, 0x2E, 0, 0, 0,               // jne .invalid
+            0x41, 0x83, 0xF9, 0,                     // cmp r9d,FILE_BEGIN
+            0x0F, 0x85, 0x24, 0, 0, 0,               // jne .invalid
+            0x57,                                     // preserve rdi
+            0x56,                                     // preserve rsi
+            0x48, 0x89, 0xCF,                         // mov rdi,rcx (handle)
+            0x89, 0xD6,                               // mov esi,edx (absolute offset)
+            0xB8, 0x0A, 0, 0, 0,                     // mov eax,SEEK_FILE
+            0xCD, 0x80,                               // int 0x80
+            0x48, 0x85, 0xC0,                         // test rax,rax
+            0x0F, 0x88, 0x05, 0, 0, 0,               // js .seek_failed
+            0x89, 0xF0,                               // mov eax,esi (new position)
+            0x5E, 0x5F, 0xC3,                         // pop rsi; pop rdi; ret
+            0xB8, 0xFF, 0xFF, 0xFF, 0xFF,           // .seek_failed: INVALID_SET_FILE_POINTER
+            0x5E, 0x5F, 0xC3,
+            0xB8, 0xFF, 0xFF, 0xFF, 0xFF,           // .invalid: INVALID_SET_FILE_POINTER
+            0xC3
+        };
         /* PE entrypoint return trampoline forwards EAX to ExitProcess. */
         static const uint8_t return_to_exit[] = {
             0x89, 0xC1,                               // mov ecx, eax
@@ -286,6 +311,8 @@ namespace WinAPI
         copy_code(page, READ_FILE_OFFSET, read_file, sizeof(read_file));
         copy_code(page, CLOSE_HANDLE_OFFSET, close_handle,
                   sizeof(close_handle));
+        copy_code(page, SET_FILE_POINTER_OFFSET, set_file_pointer,
+                  sizeof(set_file_pointer));
         copy_code(page, RETURN_TO_EXIT_OFFSET, return_to_exit,
                   sizeof(return_to_exit));
         return true;

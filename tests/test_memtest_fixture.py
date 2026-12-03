@@ -43,7 +43,7 @@ FIRST_FD = 3                              # Process::FIRST_FILE_DESCRIPTOR (adju
 SENTINEL = 0x800                          # where direct stub calls return to (hlt)
 
 EINVAL, EFAULT, EBADF, ENOSYS = -22, -14, -9, -38
-SYS_WRITE, SYS_EXIT, SYS_OPEN, SYS_READ, SYS_CLOSE, SYS_ALLOC, SYS_FREE = 1, 2, 7, 8, 0x0B, 0x25, 0x26
+SYS_WRITE, SYS_EXIT, SYS_OPEN, SYS_READ, SYS_SEEK, SYS_CLOSE, SYS_ALLOC, SYS_FREE = 1, 2, 7, 8, 10, 0x0B, 0x25, 0x26
 MAX_FILE_IO_LENGTH = 256
 
 
@@ -134,6 +134,13 @@ class GuestKernel:
             else:
                 ent = self.open_fds[a1]; data = self.files[ent[0]][ent[1]:ent[1] + a3]
                 ent[1] += len(data); uc.mem_write(a2, data) if data else None; ret = len(data)
+        elif rax == SYS_SEEK:
+            if a1 not in self.open_fds:
+                ret = neg(EBADF)
+            elif a2 > len(self.files[self.open_fds[a1][0]]):
+                ret = neg(EINVAL)
+            else:
+                self.open_fds[a1][1] = a2; ret = 0
         elif rax == SYS_CLOSE:
             ret = 0 if self.open_fds.pop(a1, None) is not None else neg(EBADF)
         uc.reg_write(UC_X86_REG_RAX, ret)
@@ -190,6 +197,7 @@ class Env:
         by_name = {"ExitProcess": "ExitProcess", "GetStdHandle": "GetStdHandle", "WriteFile": "WriteFile",
                    "GetProcessHeap": "GetProcessHeap", "HeapAlloc": "HeapAlloc", "HeapFree": "HeapFree",
                    "CreateFileA": "CreateFileA", "ReadFile": "ReadFile", "CloseHandle": "CloseHandle"}
+        by_name["SetFilePointer"] = "SetFilePointer"
         for iat_rva, name in _imports(pe):
             uc.mem_write(IMAGE_BASE + iat_rva, struct.pack("<Q", STUB_PAGE + offsets[by_name[name]]))
         uc.hook_add(UC_HOOK_INTR, self.k.on_int)
