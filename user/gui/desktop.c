@@ -569,6 +569,29 @@ static void draw_terminal_window(const TerminalState* state,
     HeartGui_clear_viewport();
 }
 
+static void draw_terminal_input(const TerminalState* state,
+                                const BrowserWindow* window)
+{
+    const uint32_t content_width = window->width - 6;
+    const uint32_t content_height = window->height - 42;
+    const uint32_t input_y = content_height > 30
+        ? content_height - 26 : 4;
+    if (!HeartGui_set_viewport(window->x + 3, window->y + 38,
+                               content_width, content_height))
+        return;
+
+    rect(0, input_y, content_width, 18, COLOR_BG);
+    const uint32_t output_x = 12;
+    char prompt[HEARTOS_MAX_FILE_PATH_LENGTH + 32];
+    const size_t prompt_length = heart_shell_gui_prompt(prompt, sizeof(prompt));
+    text(output_x, input_y, prompt, COLOR_PINK);
+    text(output_x + (uint32_t)prompt_length * 8, input_y, state->line,
+         COLOR_TEXT);
+    text(output_x + (uint32_t)(prompt_length + state->cursor) * 8,
+         input_y + 1, "_", COLOR_RED);
+    HeartGui_clear_viewport();
+}
+
 static int load_directory(BrowserState* state, const char* path)
 {
     for (size_t index = 0; index < sizeof(state->directory_buffer); ++index)
@@ -898,6 +921,8 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
     }
 
     int redraw = 1;
+    int redraw_terminal_only = 0;
+    int redraw_terminal_input_only = 0;
     for (;;)
     {
         if (redraw)
@@ -928,6 +953,29 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
             (void)HeartGui_set_pointer(*pointer_x, *pointer_y,
                                        *pointer_buttons);
             redraw = 0;
+            redraw_terminal_only = 0;
+            redraw_terminal_input_only = 0;
+        }
+        else if (redraw_terminal_only && terminal_window.visible)
+        {
+            /* Terminal keystrokes only change its content. Avoid repainting
+             * the entire desktop framebuffer for every character. */
+            draw_terminal_window(&desktop_terminal, &terminal_window,
+                                focus == 3);
+            draw_desktop_dock(display, focus, dock_pulse_phase,
+                              dock_pulse_remaining != 0);
+            (void)HeartGui_set_pointer(*pointer_x, *pointer_y,
+                                       *pointer_buttons);
+            redraw_terminal_only = 0;
+            redraw_terminal_input_only = 0;
+        }
+        else if (redraw_terminal_input_only && terminal_window.visible)
+        {
+            /* Editing and moving the input cursor only dirties one text row. */
+            draw_terminal_input(&desktop_terminal, &terminal_window);
+            (void)HeartGui_set_pointer(*pointer_x, *pointer_y,
+                                       *pointer_buttons);
+            redraw_terminal_input_only = 0;
         }
         const uint16_t key = HeartGui_wait_key_or_tick();
         if (key == 0 && dock_pulse_remaining != 0)
@@ -1057,7 +1105,11 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                  terminal_handle_key(&desktop_terminal,
                                      &terminal_window, key))
         {
-            redraw = 1;
+            if (key == '\r' || key == '\n' ||
+                key == HEARTOS_KEY_PAGE_UP || key == HEARTOS_KEY_PAGE_DOWN)
+                redraw_terminal_only = 1;
+            else
+                redraw_terminal_input_only = 1;
         }
         else if (key == '\t')
         {
