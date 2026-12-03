@@ -218,7 +218,7 @@ static void draw_hero(uint32_t x, uint32_t y, uint32_t width,
 
 static void draw_status(uint32_t x, uint32_t y, uint32_t width,
                         uint32_t height,
-                        const HeartOSTelemetrySnapshot* snapshot)
+                        const HeartOSTelemetrySnapshot* snapshot, int compact)
 {
     panel(x, y, width, height, "SYSTEM STATUS");
     const uint32_t state_color = snapshot->system_state == HEARTOS_STATE_NORMAL
@@ -229,20 +229,25 @@ static void draw_status(uint32_t x, uint32_t y, uint32_t width,
             ? "ALERT" : snapshot->system_state == HEARTOS_STATE_PROTECT
                 ? "PROTECT" : snapshot->system_state == HEARTOS_STATE_RECOVERY
                     ? "RECOVERY" : "UNKNOWN";
-    heart_mark(x + 46, y + 66, 5);
-    text(x + 128, y + 76, state_name, state_color);
+    const uint32_t icon_y = y + (compact ? 48u : 66u);
+    const uint32_t state_y = y + (compact ? 54u : 76u);
+    const uint32_t health_y = y + (compact ? 76u : 102u);
+    const uint32_t divider_y = y + (compact ? 102u : 136u);
+    const uint32_t uptime_y = y + (compact ? 112u : 152u);
+    heart_mark(x + 46, icon_y, 5);
+    text(x + 128, state_y, state_name, state_color);
     const char* health = snapshot->system_state == HEARTOS_STATE_NORMAL
         ? "ALL CLEAR" : snapshot->system_state == HEARTOS_STATE_ALERT
             ? "CHECK STATUS" : snapshot->system_state == HEARTOS_STATE_RECOVERY
                 ? "RECOVERY" : "PROTECT MODE";
-    text(x + 128, y + 102, health, COLOR_WHITE);
-    rectangle(x + 24, y + 136, width - 48, 1, COLOR_BORDER);
-    text(x + 28, y + 152, "UPTIME", COLOR_MUTED);
+    text(x + 128, health_y, health, COLOR_WHITE);
+    rectangle(x + 24, divider_y, width - 48, 1, COLOR_BORDER);
+    text(x + 28, uptime_y, "UPTIME", COLOR_MUTED);
     const uint64_t seconds = snapshot->pit_ticks / 100;
-    number(x + 124, y + 152, seconds / 60, COLOR_WHITE);
-    text(x + 146, y + 152, "MIN", COLOR_MUTED);
-    number(x + 190, y + 152, seconds % 60, COLOR_WHITE);
-    text(x + 212, y + 152, "SEC", COLOR_MUTED);
+    number(x + 124, uptime_y, seconds / 60, COLOR_WHITE);
+    text(x + 146, uptime_y, "MIN", COLOR_MUTED);
+    number(x + 190, uptime_y, seconds % 60, COLOR_WHITE);
+    text(x + 212, uptime_y, "SEC", COLOR_MUTED);
 }
 
 static void draw_cpu(uint32_t x, uint32_t y, uint32_t width,
@@ -273,7 +278,7 @@ static void draw_cpu(uint32_t x, uint32_t y, uint32_t width,
 
 static void draw_memory(uint32_t x, uint32_t y, uint32_t width,
                         uint32_t height, uint64_t free_pages,
-                        uint64_t total_pages, int compact)
+                        uint64_t total_pages, int compact, int tiny)
 {
     panel(x, y, width, height, "MEMORY USAGE");
     const uint64_t free_mib = free_pages / 256;
@@ -281,11 +286,12 @@ static void draw_memory(uint32_t x, uint32_t y, uint32_t width,
     const uint64_t used_pages = total_pages > free_pages
         ? total_pages - free_pages : 0;
     const uint64_t used_percent = percent(used_pages, total_pages);
-    const uint32_t free_label_y = compact ? 48u : 58u;
-    const uint32_t free_value_y = compact ? 66u : 82u;
-    const uint32_t total_label_y = compact ? 88u : 108u;
-    const uint32_t total_value_y = compact ? 106u : 132u;
-    const uint32_t bar_y = compact ? 132u : 168u;
+    const uint32_t free_label_y = tiny ? 44u : compact ? 48u : 58u;
+    const uint32_t free_value_y = tiny ? 62u : compact ? 66u : 82u;
+    const uint32_t total_label_y = tiny ? 80u : compact ? 88u : 108u;
+    const uint32_t total_value_y = tiny ? 98u : compact ? 106u : 132u;
+    const uint32_t bar_y = tiny ? 116u : compact ? 132u : 168u;
+    const uint32_t bar_height = tiny ? 8u : 12u;
     const uint32_t used_y = compact ? 156u : 198u;
     text(x + 18, y + free_label_y, "FREE MANAGED", COLOR_MUTED);
     number(x + 18, y + free_value_y, free_mib, COLOR_PINK);
@@ -294,31 +300,43 @@ static void draw_memory(uint32_t x, uint32_t y, uint32_t width,
     number(x + 18, y + total_value_y, total_mib, COLOR_WHITE);
     text(x + 78, y + total_value_y, "MIB", COLOR_MUTED);
     const uint32_t track_width = width - 52;
-    rectangle(x + 26, y + bar_y, track_width, 12, COLOR_TRACK);
+    rectangle(x + 26, y + bar_y, track_width, bar_height, COLOR_TRACK);
     rectangle(x + 26, y + bar_y,
-              (uint32_t)((uint64_t)track_width * used_percent / 100), 12,
+              (uint32_t)((uint64_t)track_width * used_percent / 100),
+              bar_height,
               COLOR_RED);
-    text(x + 26, y + used_y, "USED", COLOR_MUTED);
-    number(x + 76, y + used_y, used_percent, COLOR_WHITE);
-    text(x + 122, y + used_y, "PCT", COLOR_MUTED);
+    if (!tiny)
+    {
+        text(x + 26, y + used_y, "USED", COLOR_MUTED);
+        number(x + 76, y + used_y, used_percent, COLOR_WHITE);
+        text(x + 122, y + used_y, "PCT", COLOR_MUTED);
+    }
 }
 
 static void draw_processes(uint32_t x, uint32_t y, uint32_t width,
-                           uint32_t height, uint64_t active_processes)
+                           uint32_t height, uint64_t active_processes,
+                           int compact)
 {
     panel(x, y, width, height, "PROCESSES");
-    number(x + width / 2 - 18, y + 82, active_processes, COLOR_WHITE);
-    text(x + width / 2 - 72, y + 122, "ACTIVE PROCESSES", COLOR_MUTED);
+    const uint32_t number_y = compact ? 58u : 82u;
+    const uint32_t label_y = compact ? 88u : 122u;
+    number(x + width / 2 - 18, y + number_y, active_processes, COLOR_WHITE);
+    text(x + width / 2 - 72, y + label_y, "ACTIVE PROCESSES", COLOR_MUTED);
     (void)height;
 }
 
 static void draw_current_process(uint32_t x, uint32_t y, uint32_t width,
-                                 uint32_t height, uint64_t ticks)
+                                 uint32_t height, uint64_t ticks,
+                                 int compact)
 {
     panel(x, y, width, height, "THIS PROCESS");
-    heart_mark(x + 28, y + 84, 4);
-    number(x + 112, y + 82, ticks, COLOR_WHITE);
-    text(x + 112, y + 122, "SCHEDULER TICKS", COLOR_MUTED);
+    const uint32_t value_y = compact ? 58u : 82u;
+    const uint32_t label_y = compact ? 88u : 122u;
+    heart_mark(x + 28, y + (compact ? 60u : 84u), 4);
+    number(x + 112, y + value_y, ticks, COLOR_WHITE);
+    const uint32_t label_x = compact && width > 184
+        ? x + width - 184 : x + 112;
+    text(label_x, y + label_y, "SCHEDULER TICKS", COLOR_MUTED);
     (void)height;
 }
 
@@ -355,28 +373,29 @@ static void draw_monitor_page(uint32_t width, uint32_t height,
     draw_sidebar(height, sidebar_width, TAB_MONITOR);
 
     const int compact = height < 740;
+    const int tiny = height < 580;
     draw_hero(main_x, 94, main_width, compact ? 104u : 132u);
 
     const uint32_t top_y = compact ? 210u : 244u;
-    const uint32_t top_height = compact ? 180u : 210u;
+    const uint32_t top_height = tiny ? 156u : compact ? 180u : 210u;
     const uint32_t gap = 14;
     const uint32_t status_width = main_width * 34 / 100;
     const uint32_t cpu_x = main_x + status_width + gap;
     const uint32_t cpu_width = main_width - status_width - gap;
-    draw_status(main_x, top_y, status_width, top_height, snapshot);
+    draw_status(main_x, top_y, status_width, top_height, snapshot, tiny);
     draw_cpu(cpu_x, top_y, cpu_width, top_height, snapshot, compact);
 
-    const uint32_t cards_y = compact ? 400u : 472u;
+    const uint32_t cards_y = tiny ? 380u : compact ? 400u : 472u;
     const uint32_t cards_height = height - cards_y - 52;
     const uint32_t card_gap = 14;
     const uint32_t card_width = (main_width - card_gap * 2) / 3;
     draw_memory(main_x, cards_y, card_width, cards_height,
-                snapshot->free_pages, snapshot->total_pages, compact);
+                snapshot->free_pages, snapshot->total_pages, compact, tiny);
     draw_processes(main_x + card_width + card_gap, cards_y, card_width,
-                   cards_height, snapshot->active_processes);
+                   cards_height, snapshot->active_processes, tiny);
     draw_current_process(main_x + (card_width + card_gap) * 2, cards_y,
                          card_width, cards_height,
-                         snapshot->current_process_ticks);
+                         snapshot->current_process_ticks, tiny);
     draw_footer(width, height);
 }
 
@@ -400,6 +419,8 @@ static void draw_info_page(uint32_t width, uint32_t height, uint32_t tab,
     {
         const uint32_t label_x = main_x + 32;
         const uint32_t value_x = main_x + 400;
+        const uint32_t row_start = height < 620 ? 144u : 164u;
+        const uint32_t row_step = height < 620 ? 34u : 46u;
         const uint64_t uptime_seconds = snapshot->pit_ticks / 100;
         const uint64_t free_mib = snapshot->free_pages / 256;
         const uint64_t total_mib = snapshot->total_pages / 256;
@@ -407,37 +428,43 @@ static void draw_info_page(uint32_t width, uint32_t height, uint32_t tab,
             ? "NORMAL" : snapshot->system_state == HEARTOS_STATE_ALERT
                 ? "ALERT" : snapshot->system_state == HEARTOS_STATE_PROTECT
                     ? "PROTECT" : "RECOVERY";
-        text(label_x, 164, "SYSTEM STATE", COLOR_MUTED);
-        text(value_x, 164, state, COLOR_GREEN);
-        text(label_x, 210, "UPTIME", COLOR_MUTED);
-        number(value_x, 210, uptime_seconds, COLOR_WHITE);
-        text(value_x + 96, 210, "SECONDS (EST.)", COLOR_MUTED);
-        text(label_x, 256, "ACTIVE PROCESSES", COLOR_MUTED);
-        number(value_x, 256, snapshot->active_processes, COLOR_WHITE);
-        text(label_x, 302, "FREE MANAGED MEMORY", COLOR_MUTED);
-        number(value_x, 302, free_mib, COLOR_PINK);
-        text(value_x + 60, 302, "MIB", COLOR_PINK);
-        text(label_x, 338, "TOTAL MANAGED MEMORY", COLOR_MUTED);
-        number(value_x, 338, total_mib, COLOR_WHITE);
-        text(value_x + 60, 338, "MIB", COLOR_MUTED);
-        text(label_x, 384, "THIS PROCESS SCHEDULER TICKS", COLOR_MUTED);
-        number(value_x, 384, snapshot->current_process_ticks, COLOR_WHITE);
-        text(label_x, 430, "SCHEDULER SHARE SINCE BOOT", COLOR_MUTED);
+        text(label_x, row_start, "SYSTEM STATE", COLOR_MUTED);
+        text(value_x, row_start, state, COLOR_GREEN);
+        text(label_x, row_start + row_step, "UPTIME", COLOR_MUTED);
+        number(value_x, row_start + row_step, uptime_seconds, COLOR_WHITE);
+        text(value_x + 96, row_start + row_step, "SECONDS (EST.)", COLOR_MUTED);
+        text(label_x, row_start + row_step * 2, "ACTIVE PROCESSES", COLOR_MUTED);
+        number(value_x, row_start + row_step * 2, snapshot->active_processes,
+               COLOR_WHITE);
+        text(label_x, row_start + row_step * 3, "FREE MANAGED MEMORY",
+             COLOR_MUTED);
+        number(value_x, row_start + row_step * 3, free_mib, COLOR_PINK);
+        text(value_x + 60, row_start + row_step * 3, "MIB", COLOR_PINK);
+        text(label_x, row_start + row_step * 4, "TOTAL MANAGED MEMORY",
+             COLOR_MUTED);
+        number(value_x, row_start + row_step * 4, total_mib, COLOR_WHITE);
+        text(value_x + 60, row_start + row_step * 4, "MIB", COLOR_MUTED);
+        text(label_x, row_start + row_step * 5,
+             "THIS PROCESS SCHEDULER TICKS", COLOR_MUTED);
+        number(value_x, row_start + row_step * 5,
+               snapshot->current_process_ticks, COLOR_WHITE);
+        text(label_x, row_start + row_step * 6,
+             "SCHEDULER SHARE SINCE BOOT", COLOR_MUTED);
         uint64_t idle_percent = 0;
         uint64_t kernel_percent = 0;
         uint64_t process_percent = 0;
         scheduler_shares(snapshot, &idle_percent, &kernel_percent,
                          &process_percent);
-        text(label_x, 466, "IDLE", COLOR_MUTED);
-        number(value_x, 466, idle_percent, COLOR_WHITE);
-        text(value_x + 44, 466, "PCT", COLOR_MUTED);
-        text(label_x, 502, "KERNEL", COLOR_MUTED);
-        number(value_x, 502, kernel_percent, COLOR_WHITE);
-        text(value_x + 44, 502, "PCT", COLOR_MUTED);
-        text(label_x, 538, "PROCESS", COLOR_MUTED);
-        number(value_x, 538, process_percent, COLOR_WHITE);
-        text(value_x + 44, 538, "PCT", COLOR_MUTED);
-        text(label_x, 580,
+        text(label_x, row_start + row_step * 7, "IDLE", COLOR_MUTED);
+        number(value_x, row_start + row_step * 7, idle_percent, COLOR_WHITE);
+        text(value_x + 44, row_start + row_step * 7, "PCT", COLOR_MUTED);
+        text(label_x, row_start + row_step * 8, "KERNEL", COLOR_MUTED);
+        number(value_x, row_start + row_step * 8, kernel_percent, COLOR_WHITE);
+        text(value_x + 44, row_start + row_step * 8, "PCT", COLOR_MUTED);
+        text(label_x, row_start + row_step * 9, "PROCESS", COLOR_MUTED);
+        number(value_x, row_start + row_step * 9, process_percent, COLOR_WHITE);
+        text(value_x + 44, row_start + row_step * 9, "PCT", COLOR_MUTED);
+        text(label_x, row_start + row_step * 10 - 12,
              "CPU SHARE USES COARSE PIT SCHEDULER SAMPLES", COLOR_AMBER);
     }
     else if (tab == TAB_DEVICES)
@@ -486,18 +513,16 @@ static void draw_page(uint32_t width, uint32_t height, uint32_t tab,
         draw_info_page(width, height, tab, snapshot);
 }
 
-static void monitor_run(int windowed)
+void heart_monitor_run(void)
 {
     HeartGuiDisplayInfo display;
     HeartOSTelemetrySnapshot snapshot = {0};
     if (!HeartGui_get_display_info(&display) || display.width < 1024 ||
-        display.height < (windowed ? 640u : 740u) ||
+        display.height < 740 ||
         HeartGui_get_telemetry(&snapshot) != 0 ||
         snapshot.version != HEARTOS_TELEMETRY_VERSION ||
         snapshot.size != sizeof(snapshot))
     {
-        if (windowed)
-            HeartGui_clear_viewport();
         return;
     }
 
@@ -576,21 +601,21 @@ static void monitor_run(int windowed)
         if (redraw)
             draw_page(display.width, display.height, selected_tab, &snapshot);
     }
-    if (windowed)
-        HeartGui_clear_viewport();
-    else
-        HeartGui_restore_console();
+    HeartGui_restore_console();
 }
 
-void heart_monitor_run(void)
+void heart_monitor_draw_in_window(uint32_t x, uint32_t y,
+                                  uint32_t width, uint32_t height,
+                                  uint32_t selected_tab)
 {
-    monitor_run(0);
-}
-
-void heart_monitor_run_in_window(uint32_t x, uint32_t y,
-                                 uint32_t width, uint32_t height)
-{
-    if (!HeartGui_set_viewport(x, y, width, height))
+    HeartOSTelemetrySnapshot snapshot = {0};
+    if (selected_tab >= TAB_COUNT ||
+        width < 1024 || height < 520 ||
+        !HeartGui_set_viewport(x, y, width, height))
         return;
-    monitor_run(1);
+    if (HeartGui_get_telemetry(&snapshot) == 0 &&
+        snapshot.version == HEARTOS_TELEMETRY_VERSION &&
+        snapshot.size == sizeof(snapshot))
+        draw_page(width, height, selected_tab, &snapshot);
+    HeartGui_clear_viewport();
 }

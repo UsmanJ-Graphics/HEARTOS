@@ -65,8 +65,12 @@ to the shell. The browser is a movable window with close/minimize controls,
 real VFS entries, and supported text-file previews. Dragging shows a lightweight
 outline and commits the window position on release to avoid redrawing the full
 desktop for every mouse event. The HeartOS Monitor shortcut opens the full
-monitor pages inside a clipped desktop window; Escape returns to the desktop
-while preserving the browser path and window state. Disk capacity reporting
+multi-page monitor in a clipped desktop window alongside the file manager.
+Tab switches window focus; arrows navigate the focused app or monitor page.
+Monitor title-bar controls hide it, and the desktop shortcut/dock can reopen it.
+Escape returns focus to the desktop while preserving both app windows and the
+browser path. On displays too narrow for the monitor's full layout, the Monitor
+opens full-screen to keep its text and panels readable. Disk capacity reporting
 and a terminal window are not implemented yet.
 
 The planned desktop direction and staged acceptance checks are in

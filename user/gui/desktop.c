@@ -436,7 +436,7 @@ static int open_selected(BrowserState* state, char* path, size_t selected)
     return 2;
 }
 
-static void draw_monitor_window(const BrowserWindow* window)
+static void draw_monitor_window(const BrowserWindow* window, uint32_t tab)
 {
     const uint32_t x = window->x;
     const uint32_t y = window->y;
@@ -447,25 +447,28 @@ static void draw_monitor_window(const BrowserWindow* window)
     rect(x + 2, y + 2, w - 4, h - 4, COLOR_PANEL);
     rect(x + 2, y + 2, w - 4, 36, COLOR_PANEL_LIGHT);
     text(x + 16, y + 13, "HEARTOS MONITOR", COLOR_TEXT);
-    text(x + 16, y + h - 26, "ESC CLOSE MONITOR", COLOR_MUTED);
+    text(x + w - 68, y + 13, "_", COLOR_MUTED);
+    rect(x + w - 42, y + 7, 30, 26, COLOR_CRIMSON);
+    text(x + w - 34, y + 13, "X", COLOR_TEXT);
+    heart_monitor_draw_in_window(x + 2, y + 38, w - 4, h - 64, tab);
 }
 
-static void run_monitor_overlay(const HeartGuiDisplayInfo* display,
-                                const BrowserState* state,
-                                const BrowserWindow* file_window,
-                                const char* path, int selected,
-                                size_t first_visible, int preview_open,
-                                const BrowserWindow* monitor_window)
+static int monitor_tab_from_point(uint32_t x, uint32_t y)
 {
-    draw_desktop(display, 1);
-    if (file_window->visible)
-        draw_file_browser(state, file_window, path, selected, first_visible,
-                          preview_open);
-    draw_monitor_window(monitor_window);
-    heart_monitor_run_in_window(monitor_window->x + 2,
-                                monitor_window->y + 38,
-                                monitor_window->width - 4,
-                                monitor_window->height - 64);
+    if (x >= 118)
+        return -1;
+    if (y >= 98 && y < 170) return 0;
+    if (y >= 178 && y < 236) return 1;
+    if (y >= 242 && y < 300) return 2;
+    if (y >= 306 && y < 364) return 3;
+    if (y >= 370 && y < 428) return 4;
+    return -1;
+}
+
+static int monitor_supports_desktop_window(const HeartGuiDisplayInfo* display)
+{
+    /* Leave the full 1024px monitor content width after window framing. */
+    return display->width >= 1268 && display->height >= 700;
 }
 
 static void run_file_browser(const HeartGuiDisplayInfo* display,
@@ -482,22 +485,26 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
     window.x = (display->width - window.width) / 2;
     window.y = 52;
     window.visible = !start_monitor;
-    monitor_window.width = display->width - 80;
-    monitor_window.height = display->height - 96;
-    monitor_window.x = 40;
-    monitor_window.y = 42;
+    monitor_window.width = display->width - 240;
+    monitor_window.height = display->height - 180;
+    monitor_window.x = display->width - monitor_window.width - 24;
+    monitor_window.y = 96;
+    monitor_window.visible = start_monitor;
     char path[HEARTOS_MAX_FILE_PATH_LENGTH + 1] = "/";
     int selected = 0;
     int desktop_selection = start_monitor ? 1 : 0;
+    uint32_t monitor_tab = 0;
     size_t first_visible = 0;
     int preview_open = 0;
-    int focus = start_monitor ? 0 : 1;
+    int focus = start_monitor ? 2 : 1;
+    uint64_t last_monitor_refresh = HeartGui_get_ticks();
     if (!load_directory(&state, path))
         return;
-
-    if (start_monitor)
-        run_monitor_overlay(display, &state, &window, path, selected,
-                            first_visible, preview_open, &monitor_window);
+    if (start_monitor && !monitor_supports_desktop_window(display))
+    {
+        heart_monitor_run();
+        return;
+    }
 
     int redraw = 1;
     for (;;)
@@ -511,14 +518,24 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
             else if ((size_t)selected >= first_visible + visible_rows)
                 first_visible = (size_t)selected - visible_rows + 1;
             draw_desktop(display, desktop_selection);
+            if (monitor_window.visible && focus != 2)
+                draw_monitor_window(&monitor_window, monitor_tab);
             if (window.visible)
                 draw_file_browser(&state, &window, path, selected, first_visible,
                                   preview_open);
+            if (monitor_window.visible && focus == 2)
+                draw_monitor_window(&monitor_window, monitor_tab);
             (void)HeartGui_set_pointer(*pointer_x, *pointer_y,
                                        *pointer_buttons);
             redraw = 0;
         }
         const uint16_t key = HeartGui_wait_key_or_tick();
+        if (monitor_window.visible &&
+            HeartGui_get_ticks() - last_monitor_refresh >= 100)
+        {
+            last_monitor_refresh = HeartGui_get_ticks();
+            redraw = 1;
+        }
         if (key == HEARTOS_KEY_ESCAPE)
         {
             if (focus != 0)
@@ -594,21 +611,35 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
             }
             else
             {
-                run_monitor_overlay(display, &state, &window, path, selected,
-                                    first_visible, preview_open,
-                                    &monitor_window);
-                focus = window.visible ? 1 : 0;
+                if (monitor_supports_desktop_window(display))
+                {
+                    monitor_window.visible = 1;
+                    focus = 2;
+                }
+                else
+                {
+                    heart_monitor_run();
+                    focus = 0;
+                }
             }
+            redraw = 1;
+        }
+        else if (focus == 2 && monitor_window.visible &&
+                 (key == HEARTOS_KEY_UP || key == HEARTOS_KEY_LEFT ||
+                  key == HEARTOS_KEY_DOWN || key == HEARTOS_KEY_RIGHT))
+        {
+            monitor_tab = (monitor_tab +
+                ((key == HEARTOS_KEY_UP || key == HEARTOS_KEY_LEFT) ? 4 : 1)) % 5;
             redraw = 1;
         }
         else if (key == '\t')
         {
             if (focus == 0)
-                focus = window.visible ? 1 : 0;
+                focus = window.visible ? 1 : monitor_window.visible ? 2 : 0;
             else if (focus == 1)
-                focus = 0;
+                focus = monitor_window.visible ? 2 : 0;
             else
-                focus = 0;
+                focus = window.visible ? 1 : 0;
             redraw = 1;
         }
 
@@ -630,7 +661,8 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                 (buttons & HEARTOS_MOUSE_BUTTON_LEFT) != 0;
             const int left_was_down =
                 (*pointer_buttons & HEARTOS_MOUSE_BUTTON_LEFT) != 0;
-            BrowserWindow* dragging_window = window.dragging ? &window : NULL;
+            BrowserWindow* dragging_window = window.dragging ? &window
+                : monitor_window.dragging ? &monitor_window : NULL;
             if (dragging_window && left_down)
             {
                 int64_t next_x = (int64_t)*pointer_x -
@@ -661,27 +693,63 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
             }
             else if (!left_down)
             {
-                if (window.dragging)
+                if (window.dragging || monitor_window.dragging)
                 {
-                    if (window.x != window.move_x ||
-                        window.y != window.move_y)
+                    BrowserWindow* moved_window = window.dragging
+                        ? &window : &monitor_window;
+                    if (moved_window->x != moved_window->move_x ||
+                        moved_window->y != moved_window->move_y)
                     {
-                        window.x = window.move_x;
-                        window.y = window.move_y;
+                        moved_window->x = moved_window->move_x;
+                        moved_window->y = moved_window->move_y;
                     }
-                    window.drag_outline_visible = 0;
+                    moved_window->drag_outline_visible = 0;
                     redraw = 1;
                 }
                 window.dragging = 0;
+                monitor_window.dragging = 0;
             }
 
             if (left_down && !left_was_down)
             {
-                const int in_window = window.visible && *pointer_x >= window.x &&
+                int in_monitor = monitor_window.visible &&
+                    *pointer_x >= monitor_window.x &&
+                    *pointer_x < monitor_window.x + monitor_window.width &&
+                    *pointer_y >= monitor_window.y &&
+                    *pointer_y < monitor_window.y + monitor_window.height;
+                int in_window = window.visible && *pointer_x >= window.x &&
                     *pointer_x < window.x + window.width &&
                     *pointer_y >= window.y &&
                     *pointer_y < window.y + window.height;
-                if (in_window && *pointer_y < window.y + 36)
+                if (focus == 2 && in_monitor)
+                    in_window = 0;
+                else if (focus == 1 && in_window)
+                    in_monitor = 0;
+                if (in_monitor && *pointer_y < monitor_window.y + 36)
+                {
+                    focus = 2;
+                    redraw = 1;
+                    const uint32_t relative_x = *pointer_x - monitor_window.x;
+                    if (relative_x >= monitor_window.width - 42 ||
+                        relative_x >= monitor_window.width - 78)
+                    {
+                        monitor_window.visible = 0;
+                        focus = 0;
+                    }
+                    else
+                    {
+                        monitor_window.dragging = 1;
+                        monitor_window.drag_x = *pointer_x - monitor_window.x;
+                        monitor_window.drag_y = *pointer_y - monitor_window.y;
+                        monitor_window.move_x = monitor_window.x;
+                        monitor_window.move_y = monitor_window.y;
+                        monitor_window.drag_outline_visible = 1;
+                        draw_drag_outline(monitor_window.x, monitor_window.y,
+                            monitor_window.width, monitor_window.height,
+                            COLOR_PINK);
+                    }
+                }
+                else if (in_window && *pointer_y < window.y + 36)
                 {
                     focus = 1;
                     redraw = 1;
@@ -761,12 +829,29 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                         redraw = 1;
                     }
                 }
+                else if (in_monitor)
+                {
+                    focus = 2;
+                    const int clicked_tab = monitor_tab_from_point(
+                        *pointer_x - (monitor_window.x + 2),
+                        *pointer_y - (monitor_window.y + 38));
+                    if (clicked_tab >= 0)
+                        monitor_tab = (uint32_t)clicked_tab;
+                    redraw = 1;
+                }
                 else if (*pointer_y >= 270 && *pointer_y < 378 &&
                          *pointer_x < 220)
                 {
-                    run_monitor_overlay(display, &state, &window, path,
-                        selected, first_visible, preview_open, &monitor_window);
-                    focus = window.visible ? 1 : 0;
+                    if (monitor_supports_desktop_window(display))
+                    {
+                        monitor_window.visible = 1;
+                        focus = 2;
+                    }
+                    else
+                    {
+                        heart_monitor_run();
+                        focus = 0;
+                    }
                     redraw = 1;
                 }
                 else if ((*pointer_y >= 148 && *pointer_y < 250 &&
@@ -781,9 +866,16 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                 else if (*pointer_y > display->height - 140 &&
                          *pointer_x >= 270 && *pointer_x < 390)
                 {
-                    run_monitor_overlay(display, &state, &window, path,
-                        selected, first_visible, preview_open, &monitor_window);
-                    focus = window.visible ? 1 : 0;
+                    if (monitor_supports_desktop_window(display))
+                    {
+                        monitor_window.visible = 1;
+                        focus = 2;
+                    }
+                    else
+                    {
+                        heart_monitor_run();
+                        focus = 0;
+                    }
                     redraw = 1;
                 }
             }
