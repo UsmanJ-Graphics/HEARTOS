@@ -61,9 +61,10 @@ those limits clear.
    commands and output scrolling redraw only the Terminal window. The live
    prompt has a separated, shaded input row and uses the renderer's actual
    12-pixel cell width. The desktop now has a Settings page with a session-only
-   dock-motion toggle and live display metrics. Lightweight open/close
-   transitions and broader visual refinement remain after further QEMU cost
-   and responsiveness checks.
+   dock-motion toggle and live display metrics. Opening, minimizing, and
+   closing windows now pulse only the affected border over 120 ms from PIT
+   ticks, without blocking the event loop. QEMU verification of these latest
+   settings and transition changes remains; broader visual refinement is next.
 
 ## First desktop acceptance checks
 

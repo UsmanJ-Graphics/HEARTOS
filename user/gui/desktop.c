@@ -414,6 +414,56 @@ typedef struct
     int visible;
 } BrowserWindow;
 
+enum
+{
+    WINDOW_TRANSITION_DURATION_TICKS = 12,
+    WINDOW_TRANSITION_PHASE_TICKS = 2,
+    WINDOW_TRANSITION_PHASE_COUNT = 6
+};
+
+typedef struct
+{
+    uint32_t x;
+    uint32_t y;
+    uint32_t width;
+    uint32_t height;
+    uint32_t ticks_remaining;
+    uint8_t phase;
+    int opening;
+    int active;
+} WindowTransition;
+
+static void begin_window_transition(WindowTransition* transition,
+                                    const BrowserWindow* window, int opening)
+{
+    transition->x = window->x;
+    transition->y = window->y;
+    transition->width = window->width;
+    transition->height = window->height;
+    transition->ticks_remaining = WINDOW_TRANSITION_DURATION_TICKS;
+    transition->phase = 0;
+    transition->opening = opening;
+    transition->active = 1;
+}
+
+static void draw_window_transition(const WindowTransition* transition)
+{
+    if (!transition->active)
+        return;
+    static const uint32_t opening_colors[WINDOW_TRANSITION_PHASE_COUNT] =
+        {COLOR_CRIMSON, COLOR_RED, COLOR_PINK, COLOR_RED, COLOR_PINK,
+         COLOR_RED};
+    static const uint32_t closing_colors[WINDOW_TRANSITION_PHASE_COUNT] =
+        {COLOR_PINK, COLOR_RED, COLOR_PINK, COLOR_RED, COLOR_CRIMSON,
+         COLOR_PANEL};
+    const uint8_t phase = transition->phase < WINDOW_TRANSITION_PHASE_COUNT
+        ? transition->phase : WINDOW_TRANSITION_PHASE_COUNT - 1;
+    draw_drag_outline(transition->x, transition->y, transition->width,
+                      transition->height,
+                      transition->opening ? opening_colors[phase]
+                                          : closing_colors[phase]);
+}
+
 static int next_window_focus(int current, int files_visible,
                              int monitor_visible, int terminal_visible)
 {
@@ -1046,6 +1096,7 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
     BrowserWindow window = {0};
     BrowserWindow monitor_window = {0};
     BrowserWindow terminal_window = {0};
+    WindowTransition window_transition = {0};
     window.width = display->width > 1000
         ? display->width - 320 : display->width - 180;
     window.height = display->height - 170;
@@ -1070,6 +1121,12 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
         terminal_window.x = 24;
         terminal_window.y = 52;
     }
+    if (start_app == 0)
+        begin_window_transition(&window_transition, &window, 1);
+    else if (start_app == 1 && monitor_supports_desktop_window(display))
+        begin_window_transition(&window_transition, &monitor_window, 1);
+    else if (start_app == 2)
+        begin_window_transition(&window_transition, &terminal_window, 1);
     char path[HEARTOS_MAX_FILE_PATH_LENGTH + 1] = "/";
     int selected = 0;
     int desktop_selection = start_app == 1 ? 1 : start_app == 2 ? 2 : 0;
@@ -1121,6 +1178,7 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
             draw_desktop_dock(display, focus, dock_pulse_phase,
                               desktop_motion_enabled &&
                                   dock_pulse_remaining != 0);
+            draw_window_transition(&window_transition);
             (void)HeartGui_set_pointer(*pointer_x, *pointer_y,
                                        *pointer_buttons);
             redraw = 0;
@@ -1136,6 +1194,7 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
             draw_desktop_dock(display, focus, dock_pulse_phase,
                               desktop_motion_enabled &&
                                   dock_pulse_remaining != 0);
+            draw_window_transition(&window_transition);
             (void)HeartGui_set_pointer(*pointer_x, *pointer_y,
                                        *pointer_buttons);
             redraw_terminal_only = 0;
@@ -1163,6 +1222,26 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                 draw_desktop_dock(display, focus, dock_pulse_phase,
                                   desktop_motion_enabled &&
                                       dock_pulse_remaining != 0);
+                (void)HeartGui_set_pointer(*pointer_x, *pointer_y,
+                                           *pointer_buttons);
+            }
+        }
+        if (key == 0 && window_transition.active)
+        {
+            --window_transition.ticks_remaining;
+            if (window_transition.ticks_remaining == 0)
+            {
+                window_transition.active = 0;
+                redraw = 1;
+            }
+            else if (window_transition.ticks_remaining %
+                         WINDOW_TRANSITION_PHASE_TICKS == 0)
+            {
+                const uint32_t elapsed = WINDOW_TRANSITION_DURATION_TICKS -
+                                         window_transition.ticks_remaining;
+                window_transition.phase = (uint8_t)(elapsed /
+                    WINDOW_TRANSITION_PHASE_TICKS);
+                draw_window_transition(&window_transition);
                 (void)HeartGui_set_pointer(*pointer_x, *pointer_y,
                                            *pointer_buttons);
             }
@@ -1245,12 +1324,15 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
             {
                 window.visible = 1;
                 focus = 1;
+                begin_window_transition(&window_transition, &window, 1);
             }
             else if (desktop_selection == 2)
             {
                 terminal_initialize_if_empty(&desktop_terminal);
                 terminal_window.visible = 1;
                 focus = 3;
+                begin_window_transition(&window_transition,
+                                        &terminal_window, 1);
             }
             else if (desktop_selection == 3)
             {
@@ -1264,6 +1346,8 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                 {
                     monitor_window.visible = 1;
                     focus = 2;
+                    begin_window_transition(&window_transition,
+                                            &monitor_window, 1);
                 }
                 else
                 {
@@ -1381,12 +1465,16 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                         window.visible = 1;
                         desktop_selection = 0;
                         focus = 1;
+                        begin_window_transition(&window_transition,
+                                                &window, 1);
                     }
                     else if (*pointer_x < 390)
                     {
                         monitor_window.visible = 1;
                         desktop_selection = 1;
                         focus = 2;
+                        begin_window_transition(&window_transition,
+                                                &monitor_window, 1);
                     }
                     else
                     {
@@ -1394,6 +1482,8 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                         terminal_window.visible = 1;
                         desktop_selection = 2;
                         focus = 3;
+                        begin_window_transition(&window_transition,
+                                                &terminal_window, 1);
                     }
                     redraw = 1;
                     *pointer_buttons = buttons;
@@ -1442,6 +1532,8 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                         *pointer_x - terminal_window.x;
                     if (relative_x >= terminal_window.width - 42)
                     {
+                        begin_window_transition(&window_transition,
+                                                &terminal_window, 0);
                         terminal_window.visible = 0;
                         desktop_terminal = (TerminalState){0};
                         focus = next_window_focus(3, window.visible,
@@ -1449,6 +1541,8 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                     }
                     else if (relative_x >= terminal_window.width - 78)
                     {
+                        begin_window_transition(&window_transition,
+                                                &terminal_window, 0);
                         terminal_window.visible = 0;
                         focus = next_window_focus(3, window.visible,
                             monitor_window.visible, terminal_window.visible);
@@ -1476,6 +1570,8 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                     const uint32_t relative_x = *pointer_x - monitor_window.x;
                     if (relative_x >= monitor_window.width - 42)
                     {
+                        begin_window_transition(&window_transition,
+                                                &monitor_window, 0);
                         monitor_window.visible = 0;
                         monitor_tab = 0;
                         focus = next_window_focus(2, window.visible,
@@ -1483,6 +1579,8 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                     }
                     else if (relative_x >= monitor_window.width - 78)
                     {
+                        begin_window_transition(&window_transition,
+                                                &monitor_window, 0);
                         monitor_window.visible = 0;
                         focus = next_window_focus(2, window.visible,
                             monitor_window.visible, terminal_window.visible);
@@ -1507,6 +1605,8 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                     const uint32_t relative_x = *pointer_x - window.x;
                     if (relative_x >= window.width - 42)
                     {
+                        begin_window_transition(&window_transition,
+                                                &window, 0);
                         window.visible = 0;
                         copy_text(path, "/", sizeof(path));
                         selected = 0;
@@ -1519,6 +1619,8 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                     }
                     else if (relative_x >= window.width - 78)
                     {
+                        begin_window_transition(&window_transition,
+                                                &window, 0);
                         window.visible = 0;
                         focus = next_window_focus(1, window.visible,
                             monitor_window.visible, terminal_window.visible);
@@ -1638,6 +1740,8 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                         {
                             window.visible = 1;
                             focus = 1;
+                            begin_window_transition(&window_transition,
+                                                    &window, 1);
                         }
                         else if (tile == 1)
                         {
@@ -1645,6 +1749,8 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                             {
                                 monitor_window.visible = 1;
                                 focus = 2;
+                                begin_window_transition(&window_transition,
+                                                        &monitor_window, 1);
                             }
                             else
                             {
@@ -1657,6 +1763,8 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                             terminal_initialize_if_empty(&desktop_terminal);
                             terminal_window.visible = 1;
                             focus = 3;
+                            begin_window_transition(&window_transition,
+                                                    &terminal_window, 1);
                         }
                         else
                         {
