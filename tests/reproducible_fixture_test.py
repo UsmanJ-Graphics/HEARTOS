@@ -68,8 +68,8 @@ def memory_fixture_import_calls(path: pathlib.Path):
     image = path.read_bytes()
     text = image[0x200:0x400]
     expected_targets = {
-        0x2080 + index * 8
-        for index in range(6)
+        0x20A0 + index * 8
+        for index in range(9)
     }
     calls = []
     for offset in range(len(text) - 5):
@@ -81,7 +81,8 @@ def memory_fixture_import_calls(path: pathlib.Path):
             return False
         calls.append(target)
     expected_calls = [
-        0x2080, 0x2088, 0x2090, 0x2098, 0x20A0, 0x20A8, 0x20A8
+        0x20A0, 0x20A8, 0x20B0, 0x20C0, 0x20C8, 0x20D0,
+        0x20B8, 0x20D8, 0x20E0, 0x20E0
     ]
     return sorted(calls) == sorted(expected_calls)
 

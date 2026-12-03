@@ -80,12 +80,17 @@ use a bounded search for a free 64 KiB-aligned image base.
 
 The current `KERNEL32.dll` shim supports `ExitProcess`, `GetStdHandle`,
 `WriteFile`, `WriteConsoleA`, `GetLastError`, `VirtualAlloc`, `VirtualFree`,
-`GetProcessHeap`, `HeapAlloc`, and `HeapFree`. The memory bridge supports only
+`GetProcessHeap`, `HeapAlloc`, `HeapFree`, `CreateFileA`, `ReadFile`, and
+`CloseHandle`. File access is limited to opening existing files with
+`GENERIC_READ`, synchronous reads of up to the kernel's 256-byte syscall limit,
+and closing the process-private descriptor. File creation, writes, wide-character
+paths, overlapped I/O, and directory APIs are unsupported. The memory bridge supports only
 read/write committed allocations, a single process heap handle, up to 16 MiB
 per allocation, page-granularity heap blocks, and release of whole allocations
 by their original base address. Allocation pages are zeroed and reclaimed on
 process exit. The deterministic `MEMTEST.EXE` fixture checks allocation,
-zero-fill, memory access, freeing, console output, and process exit. This is a
+zero-fill, memory access, freeing, opening and reading `HELLO.TXT`, closing the
+file, console output, and process exit. This is a
 narrow compatibility slice: DLL loading, CRT imports,
 threads, file APIs, GUI APIs, graphics, and most Win32 behavior remain
 unsupported, so this does not imply broad Windows application compatibility.

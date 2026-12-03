@@ -151,7 +151,7 @@ int main(int argc, char** argv)
     }
     Process::PE64::ImagePlan memory_plan{};
     if (!Process::PE64::inspect(image, image_size, &memory_plan) ||
-        memory_plan.import_count != 6 ||
+        memory_plan.import_count != 9 ||
         !Process::PE64::materialize(image, image_size, &memory_plan,
                                     mapped_image, sizeof(mapped_image)) ||
         !Process::PE64::bind_imports(mapped_image, sizeof(mapped_image),
@@ -162,20 +162,24 @@ int main(int argc, char** argv)
     }
     const char* memory_imports[] = {
         "GetProcessHeap", "HeapAlloc", "HeapFree", "GetStdHandle",
-        "WriteFile", "ExitProcess"
+        "CreateFileA", "ReadFile", "CloseHandle", "WriteFile",
+        "ExitProcess"
     };
     const uint32_t memory_stub_offsets[] = {
         Process::WinAPI::GET_PROCESS_HEAP_OFFSET,
         Process::WinAPI::HEAP_ALLOC_OFFSET,
         Process::WinAPI::HEAP_FREE_OFFSET,
         Process::WinAPI::GET_STD_HANDLE_OFFSET,
+        Process::WinAPI::CREATE_FILE_A_OFFSET,
+        Process::WinAPI::READ_FILE_OFFSET,
+        Process::WinAPI::CLOSE_HANDLE_OFFSET,
         Process::WinAPI::WRITE_FILE_OFFSET,
         Process::WinAPI::EXIT_PROCESS_OFFSET
     };
-    for (size_t index = 0; index < 6; ++index)
+    for (size_t index = 0; index < 9; ++index)
     {
         uint64_t bound_address = 0;
-        memcpy(&bound_address, mapped_image + 0x2080 + index * sizeof(uint64_t),
+        memcpy(&bound_address, mapped_image + 0x20A0 + index * sizeof(uint64_t),
                sizeof(bound_address));
         if (strcmp(memory_plan.imports[index].name, memory_imports[index]) != 0 ||
             bound_address != 0x140003000ULL + memory_stub_offsets[index])
@@ -185,6 +189,6 @@ int main(int argc, char** argv)
         }
     }
 
-    std::cout << "PASS: FAT32 VFS loads ELF and PE fixtures; console and memory APIs bind to the Win64 shim\n";
+    std::cout << "PASS: FAT32 VFS loads ELF and PE fixtures; console, memory, and read-only file APIs bind to the Win64 shim\n";
     return 0;
 }

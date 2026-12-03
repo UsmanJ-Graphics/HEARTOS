@@ -69,6 +69,30 @@ int main()
         std::fputs("FAIL: resolve bounded HeapFree import\n", stderr);
         return 1;
     }
+    std::memcpy(import.name, "CreateFileA", 12);
+    if (!Process::WinAPI::resolve_import(module, import, 0x50000000,
+                                         &address) ||
+        address != 0x50000000 + Process::WinAPI::CREATE_FILE_A_OFFSET)
+    {
+        std::fputs("FAIL: resolve read-only CreateFileA import\n", stderr);
+        return 1;
+    }
+    std::memcpy(import.name, "ReadFile", 9);
+    if (!Process::WinAPI::resolve_import(module, import, 0x50000000,
+                                         &address) ||
+        address != 0x50000000 + Process::WinAPI::READ_FILE_OFFSET)
+    {
+        std::fputs("FAIL: resolve bounded ReadFile import\n", stderr);
+        return 1;
+    }
+    std::memcpy(import.name, "CloseHandle", 12);
+    if (!Process::WinAPI::resolve_import(module, import, 0x50000000,
+                                         &address) ||
+        address != 0x50000000 + Process::WinAPI::CLOSE_HANDLE_OFFSET)
+    {
+        std::fputs("FAIL: resolve CloseHandle import\n", stderr);
+        return 1;
+    }
 
     std::memcpy(import.name, "CreateFileW", 12);
     if (Process::WinAPI::resolve_import(module, import, 0x50000000,
@@ -124,6 +148,14 @@ int main()
         page[Process::WinAPI::HEAP_FREE_OFFSET] != 0x83 ||
         page[Process::WinAPI::HEAP_FREE_OFFSET + 12] != 0xB8 ||
         page[Process::WinAPI::HEAP_FREE_OFFSET + 17] != 0xCD ||
+        page[Process::WinAPI::CREATE_FILE_A_OFFSET] != 0x57 ||
+        page[Process::WinAPI::CREATE_FILE_A_OFFSET + 33] != 0xB8 ||
+        page[Process::WinAPI::CREATE_FILE_A_OFFSET + 38] != 0xCD ||
+        page[Process::WinAPI::READ_FILE_OFFSET] != 0x48 ||
+        page[Process::WinAPI::READ_FILE_OFFSET + 19] != 0xB8 ||
+        page[Process::WinAPI::READ_FILE_OFFSET + 24] != 0xCD ||
+        page[Process::WinAPI::CLOSE_HANDLE_OFFSET] != 0x57 ||
+        page[Process::WinAPI::CLOSE_HANDLE_OFFSET + 9] != 0xCD ||
         page[Process::WinAPI::RETURN_TO_EXIT_OFFSET] != 0x89 ||
         page[Process::WinAPI::RETURN_TO_EXIT_OFFSET + 2] != 0xE9 ||
         page[Process::WinAPI::RETURN_TO_EXIT_OFFSET + 3] != 0xA9 ||
@@ -133,6 +165,6 @@ int main()
         return 1;
     }
 
-    std::puts("PASS: bounded KERNEL32 console, process, and memory API stubs");
+    std::puts("PASS: bounded KERNEL32 console, process, memory, and read-only file API stubs");
     return 0;
 }

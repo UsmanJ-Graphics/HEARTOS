@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a deterministic PE32+ fixture for HeartOS's bounded memory APIs."""
+"""Build a PE32+ fixture for HeartOS's bounded memory and file APIs."""
 
 import pathlib
 import struct
@@ -80,10 +80,35 @@ def main() -> None:
     call_import("HeapFree")
     emit(b"\x84\xC0")                         # test free result
     branches["free_failed"] = emit(b"\x0F\x84\x00\x00\x00\x00")
+    emit(b"\x48\x8D\x0D\x00\x00\x00\x00")  # rcx = path
+    lea_path = len(code) - 7
+    emit(b"\xBA\x00\x00\x00\x80")         # GENERIC_READ
+    emit(b"\x45\x31\xC0")                   # share = 0
+    emit(b"\x45\x31\xC9")                   # security attrs = NULL
+    emit(b"\xC7\x44\x24\x20\x03\x00\x00\x00") # OPEN_EXISTING
+    call_import("CreateFileA")
+    emit(b"\x48\x85\xC0")                   # test handle
+    branches["open_failed"] = emit(b"\x0F\x88\x00\x00\x00\x00")
+    emit(b"\x48\x89\x44\x24\x30")         # save handle
+    emit(b"\x48\x8B\x4C\x24\x30")         # rcx = handle
+    emit(b"\x48\x8D\x54\x24\x20")         # rdx = local read buffer
+    emit(b"\x41\xB8\x05\x00\x00\x00")   # request five bytes
+    emit(b"\x4C\x8D\x4C\x24\x28")         # r9 = bytes-read output
+    call_import("ReadFile")
+    emit(b"\x84\xC0")                       # test BOOL
+    branches["read_failed"] = emit(b"\x0F\x84\x00\x00\x00\x00")
+    emit(b"\x83\x7C\x24\x28\x05")         # got five bytes?
+    branches["short_read"] = emit(b"\x0F\x85\x00\x00\x00\x00")
+    emit(b"\x80\x7C\x24\x20\x48")         # first byte is H?
+    branches["wrong_data"] = emit(b"\x0F\x85\x00\x00\x00\x00")
+    emit(b"\x48\x8B\x4C\x24\x30")         # rcx = handle
+    call_import("CloseHandle")
+    emit(b"\x84\xC0")                       # test BOOL
+    branches["close_failed"] = emit(b"\x0F\x84\x00\x00\x00\x00")
     emit(b"\xB9\xF5\xFF\xFF\xFF")           # stdout handle request
     call_import("GetStdHandle")
     emit(b"\x48\x89\xC1")                     # rcx = stdout
-    message = b"Win64 memory APIs passed.\r\n"
+    message = b"Win64 memory/file APIs passed.\r\n"
     lea_message = emit(b"\x48\x8D\x15\x00\x00\x00\x00")
     emit(b"\x41\xB8" + struct.pack("<I", len(message)))
     emit(b"\x4C\x8D\x4C\x24\x28")           # r9 = bytes written
@@ -99,6 +124,10 @@ def main() -> None:
     emit(b"\x0F\x0B")
     message_rva = 0x1000 + len(code)
     code.extend(message)
+    path_rva = 0x1000 + len(code)
+    code.extend(b"HELLO.TXT\0")
+    if len(code) > 0x200:
+        raise SystemExit("MEMTEST.EXE code and data exceed the .text section")
 
     def patch_rel32(instruction: int, displacement_offset: int,
                     instruction_length: int, target_rva: int) -> None:
@@ -106,13 +135,16 @@ def main() -> None:
         struct.pack_into("<i", code, instruction + displacement_offset,
                          displacement)
 
-    for label in ("alloc_failed", "not_zeroed", "free_failed"):
+    for label in ("alloc_failed", "not_zeroed", "free_failed", "open_failed",
+                  "read_failed", "short_read", "wrong_data", "close_failed"):
         patch_rel32(branches[label], 2, 6, 0x1000 + failure)
     patch_rel32(lea_message, 3, 7, message_rva)
+    patch_rel32(lea_path, 3, 7, path_rva)
 
     names = ("GetProcessHeap", "HeapAlloc", "HeapFree", "GetStdHandle",
-             "WriteFile", "ExitProcess")
-    iat_rvas = {name: 0x2080 + index * 8
+             "CreateFileA", "ReadFile", "CloseHandle", "WriteFile",
+             "ExitProcess")
+    iat_rvas = {name: 0x20A0 + index * 8
                 for index, name in enumerate(names)}
     for name, instructions in iat_calls.items():
         for instruction in instructions:
@@ -121,23 +153,23 @@ def main() -> None:
 
     idata_file = 0x400
     struct.pack_into("<IIIII", output, idata_file,
-                     0x2040, 0, 0, 0x20C0, 0x2080)
+                     0x2040, 0, 0, 0x21C0, 0x20A0)
     name_rvas = {}
-    name_cursor = 0x20D0
+    name_cursor = 0x21D0
     for name in names:
         name_rvas[name] = name_cursor
         name_cursor += 2 + len(name) + 1
     for index, name in enumerate(names):
         struct.pack_into("<Q", output, idata_file + 0x40 + index * 8,
                          name_rvas[name])
-        struct.pack_into("<Q", output, idata_file + 0x80 + index * 8,
+        struct.pack_into("<Q", output, idata_file + 0xA0 + index * 8,
                          name_rvas[name])
         file_offset = idata_file + name_rvas[name] - 0x2000
         struct.pack_into("<H", output, file_offset, 0)
         output[file_offset + 2:file_offset + 2 + len(name) + 1] = (
             name.encode("ascii") + b"\0"
         )
-    output[idata_file + 0xC0:idata_file + 0xC0 + 13] = b"KERNEL32.dll\0"
+    output[idata_file + 0x1C0:idata_file + 0x1C0 + 13] = b"KERNEL32.dll\0"
 
     path = pathlib.Path(sys.argv[1])
     path.parent.mkdir(parents=True, exist_ok=True)

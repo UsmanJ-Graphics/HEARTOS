@@ -78,6 +78,12 @@ namespace WinAPI
             offset = HEAP_ALLOC_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "HeapFree"))
             offset = HEAP_FREE_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "CreateFileA"))
+            offset = CREATE_FILE_A_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "ReadFile"))
+            offset = READ_FILE_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "CloseHandle"))
+            offset = CLOSE_HANDLE_OFFSET;
         else
         {
             if (error)
@@ -194,6 +200,61 @@ namespace WinAPI
             0xC3,                                     // ret
             0x31, 0xC0, 0xC3                         // .failure
         };
+        /* CreateFileA: existing files with GENERIC_READ only. */
+        static const uint8_t create_file_a[] = {
+            0x57,                                     // preserve Win64 nonvolatile rdi
+            0x56,                                     // preserve Win64 nonvolatile rsi
+            0x81, 0xFA, 0x00, 0x00, 0x00, 0x80,     // cmp edx,GENERIC_READ
+            0x75, 0x26,                               // jne .failure
+            0x4D, 0x85, 0xC9,                         // test r9,r9 (security attrs)
+            0x75, 0x21,                               // jne .failure
+            0x81, 0x7C, 0x24, 0x38, 0x03, 0, 0, 0, // cmp [rsp+38],OPEN_EXISTING
+            0x75, 0x17,                               // jne .failure
+            0x48, 0x89, 0xCF,                         // mov rdi,rcx
+            0xBE, 0x01, 0, 0, 0,                     // mov esi,READ
+            0xB8, 0x07, 0, 0, 0,                     // mov eax,OPEN_FILE
+            0xCD, 0x80,                               // int 0x80
+            0x48, 0x85, 0xC0,                         // test rax,rax
+            0x78, 0x03,                               // js .failure
+            0x5E, 0x5F,                               // pop rsi; pop rdi
+            0xC3,                                     // ret
+            0x5E, 0x5F,                               // .failure: restore rsi/rdi
+            0x48, 0xC7, 0xC0, 0xFF, 0xFF, 0xFF, 0xFF,// .failure: -1
+            0xC3
+        };
+        /* ReadFile(handle,buffer,size,bytesRead,NULL) -> READ_FILE syscall. */
+        static const uint8_t read_file[] = {
+            0x48, 0x83, 0x7C, 0x24, 0x28, 0x00,   // reject OVERLAPPED
+            0x75, 0x27,                               // jne .failure
+            0x57,                                     // preserve Win64 nonvolatile rdi
+            0x56,                                     // preserve Win64 nonvolatile rsi
+            0x48, 0x89, 0xCF,                         // mov rdi,rcx (handle)
+            0x48, 0x89, 0xD6,                         // mov rsi,rdx (buffer)
+            0x4C, 0x89, 0xC2,                         // mov rdx,r8 (length)
+            0xB8, 0x08, 0, 0, 0,                     // mov eax,READ_FILE
+            0xCD, 0x80,                               // int 0x80
+            0x48, 0x85, 0xC0,                         // test rax,rax
+            0x78, 0x10,                               // js .failure
+            0x4D, 0x85, 0xC9,                         // test r9,r9
+            0x74, 0x03,                               // jz .no_count
+            0x41, 0x89, 0x01,                         // mov [r9],eax
+            0xB8, 0x01, 0, 0, 0,                     // .no_count: TRUE
+            0x5E, 0x5F, 0xC3,                         // pop rsi; pop rdi; ret
+            0x31, 0xC0,                               // .failure: FALSE
+            0x5E, 0x5F, 0xC3
+        };
+        /* CloseHandle(handle) -> process-private CLOSE_FILE descriptor. */
+        static const uint8_t close_handle[] = {
+            0x57,                                     // preserve Win64 nonvolatile rdi
+            0x48, 0x89, 0xCF,                         // mov rdi,rcx
+            0xB8, 0x0B, 0, 0, 0,                     // mov eax,CLOSE_FILE
+            0xCD, 0x80,                               // int 0x80
+            0x48, 0x85, 0xC0,                         // test rax,rax
+            0x0F, 0x94, 0xC0,                         // sete al
+            0x0F, 0xB6, 0xC0,                         // movzx eax,al
+            0x5F,                                     // pop rdi
+            0xC3
+        };
         /* PE entrypoint return trampoline forwards EAX to ExitProcess. */
         static const uint8_t return_to_exit[] = {
             0x89, 0xC1,                               // mov ecx, eax
@@ -218,6 +279,11 @@ namespace WinAPI
                   sizeof(heap_alloc));
         copy_code(page, HEAP_FREE_OFFSET, heap_free,
                   sizeof(heap_free));
+        copy_code(page, CREATE_FILE_A_OFFSET, create_file_a,
+                  sizeof(create_file_a));
+        copy_code(page, READ_FILE_OFFSET, read_file, sizeof(read_file));
+        copy_code(page, CLOSE_HANDLE_OFFSET, close_handle,
+                  sizeof(close_handle));
         copy_code(page, RETURN_TO_EXIT_OFFSET, return_to_exit,
                   sizeof(return_to_exit));
         return true;
