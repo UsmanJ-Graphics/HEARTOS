@@ -26,9 +26,8 @@ namespace
     bool transparent_text = false;
     uint32_t framebuffer_format = HEARTOS_PIXEL_BGR_RESERVED8;
     HeartOSPixelMask framebuffer_mask{};
-    constexpr uint32_t GOP_FONT_SCALE = 2;
-    constexpr uint32_t GOP_CELL_WIDTH = 6 * GOP_FONT_SCALE;
-    constexpr uint32_t GOP_CELL_HEIGHT = 8 * GOP_FONT_SCALE;
+    constexpr uint32_t GOP_CELL_WIDTH = HEARTOS_GUI_CELL_WIDTH;
+    constexpr uint32_t GOP_CELL_HEIGHT = HEARTOS_GUI_CELL_HEIGHT;
     constexpr uint64_t GOP_HISTORY_LINES = 512;
     constexpr uint32_t GOP_HISTORY_COLUMNS = 256;
     char gop_history[GOP_HISTORY_LINES][GOP_HISTORY_COLUMNS];
@@ -508,15 +507,17 @@ namespace
         for (uint32_t x = 0; x < 5 && x0 + x < fb_width; ++x)
             for (uint32_t y = 0; y < 7 && y0 + y < fb_height; ++y)
                 if (glyphs[index][x] & (1u << y))
-                    for (uint32_t scale_y = 0; scale_y < GOP_FONT_SCALE;
+                    for (uint32_t scale_y = 0;
+                         scale_y < HEARTOS_GUI_FONT_SCALE;
                          ++scale_y)
-                        for (uint32_t scale_x = 0; scale_x < GOP_FONT_SCALE;
+                        for (uint32_t scale_x = 0;
+                             scale_x < HEARTOS_GUI_FONT_SCALE;
                              ++scale_x)
                         {
                             const uint32_t pixel_x =
-                                x0 + x * GOP_FONT_SCALE + scale_x;
+                                x0 + x * HEARTOS_GUI_FONT_SCALE + scale_x;
                             const uint32_t pixel_y =
-                                y0 + y * GOP_FONT_SCALE + scale_y;
+                                y0 + y * HEARTOS_GUI_FONT_SCALE + scale_y;
                             if (pixel_x < fb_width && pixel_y < fb_height)
                                 framebuffer[(uint64_t)pixel_y * fb_pitch + pixel_x] =
                                     foreground_pixel;

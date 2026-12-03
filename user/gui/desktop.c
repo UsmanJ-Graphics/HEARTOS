@@ -363,7 +363,7 @@ static uint32_t terminal_visible_rows(const BrowserWindow* window)
 static uint32_t terminal_columns(const BrowserWindow* window)
 {
     const uint32_t content_width = window->width - 6;
-    uint32_t columns = (content_width - 24) / 8;
+    uint32_t columns = (content_width - 24) / HEARTOS_GUI_CELL_WIDTH;
     if (columns > 144) columns = 144;
     return columns == 0 ? 1 : columns;
 }
@@ -504,7 +504,7 @@ static void draw_terminal_window(const TerminalState* state,
 
     const uint32_t output_x = 12;
     const uint32_t output_y = 14;
-    const uint32_t line_height = 18;
+    const uint32_t line_height = HEARTOS_GUI_CELL_HEIGHT + 2;
     const uint32_t input_y = content_height > 30
         ? content_height - 26 : 4;
     const uint32_t max_rows = terminal_visible_rows(window);
@@ -564,9 +564,11 @@ static void draw_terminal_window(const TerminalState* state,
     rect(0, input_y - 8, content_width, 1, COLOR_RED);
     rect(0, input_y - 4, content_width, 22, COLOR_PANEL_LIGHT);
     text(output_x, input_y, prompt, COLOR_PINK);
-    text(output_x + (uint32_t)prompt_length * 8, input_y, state->line,
+    text(output_x + (uint32_t)prompt_length * HEARTOS_GUI_CELL_WIDTH,
+         input_y, state->line,
          COLOR_TEXT);
-    text(output_x + (uint32_t)(prompt_length + state->cursor) * 8,
+    text(output_x + (uint32_t)(prompt_length + state->cursor) *
+             HEARTOS_GUI_CELL_WIDTH,
          input_y, "|", COLOR_RED);
     HeartGui_clear_viewport();
 }
@@ -588,9 +590,11 @@ static void draw_terminal_input(const TerminalState* state,
     char prompt[HEARTOS_MAX_FILE_PATH_LENGTH + 32];
     const size_t prompt_length = heart_shell_gui_prompt(prompt, sizeof(prompt));
     text(output_x, input_y, prompt, COLOR_PINK);
-    text(output_x + (uint32_t)prompt_length * 8, input_y, state->line,
+    text(output_x + (uint32_t)prompt_length * HEARTOS_GUI_CELL_WIDTH,
+         input_y, state->line,
          COLOR_TEXT);
-    text(output_x + (uint32_t)(prompt_length + state->cursor) * 8,
+    text(output_x + (uint32_t)(prompt_length + state->cursor) *
+             HEARTOS_GUI_CELL_WIDTH,
          input_y, "|", COLOR_RED);
     HeartGui_clear_viewport();
 }
