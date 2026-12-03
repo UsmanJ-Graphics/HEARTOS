@@ -41,7 +41,10 @@ those limits clear.
 
 1. **Desktop and window manager:** use the current ring-3 surface/compositor
    foundation to draw a desktop panel, dock, focus order, and movable windows.
-   Add pointer hit testing and keyboard window navigation.
+   Pointer hit testing and Tab cycling across visible windows are implemented;
+   focused windows have a distinct border. The dock draws above app windows
+   and stays clickable. Minimize hides and preserves app state for dock
+   restore, while close hides and resets the app's window state.
 2. **Real file manager:** query VFS paths and device state through bounded
    syscalls; show `/`, nested folders, and the actual mounted test volume. Add
    directory navigation and supported text-file viewing. Do not invent a Home
@@ -62,6 +65,9 @@ those limits clear.
   moved, and closed with mouse and keyboard. The Terminal runs real HeartShell
   commands and keeps the shell's current directory and session name. Page
   Up/Down scrolls terminal output without taking away Up/Down shell history.
+  Tab cycles only through visible app windows; minimizing preserves window
+  state for restore, closing resets that app window, and focus transfers when
+  an app is hidden. The dock remains mouse accessible while windows are open.
 - File Manager lists entries returned by VFS, navigates nested directories,
   and opens a readable text file. The visible drive and access mode match the
   mounted kernel volume.

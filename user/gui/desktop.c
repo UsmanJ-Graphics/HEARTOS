@@ -175,15 +175,8 @@ static void draw_app_tile(uint32_t x, uint32_t y, const char* icon,
     text(x - 6, y + 65, label, COLOR_TEXT);
 }
 
-static void draw_desktop(const HeartGuiDisplayInfo* display, int selection)
+static void draw_desktop_dock(const HeartGuiDisplayInfo* display)
 {
-    draw_shell_frame(display, "DESKTOP");
-    text(44, 70, "WELCOME TO HEARTOS", COLOR_TEXT);
-    text(44, 98, "Choose an app. Your files remain in the VFS.", COLOR_MUTED);
-    draw_app_tile(72, 158, "[F]", "FILES", selection == 0);
-    draw_app_tile(72, 280, "[H]", "HEART MONITOR", selection == 1);
-    draw_app_tile(72, 402, "[>]", "TERMINAL", selection == 2);
-
     rect(36, display->height - 116, display->width - 72, 42, COLOR_PANEL);
     rect(36, display->height - 116, 4, 42, COLOR_RED);
     text(56, display->height - 102, "HEARTOS", COLOR_PINK);
@@ -192,6 +185,16 @@ static void draw_desktop(const HeartGuiDisplayInfo* display, int selection)
     text(370, display->height - 102, "TERMINAL", COLOR_TEXT);
     text(display->width - 180, display->height - 102,
          "FILES: VFS", COLOR_GREEN);
+}
+
+static void draw_desktop(const HeartGuiDisplayInfo* display, int selection)
+{
+    draw_shell_frame(display, "DESKTOP");
+    text(44, 70, "WELCOME TO HEARTOS", COLOR_TEXT);
+    text(44, 98, "Choose an app. Your files remain in the VFS.", COLOR_MUTED);
+    draw_app_tile(72, 158, "[F]", "FILES", selection == 0);
+    draw_app_tile(72, 280, "[H]", "HEART MONITOR", selection == 1);
+    draw_app_tile(72, 402, "[>]", "TERMINAL", selection == 2);
 }
 
 typedef struct
@@ -218,6 +221,28 @@ typedef struct
     int visible;
 } BrowserWindow;
 
+static int next_window_focus(int current, int files_visible,
+                             int monitor_visible, int terminal_visible)
+{
+    const int visible[] = {files_visible, monitor_visible, terminal_visible};
+    const int order[] = {1, 2, 3};
+    int current_index = -1;
+    for (int index = 0; index < 3; ++index)
+    {
+        if (order[index] == current)
+            current_index = index;
+    }
+
+    for (int step = 1; step <= 3; ++step)
+    {
+        const int index = current_index < 0
+            ? step - 1 : (current_index + step) % 3;
+        if (visible[index])
+            return order[index];
+    }
+    return 0;
+}
+
 static void terminal_append(TerminalState* state, const char* value)
 {
     for (size_t index = 0; value[index] != '\0'; ++index)
@@ -241,6 +266,13 @@ static void terminal_append(TerminalState* state, const char* value)
         state->output[state->output_length++] = value[index];
         state->output[state->output_length] = '\0';
     }
+}
+
+static void terminal_initialize_if_empty(TerminalState* state)
+{
+    if (state->output_length == 0)
+        terminal_append(state,
+            "HeartOS desktop terminal\r\nType help to see available commands.\r\n");
 }
 
 static void terminal_store_history(TerminalState* state)
@@ -419,13 +451,13 @@ static int terminal_handle_key(TerminalState* state,
 }
 
 static void draw_terminal_window(const TerminalState* state,
-                                const BrowserWindow* window)
+                                const BrowserWindow* window, int focused)
 {
     const uint32_t x = window->x;
     const uint32_t y = window->y;
     const uint32_t w = window->width;
     const uint32_t h = window->height;
-    rect(x, y, w, h, COLOR_CRIMSON);
+    rect(x, y, w, h, focused ? COLOR_RED : COLOR_MUTED);
     rect(x + 2, y + 2, w - 4, h - 4, COLOR_PANEL);
     rect(x + 2, y + 2, w - 4, 34, COLOR_PANEL_LIGHT);
     text(x + 14, y + 12, "HEARTOS TERMINAL", COLOR_TEXT);
@@ -588,14 +620,14 @@ static void draw_file_browser(const BrowserState* state,
                               const BrowserWindow* window,
                               const char* path, int selected,
                               size_t first_entry,
-                              int preview_open)
+                              int preview_open, int focused)
 {
     const uint32_t x = window->x;
     const uint32_t y = window->y;
     const uint32_t width = window->width;
     const uint32_t height = window->height;
     rect(x + 5, y + 7, width, height, COLOR_BG);
-    rect(x, y, width, height, COLOR_RED);
+    rect(x, y, width, height, focused ? COLOR_RED : COLOR_MUTED);
     rect(x + 2, y + 2, width - 4, height - 4, COLOR_PANEL);
     rect(x + 2, y + 2, width - 4, 36, COLOR_PANEL_LIGHT);
     text(x + 16, y + 13, "HEARTOS FILE MANAGER", COLOR_TEXT);
@@ -746,14 +778,15 @@ static int open_selected(BrowserState* state, char* path, size_t selected)
     return 2;
 }
 
-static void draw_monitor_window(const BrowserWindow* window, uint32_t tab)
+static void draw_monitor_window(const BrowserWindow* window, uint32_t tab,
+                                int focused)
 {
     const uint32_t x = window->x;
     const uint32_t y = window->y;
     const uint32_t w = window->width;
     const uint32_t h = window->height;
     rect(x + 5, y + 7, w, h, COLOR_BG);
-    rect(x, y, w, h, COLOR_PINK);
+    rect(x, y, w, h, focused ? COLOR_PINK : COLOR_MUTED);
     rect(x + 2, y + 2, w - 4, h - 4, COLOR_PANEL);
     rect(x + 2, y + 2, w - 4, 36, COLOR_PANEL_LIGHT);
     text(x + 16, y + 13, "HEARTOS MONITOR", COLOR_TEXT);
@@ -824,9 +857,7 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
     uint64_t last_monitor_refresh = HeartGui_get_ticks();
     if (!load_directory(&state, path))
         return;
-    if (desktop_terminal.output_length == 0)
-        terminal_append(&desktop_terminal,
-            "HeartOS desktop terminal\r\nType help to see available commands.\r\n");
+    terminal_initialize_if_empty(&desktop_terminal);
     if (start_app == 1 && !monitor_supports_desktop_window(display))
     {
         heart_monitor_run();
@@ -846,19 +877,20 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                 first_visible = (size_t)selected - visible_rows + 1;
             draw_desktop(display, desktop_selection);
             if (monitor_window.visible && focus != 2)
-                draw_monitor_window(&monitor_window, monitor_tab);
+                draw_monitor_window(&monitor_window, monitor_tab, 0);
             if (terminal_window.visible && focus != 3)
-                draw_terminal_window(&desktop_terminal, &terminal_window);
+                draw_terminal_window(&desktop_terminal, &terminal_window, 0);
             if (window.visible && focus != 1)
                 draw_file_browser(&state, &window, path, selected, first_visible,
-                                  preview_open);
+                                  preview_open, 0);
             if (window.visible && focus == 1)
                 draw_file_browser(&state, &window, path, selected, first_visible,
-                                  preview_open);
+                                  preview_open, 1);
             if (terminal_window.visible && focus == 3)
-                draw_terminal_window(&desktop_terminal, &terminal_window);
+                draw_terminal_window(&desktop_terminal, &terminal_window, 1);
             if (monitor_window.visible && focus == 2)
-                draw_monitor_window(&monitor_window, monitor_tab);
+                draw_monitor_window(&monitor_window, monitor_tab, 1);
+            draw_desktop_dock(display);
             (void)HeartGui_set_pointer(*pointer_x, *pointer_y,
                                        *pointer_buttons);
             redraw = 0;
@@ -945,6 +977,7 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
             }
             else if (desktop_selection == 2)
             {
+                terminal_initialize_if_empty(&desktop_terminal);
                 terminal_window.visible = 1;
                 focus = 3;
             }
@@ -979,16 +1012,9 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
         }
         else if (key == '\t')
         {
-            if (focus == 0)
-                focus = window.visible ? 1 : monitor_window.visible ? 2
-                    : terminal_window.visible ? 3 : 0;
-            else if (focus == 1)
-                focus = monitor_window.visible ? 2 : terminal_window.visible
-                    ? 3 : 0;
-            else if (focus == 2)
-                focus = terminal_window.visible ? 3 : window.visible ? 1 : 0;
-            else
-                focus = window.visible ? 1 : monitor_window.visible ? 2 : 0;
+            focus = next_window_focus(focus, window.visible,
+                                      monitor_window.visible,
+                                      terminal_window.visible);
             redraw = 1;
         }
 
@@ -1065,6 +1091,35 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
 
             if (left_down && !left_was_down)
             {
+                if (*pointer_y >= display->height - 116 &&
+                    *pointer_y < display->height - 74 &&
+                    *pointer_x >= 160 && *pointer_x < 520)
+                {
+                    if (*pointer_x < 270)
+                    {
+                        window.visible = 1;
+                        desktop_selection = 0;
+                        focus = 1;
+                    }
+                    else if (*pointer_x < 390)
+                    {
+                        monitor_window.visible = 1;
+                        desktop_selection = 1;
+                        focus = 2;
+                    }
+                    else
+                    {
+                        terminal_initialize_if_empty(&desktop_terminal);
+                        terminal_window.visible = 1;
+                        desktop_selection = 2;
+                        focus = 3;
+                    }
+                    redraw = 1;
+                    *pointer_buttons = buttons;
+                    event = HeartGui_read_mouse_event();
+                    continue;
+                }
+
                 int in_monitor = monitor_window.visible &&
                     *pointer_x >= monitor_window.x &&
                     *pointer_x < monitor_window.x + monitor_window.width &&
@@ -1107,12 +1162,15 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                     if (relative_x >= terminal_window.width - 42)
                     {
                         terminal_window.visible = 0;
-                        focus = window.visible ? 1 : monitor_window.visible ? 2 : 0;
+                        desktop_terminal = (TerminalState){0};
+                        focus = next_window_focus(3, window.visible,
+                            monitor_window.visible, terminal_window.visible);
                     }
                     else if (relative_x >= terminal_window.width - 78)
                     {
                         terminal_window.visible = 0;
-                        focus = window.visible ? 1 : monitor_window.visible ? 2 : 0;
+                        focus = next_window_focus(3, window.visible,
+                            monitor_window.visible, terminal_window.visible);
                     }
                     else
                     {
@@ -1135,11 +1193,18 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                     focus = 2;
                     redraw = 1;
                     const uint32_t relative_x = *pointer_x - monitor_window.x;
-                    if (relative_x >= monitor_window.width - 42 ||
-                        relative_x >= monitor_window.width - 78)
+                    if (relative_x >= monitor_window.width - 42)
                     {
                         monitor_window.visible = 0;
-                        focus = 0;
+                        monitor_tab = 0;
+                        focus = next_window_focus(2, window.visible,
+                            monitor_window.visible, terminal_window.visible);
+                    }
+                    else if (relative_x >= monitor_window.width - 78)
+                    {
+                        monitor_window.visible = 0;
+                        focus = next_window_focus(2, window.visible,
+                            monitor_window.visible, terminal_window.visible);
                     }
                     else
                     {
@@ -1162,13 +1227,20 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                     if (relative_x >= window.width - 42)
                     {
                         window.visible = 0;
-                        focus = 0;
+                        copy_text(path, "/", sizeof(path));
+                        selected = 0;
+                        first_visible = 0;
+                        preview_open = 0;
+                        (void)load_directory(&state, path);
+                        focus = next_window_focus(1, window.visible,
+                            monitor_window.visible, terminal_window.visible);
                         redraw = 1;
                     }
-                    if (relative_x >= window.width - 78)
+                    else if (relative_x >= window.width - 78)
                     {
                         window.visible = 0;
-                        focus = 0;
+                        focus = next_window_focus(1, window.visible,
+                            monitor_window.visible, terminal_window.visible);
                         redraw = 1;
                     }
                     if (window.visible)
@@ -1269,6 +1341,7 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                          (*pointer_y > display->height - 140 &&
                           *pointer_x >= 390 && *pointer_x < 520))
                 {
+                    terminal_initialize_if_empty(&desktop_terminal);
                     terminal_window.visible = 1;
                     focus = 3;
                     redraw = 1;
