@@ -126,7 +126,7 @@ def main() -> None:
     message_rva = 0x1000 + len(code)
     code.extend(message)
     path_rva = 0x1000 + len(code)
-    code.extend(b"HELLO.TXT\0")
+    code.extend(b"/HELLO.TXT\0")
     if len(code) > 0x200:
         raise SystemExit("MEMTEST.EXE code and data exceed the .text section")
 

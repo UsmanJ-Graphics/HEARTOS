@@ -81,8 +81,8 @@ use a bounded search for a free 64 KiB-aligned image base.
 The current `KERNEL32.dll` shim supports `ExitProcess`, `GetStdHandle`,
 `WriteFile`, `WriteConsoleA`, `GetLastError`, `VirtualAlloc`, `VirtualFree`,
 `GetProcessHeap`, `HeapAlloc`, `HeapFree`, `CreateFileA`, `ReadFile`, and
-`CloseHandle`. File access is limited to opening existing files with
-`GENERIC_READ`, synchronous reads of up to the kernel's 256-byte syscall limit,
+`CloseHandle`. File access is limited to opening existing VFS-rooted paths for
+existing files with `GENERIC_READ`, synchronous reads of up to the kernel's 256-byte syscall limit,
 and closing the process-private descriptor. File creation, writes, wide-character
 paths, overlapped I/O, and directory APIs are unsupported. The memory bridge supports only
 read/write committed allocations, a single process heap handle, up to 16 MiB

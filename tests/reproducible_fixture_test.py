@@ -67,6 +67,8 @@ def build_fixture_set(directory):
 def memory_fixture_import_calls(path: pathlib.Path):
     image = path.read_bytes()
     text = image[0x200:0x400]
+    if b"/HELLO.TXT\0" not in text:
+        return False
     expected_targets = {
         0x20A0 + index * 8
         for index in range(9)
