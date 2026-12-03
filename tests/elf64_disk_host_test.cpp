@@ -54,7 +54,7 @@ int main(int argc, char** argv)
 
     char root_names[128]{};
     constexpr char expected_root_names[] =
-        "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0";
+        "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0";
     const int64_t root_bytes = VFS::list_root(root_names, sizeof(root_names));
     if (root_bytes != static_cast<int64_t>(sizeof(expected_root_names) - 1))
     {
@@ -142,6 +142,49 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    std::cout << "PASS: FAT32 VFS loads ELF and PE launcher fixtures; HELLO.EXE imports bind to the supported Win64 shim\n";
+    image_size = 0;
+    if (VFS::load_file("/MEMTEST.EXE", image, sizeof(image), &image_size) !=
+            VFS::FileLoadResult::Loaded)
+    {
+        std::cerr << "VFS did not load MEMTEST.EXE\n";
+        return 1;
+    }
+    Process::PE64::ImagePlan memory_plan{};
+    if (!Process::PE64::inspect(image, image_size, &memory_plan) ||
+        memory_plan.import_count != 6 ||
+        !Process::PE64::materialize(image, image_size, &memory_plan,
+                                    mapped_image, sizeof(mapped_image)) ||
+        !Process::PE64::bind_imports(mapped_image, sizeof(mapped_image),
+                                    &memory_plan, 0x140003000ULL))
+    {
+        std::cerr << "MEMTEST.EXE imports failed PE validation or binding\n";
+        return 1;
+    }
+    const char* memory_imports[] = {
+        "GetProcessHeap", "HeapAlloc", "HeapFree", "GetStdHandle",
+        "WriteFile", "ExitProcess"
+    };
+    const uint32_t memory_stub_offsets[] = {
+        Process::WinAPI::GET_PROCESS_HEAP_OFFSET,
+        Process::WinAPI::HEAP_ALLOC_OFFSET,
+        Process::WinAPI::HEAP_FREE_OFFSET,
+        Process::WinAPI::GET_STD_HANDLE_OFFSET,
+        Process::WinAPI::WRITE_FILE_OFFSET,
+        Process::WinAPI::EXIT_PROCESS_OFFSET
+    };
+    for (size_t index = 0; index < 6; ++index)
+    {
+        uint64_t bound_address = 0;
+        memcpy(&bound_address, mapped_image + 0x2080 + index * sizeof(uint64_t),
+               sizeof(bound_address));
+        if (strcmp(memory_plan.imports[index].name, memory_imports[index]) != 0 ||
+            bound_address != 0x140003000ULL + memory_stub_offsets[index])
+        {
+            std::cerr << "MEMTEST.EXE import did not bind to expected KERNEL32 stub\n";
+            return 1;
+        }
+    }
+
+    std::cout << "PASS: FAT32 VFS loads ELF and PE fixtures; console and memory APIs bind to the Win64 shim\n";
     return 0;
 }

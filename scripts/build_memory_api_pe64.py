@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Build a deterministic PE32+ fixture for HeartOS's bounded memory APIs."""
+
+import pathlib
+import struct
+import sys
+
+
+def main() -> None:
+    if len(sys.argv) != 2:
+        raise SystemExit(f"usage: {sys.argv[0]} OUTPUT.EXE")
+
+    output = bytearray(0x800)
+    pe = 0x80
+    optional = pe + 24
+    section_table = optional + 0xF0
+
+    output[:2] = b"MZ"
+    struct.pack_into("<I", output, 0x3C, pe)
+    struct.pack_into("<I", output, pe, 0x00004550)
+    struct.pack_into("<HHIIIHH", output, pe + 4,
+                     0x8664, 2, 0, 0, 0, 0xF0, 0x0022)
+    struct.pack_into("<H", output, optional, 0x20B)
+    output[optional + 2] = 14
+    struct.pack_into("<I", output, optional + 4, 0x200)
+    struct.pack_into("<I", output, optional + 16, 0x1000)
+    struct.pack_into("<I", output, optional + 20, 0x1000)
+    struct.pack_into("<Q", output, optional + 24, 0x140000000)
+    struct.pack_into("<II", output, optional + 32, 0x1000, 0x200)
+    struct.pack_into("<HH", output, optional + 40, 6, 0)
+    struct.pack_into("<HH", output, optional + 48, 6, 0)
+    struct.pack_into("<I", output, optional + 56, 0x3000)
+    struct.pack_into("<I", output, optional + 60, 0x200)
+    struct.pack_into("<H", output, optional + 68, 3)
+    struct.pack_into("<I", output, optional + 108, 16)
+    struct.pack_into("<II", output, optional + 112 + 8, 0x2000, 40)
+
+    def section(offset: int, name: bytes, virtual_size: int, rva: int,
+                raw_size: int, raw_offset: int, flags: int) -> None:
+        output[offset:offset + len(name)] = name
+        struct.pack_into("<IIII", output, offset + 8,
+                         virtual_size, rva, raw_size, raw_offset)
+        struct.pack_into("<I", output, offset + 36, flags)
+
+    section(section_table, b".text", 0x200, 0x1000, 0x200, 0x200,
+            0x60000020)
+    section(section_table + 40, b".idata", 0x400, 0x2000, 0x400, 0x400,
+            0xC0000040)
+
+    code = bytearray()
+    iat_calls = {}
+    branches = {}
+
+    def emit(data: bytes) -> int:
+        at = len(code)
+        code.extend(data)
+        return at
+
+    emit(b"\x48\x83\xEC\x38")                 # Win64 shadow space
+
+    def call_import(name: str) -> None:
+        iat_calls[name] = emit(b"\xFF\x15\x00\x00\x00\x00")
+
+    call_import("GetProcessHeap")
+    emit(b"\x48\x89\xC1")                     # rcx = heap handle
+    emit(b"\x31\xD2")                         # flags = 0
+    emit(b"\x41\xB8\x01\x00\x00\x00")       # size = 1 byte
+    call_import("HeapAlloc")
+    emit(b"\x48\x85\xC0")                     # test allocation
+    branches["alloc_failed"] = emit(b"\x0F\x84\x00\x00\x00\x00")
+    emit(b"\x48\x89\x44\x24\x20")           # save allocation base
+    emit(b"\x80\x38\x00")                     # page is zero-filled
+    branches["not_zeroed"] = emit(b"\x0F\x85\x00\x00\x00\x00")
+    emit(b"\xC6\x00\x5A")                     # touch allocated memory
+    emit(b"\xB9\x01\x00\x00\x00")           # heap handle = 1
+    emit(b"\x31\xD2")                         # flags = 0
+    emit(b"\x4C\x8B\x44\x24\x20")           # r8 = allocation base
+    call_import("HeapFree")
+    emit(b"\x84\xC0")                         # test free result
+    branches["free_failed"] = emit(b"\x0F\x84\x00\x00\x00\x00")
+    emit(b"\xB9\xF5\xFF\xFF\xFF")           # stdout handle request
+    call_import("GetStdHandle")
+    emit(b"\x48\x89\xC1")                     # rcx = stdout
+    message = b"Win64 memory APIs passed.\r\n"
+    lea_message = emit(b"\x48\x8D\x15\x00\x00\x00\x00")
+    emit(b"\x41\xB8" + struct.pack("<I", len(message)))
+    emit(b"\x4C\x8D\x4C\x24\x28")           # r9 = bytes written
+    emit(b"\x48\xC7\x44\x24\x20\x00\x00\x00\x00")
+    call_import("WriteFile")
+    emit(b"\x31\xC9")                         # exit code = 0
+    call_import("ExitProcess")
+    emit(b"\x0F\x0B")
+
+    failure = len(code)
+    emit(b"\xB9\x01\x00\x00\x00")           # exit code = 1
+    call_import("ExitProcess")
+    emit(b"\x0F\x0B")
+    message_rva = 0x1000 + len(code)
+    code.extend(message)
+
+    def patch_rel32(instruction: int, displacement_offset: int,
+                    instruction_length: int, target_rva: int) -> None:
+        displacement = target_rva - (0x1000 + instruction + instruction_length)
+        struct.pack_into("<i", code, instruction + displacement_offset,
+                         displacement)
+
+    for label in ("alloc_failed", "not_zeroed", "free_failed"):
+        patch_rel32(branches[label], 2, 6, 0x1000 + failure)
+    patch_rel32(lea_message, 3, 7, message_rva)
+
+    names = ("GetProcessHeap", "HeapAlloc", "HeapFree", "GetStdHandle",
+             "WriteFile", "ExitProcess")
+    iat_rvas = {name: 0x2080 + index * 8
+                for index, name in enumerate(names)}
+    for name, instruction in iat_calls.items():
+        patch_rel32(instruction, 2, 6, iat_rvas[name])
+    output[0x200:0x200 + len(code)] = code
+
+    idata_file = 0x400
+    struct.pack_into("<IIIII", output, idata_file,
+                     0x2040, 0, 0, 0x20C0, 0x2080)
+    name_rvas = {}
+    name_cursor = 0x20D0
+    for name in names:
+        name_rvas[name] = name_cursor
+        name_cursor += 2 + len(name) + 1
+    for index, name in enumerate(names):
+        struct.pack_into("<Q", output, idata_file + 0x40 + index * 8,
+                         name_rvas[name])
+        struct.pack_into("<Q", output, idata_file + 0x80 + index * 8,
+                         name_rvas[name])
+        file_offset = idata_file + name_rvas[name] - 0x2000
+        struct.pack_into("<H", output, file_offset, 0)
+        output[file_offset + 2:file_offset + 2 + len(name) + 1] = (
+            name.encode("ascii") + b"\0"
+        )
+    output[idata_file + 0xC0:idata_file + 0xC0 + 13] = b"KERNEL32.dll\0"
+
+    path = pathlib.Path(sys.argv[1])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(output)
+    print(f"Created {path} ({len(output)} bytes).")
+
+
+if __name__ == "__main__":
+    main()

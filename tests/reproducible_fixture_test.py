@@ -14,6 +14,7 @@ FIXTURE_SCRIPTS = (
     ("build_syscall_probe_elf.py", "PROBE.ELF"),
     ("build_capability_probe_elf.py", "CAPTEST.ELF"),
     ("build_hello_pe64.py", "HELLO.EXE"),
+    ("build_memory_api_pe64.py", "MEMTEST.EXE"),
 )
 
 
@@ -32,6 +33,7 @@ def build_fixture_set(directory):
         "PROBE.ELF": directory / "PROBE.ELF",
         "CAPTEST.ELF": directory / "CAPTEST.ELF",
         "HELLO.EXE": directory / "HELLO.EXE",
+        "MEMTEST.EXE": directory / "MEMTEST.EXE",
     }
     for script, name in FIXTURE_SCRIPTS:
         subprocess.run(
@@ -51,6 +53,7 @@ def build_fixture_set(directory):
             str(outputs["PROBE.ELF"]),
             str(outputs["CAPTEST.ELF"]),
             str(outputs["HELLO.EXE"]),
+            str(outputs["MEMTEST.EXE"]),
         ],
         cwd=ROOT,
         check=True,

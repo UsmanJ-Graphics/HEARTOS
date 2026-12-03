@@ -84,6 +84,8 @@ The current `KERNEL32.dll` shim supports `ExitProcess`, `GetStdHandle`,
 read/write committed allocations, a single process heap handle, up to 16 MiB
 per allocation, page-granularity heap blocks, and release of whole allocations
 by their original base address. Allocation pages are zeroed and reclaimed on
-process exit. This is a narrow compatibility slice: DLL loading, CRT imports,
+process exit. The deterministic `MEMTEST.EXE` fixture checks allocation,
+zero-fill, memory access, freeing, console output, and process exit. This is a
+narrow compatibility slice: DLL loading, CRT imports,
 threads, file APIs, GUI APIs, graphics, and most Win32 behavior remain
 unsupported, so this does not imply broad Windows application compatibility.
