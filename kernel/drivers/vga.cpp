@@ -16,6 +16,11 @@ namespace
     uint32_t fb_width = 0;
     uint32_t fb_height = 0;
     uint32_t fb_pitch = 0;
+    uint32_t gui_viewport_x = 0;
+    uint32_t gui_viewport_y = 0;
+    uint32_t gui_viewport_width = 0;
+    uint32_t gui_viewport_height = 0;
+    bool gui_viewport_enabled = false;
     uint32_t foreground_pixel = 0x00FFFFFF;
     uint32_t background_pixel = 0;
     bool transparent_text = false;
@@ -77,11 +82,19 @@ namespace
             const uint32_t pixel_y = gui_pointer_y + y;
             if (pixel_y >= fb_height)
                 break;
+            if (gui_viewport_enabled &&
+                (pixel_y < gui_viewport_y ||
+                 pixel_y - gui_viewport_y >= gui_viewport_height))
+                continue;
             for (uint32_t x = 0; x < GUI_POINTER_WIDTH; ++x)
             {
                 const uint32_t pixel_x = gui_pointer_x + x;
                 if (pixel_x >= fb_width)
                     break;
+                if (gui_viewport_enabled &&
+                    (pixel_x < gui_viewport_x ||
+                     pixel_x - gui_viewport_x >= gui_viewport_width))
+                    continue;
                 framebuffer[static_cast<uint64_t>(pixel_y) * fb_pitch + pixel_x] =
                     gui_pointer_underlay[y][x];
             }
@@ -110,11 +123,19 @@ namespace
             const uint32_t pixel_y = gui_pointer_y + y;
             if (pixel_y >= fb_height)
                 break;
+            if (gui_viewport_enabled &&
+                (pixel_y < gui_viewport_y ||
+                 pixel_y - gui_viewport_y >= gui_viewport_height))
+                continue;
             for (uint32_t x = 0; x < GUI_POINTER_WIDTH; ++x)
             {
                 const uint32_t pixel_x = gui_pointer_x + x;
                 if (pixel_x >= fb_width)
                     break;
+                if (gui_viewport_enabled &&
+                    (pixel_x < gui_viewport_x ||
+                     pixel_x - gui_viewport_x >= gui_viewport_width))
+                    continue;
                 const uint64_t offset =
                     static_cast<uint64_t>(pixel_y) * fb_pitch + pixel_x;
                 gui_pointer_underlay[y][x] = framebuffer[offset];
@@ -613,14 +634,53 @@ namespace VGA
         if (!framebuffer || !width || !height || fb_width == 0 ||
             fb_height == 0 || fb_pitch < fb_width)
             return false;
-        *width = fb_width;
-        *height = fb_height;
+        *width = gui_viewport_enabled ? gui_viewport_width : fb_width;
+        *height = gui_viewport_enabled ? gui_viewport_height : fb_height;
+        return true;
+    }
+
+    bool gui_set_viewport(uint32_t x, uint32_t y, uint32_t width,
+                          uint32_t height)
+    {
+        if (width == 0 && height == 0 && x == 0 && y == 0)
+        {
+            restore_gui_pointer();
+            gui_pointer_enabled = false;
+            gui_viewport_enabled = false;
+            gui_viewport_x = gui_viewport_y = 0;
+            gui_viewport_width = gui_viewport_height = 0;
+            return true;
+        }
+        if (!framebuffer || fb_pitch < fb_width || width == 0 || height == 0 ||
+            x >= fb_width || y >= fb_height || width > fb_width - x ||
+            height > fb_height - y)
+            return false;
+        restore_gui_pointer();
+        gui_pointer_enabled = false;
+        gui_viewport_x = x;
+        gui_viewport_y = y;
+        gui_viewport_width = width;
+        gui_viewport_height = height;
+        gui_viewport_enabled = true;
         return true;
     }
 
     bool gui_fill_rect(uint32_t x, uint32_t y, uint32_t width,
                        uint32_t height, uint32_t rgb)
     {
+        const uint32_t limit_width = gui_viewport_enabled
+            ? gui_viewport_width : fb_width;
+        const uint32_t limit_height = gui_viewport_enabled
+            ? gui_viewport_height : fb_height;
+        if (gui_viewport_enabled)
+        {
+            if (x >= limit_width || y >= limit_height)
+                return false;
+            if (width > limit_width - x) width = limit_width - x;
+            if (height > limit_height - y) height = limit_height - y;
+            x += gui_viewport_x;
+            y += gui_viewport_y;
+        }
         if (!framebuffer || fb_pitch < fb_width || x >= fb_width ||
             y >= fb_height || width == 0 || height == 0 ||
             static_cast<uint64_t>(width) * height >
@@ -637,9 +697,25 @@ namespace VGA
     bool gui_draw_text(uint32_t x, uint32_t y, const char* text,
                        uint32_t rgb)
     {
-        if (!framebuffer || fb_pitch < fb_width || !text ||
-            x >= fb_width || y >= fb_height)
+        if (!framebuffer || fb_pitch < fb_width || !text)
             return false;
+
+        uint32_t drawable_limit = 0;
+        if (gui_viewport_enabled)
+        {
+            if (x >= gui_viewport_width || y >= gui_viewport_height ||
+                gui_viewport_height - y < GOP_CELL_HEIGHT)
+                return false;
+            drawable_limit = (gui_viewport_width - x) / GOP_CELL_WIDTH;
+            x += gui_viewport_x;
+            y += gui_viewport_y;
+        }
+        else
+        {
+            if (x >= fb_width || y >= fb_height)
+                return false;
+            drawable_limit = (fb_width - x) / GOP_CELL_WIDTH;
+        }
 
         restore_gui_pointer();
         const int saved_row = row;
@@ -660,8 +736,10 @@ namespace VGA
         const uint32_t available = column_count > static_cast<uint32_t>(col) + 1
             ? column_count - static_cast<uint32_t>(col) - 1 : 0;
         const uint32_t pixel_columns = (fb_width - x) / GOP_CELL_WIDTH;
-        const uint32_t drawable = available < pixel_columns
+        uint32_t drawable = available < pixel_columns
             ? available : pixel_columns;
+        if (gui_viewport_enabled && drawable > drawable_limit)
+            drawable = drawable_limit;
         for (uint32_t index = 0; index < drawable && text[index] != '\0';
              ++index)
         {
@@ -693,6 +771,16 @@ namespace VGA
     bool gui_draw_line(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1,
                        uint32_t rgb)
     {
+        if (gui_viewport_enabled)
+        {
+            if (x0 >= gui_viewport_width || x1 >= gui_viewport_width ||
+                y0 >= gui_viewport_height || y1 >= gui_viewport_height)
+                return false;
+            x0 += gui_viewport_x;
+            x1 += gui_viewport_x;
+            y0 += gui_viewport_y;
+            y1 += gui_viewport_y;
+        }
         if (!framebuffer || fb_pitch < fb_width || x0 >= fb_width ||
             x1 >= fb_width || y0 >= fb_height || y1 >= fb_height)
             return false;
@@ -738,6 +826,14 @@ namespace VGA
     bool gui_blit_row(uint32_t x, uint32_t y, uint32_t pixel_count,
                       const uint32_t* rgb_pixels)
     {
+        if (gui_viewport_enabled)
+        {
+            if (x >= gui_viewport_width || y >= gui_viewport_height ||
+                pixel_count > gui_viewport_width - x)
+                return false;
+            x += gui_viewport_x;
+            y += gui_viewport_y;
+        }
         if (!framebuffer || fb_pitch < fb_width || !rgb_pixels ||
             y >= fb_height || x >= fb_width || pixel_count == 0 ||
             pixel_count > HEARTOS_GUI_MAX_BLIT_ROW_PIXELS ||
@@ -758,6 +854,13 @@ namespace VGA
 
     bool gui_set_pointer(uint32_t x, uint32_t y, uint32_t buttons)
     {
+        if (gui_viewport_enabled)
+        {
+            if (x >= gui_viewport_width) x = gui_viewport_width - 1;
+            if (y >= gui_viewport_height) y = gui_viewport_height - 1;
+            x += gui_viewport_x;
+            y += gui_viewport_y;
+        }
         if (!framebuffer || fb_pitch < fb_width || fb_width == 0 ||
             fb_height == 0 || x >= fb_width || y >= fb_height)
             return false;

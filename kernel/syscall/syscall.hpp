@@ -50,6 +50,7 @@ namespace Syscall
     constexpr uint64_t READ_MOUSE_EVENT = HEARTOS_SYSCALL_READ_MOUSE_EVENT;
     constexpr uint64_t GUI_SET_POINTER = HEARTOS_SYSCALL_GUI_SET_POINTER;
     constexpr uint64_t GUI_BLIT_ROW = HEARTOS_SYSCALL_GUI_BLIT_ROW;
+    constexpr uint64_t GUI_SET_VIEWPORT = HEARTOS_SYSCALL_GUI_SET_VIEWPORT;
     constexpr uint64_t TEST_COMPLETE = 0xFFFFFFFFFFFFFFFEULL;
 
     void reset_user_round_trip_test();

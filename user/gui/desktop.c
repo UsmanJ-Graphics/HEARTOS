@@ -26,15 +26,6 @@ enum
     FILE_ROW_HEIGHT = 24
 };
 
-static uint64_t call0(uint64_t number)
-{
-    __asm__ __volatile__("int $0x80"
-        : "+a"(number) :
-        : "memory", "cc", "rcx", "rdx", "rsi", "rdi",
-          "r8", "r9", "r10", "r11");
-    return number;
-}
-
 static uint64_t call1(uint64_t number, uint64_t a1)
 {
     __asm__ __volatile__("int $0x80"
@@ -59,11 +50,6 @@ static uint64_t call3(uint64_t number, uint64_t a1, uint64_t a2,
         : "+a"(number) : "D"(a1), "S"(a2), "d"(a3)
         : "memory", "cc", "rcx", "r8", "r9", "r10", "r11");
     return number;
-}
-
-static uint64_t pair(uint32_t x, uint32_t y)
-{
-    return (uint64_t)x | ((uint64_t)y << 32);
 }
 
 static int same_text(const char* a, const char* b)
@@ -104,6 +90,15 @@ static void rect(uint32_t x, uint32_t y, uint32_t width, uint32_t height,
                  uint32_t color)
 {
     (void)HeartGui_fill_rect(x, y, width, height, color);
+}
+
+static void draw_drag_outline(uint32_t x, uint32_t y, uint32_t width,
+                              uint32_t height, uint32_t color)
+{
+    rect(x, y, width, 2, color);
+    rect(x, y + height - 2, width, 2, color);
+    rect(x, y, 2, height, color);
+    rect(x + width - 2, y, 2, height, color);
 }
 
 static void draw_shell_frame(const HeartGuiDisplayInfo* display,
@@ -187,6 +182,21 @@ typedef struct
     size_t preview_length;
 } BrowserState;
 
+typedef struct
+{
+    uint32_t x;
+    uint32_t y;
+    uint32_t width;
+    uint32_t height;
+    uint32_t drag_x;
+    uint32_t drag_y;
+    uint32_t move_x;
+    uint32_t move_y;
+    int dragging;
+    int drag_outline_visible;
+    int visible;
+} BrowserWindow;
+
 static int load_directory(BrowserState* state, const char* path)
 {
     for (size_t index = 0; index < sizeof(state->directory_buffer); ++index)
@@ -264,40 +274,50 @@ static int open_text_preview(BrowserState* state, const char* path)
     return 1;
 }
 
-static void draw_file_browser(const HeartGuiDisplayInfo* display,
-                              const BrowserState* state,
+static void draw_file_browser(const BrowserState* state,
+                              const BrowserWindow* window,
                               const char* path, int selected,
                               size_t first_entry,
                               int preview_open)
 {
-    draw_shell_frame(display, "FILE MANAGER");
-    rect(34, 60, display->width - 68, display->height - 132, COLOR_PANEL);
-    rect(34, 60, display->width - 68, 42, COLOR_PANEL_LIGHT);
-    rect(34, 60, 4, display->height - 132, COLOR_RED);
-    text(56, 74, "LOCATION", COLOR_MUTED);
-    text(154, 74, path, COLOR_TEXT);
-    text(display->width - 192, 74, "VFS  |  READ", COLOR_GREEN);
+    const uint32_t x = window->x;
+    const uint32_t y = window->y;
+    const uint32_t width = window->width;
+    const uint32_t height = window->height;
+    rect(x + 5, y + 7, width, height, COLOR_BG);
+    rect(x, y, width, height, COLOR_RED);
+    rect(x + 2, y + 2, width - 4, height - 4, COLOR_PANEL);
+    rect(x + 2, y + 2, width - 4, 36, COLOR_PANEL_LIGHT);
+    text(x + 16, y + 13, "HEARTOS FILE MANAGER", COLOR_TEXT);
+    text(x + width - 69, y + 13, "_", COLOR_MUTED);
+    rect(x + width - 42, y + 7, 30, 26, COLOR_CRIMSON);
+    text(x + width - 34, y + 13, "X", COLOR_TEXT);
 
-    const uint32_t body_top = 118;
-    rect(48, body_top, 204, display->height - 230, COLOR_BG);
-    text(66, body_top + 20, "PLACES", COLOR_PINK);
-    text(66, body_top + 56, "/  ROOT", COLOR_TEXT);
-    text(66, body_top + 88, "FILESYSTEM: /", COLOR_MUTED);
-    text(66, body_top + 116, "VIEWER: READ ONLY", COLOR_MUTED);
+    rect(x + 2, y + 40, width - 4, 38, COLOR_BG);
+    text(x + 16, y + 52, "PATH", COLOR_MUTED);
+    text(x + 70, y + 52, path, COLOR_TEXT);
+    text(x + width - 154, y + 52, "VFS  |  READ", COLOR_GREEN);
 
-    const uint32_t list_x = 278;
-    const uint32_t list_width = display->width - list_x - 58;
-    text(list_x, body_top + 18, "NAME", COLOR_PINK);
-    text(list_x + list_width - 106, body_top + 18, "TYPE", COLOR_PINK);
-    const uint32_t available_rows = display->height > body_top + 218
-        ? display->height - body_top - 218 : 0;
+    const uint32_t body_top = y + 88;
+    const uint32_t body_height = height - 132;
+    rect(x + 12, body_top, 164, body_height, COLOR_BG);
+    text(x + 25, body_top + 16, "PLACES", COLOR_PINK);
+    text(x + 25, body_top + 48, "/  ROOT", COLOR_TEXT);
+    text(x + 25, body_top + 80, "VFS CONTENTS", COLOR_MUTED);
+    text(x + 25, body_top + 108, "READ ONLY VIEW", COLOR_MUTED);
+
+    const uint32_t list_x = x + 194;
+    const uint32_t list_width = width - 218;
+    text(list_x, body_top + 8, "NAME", COLOR_PINK);
+    text(list_x + list_width - 106, body_top + 8, "TYPE", COLOR_PINK);
+    const uint32_t available_rows = height > 228 ? height - 228 : 0;
     const uint32_t max_rows = available_rows / FILE_ROW_HEIGHT;
     for (size_t row = 0; row < max_rows; ++row)
     {
         const size_t index = first_entry + row;
         if (index >= state->directory_entry_count)
             break;
-        const uint32_t row_y = body_top + 44 +
+        const uint32_t row_y = body_top + 32 +
                                (uint32_t)row * FILE_ROW_HEIGHT;
         if ((int)index == selected)
             rect(list_x - 10, row_y - 2, list_width, FILE_ROW_HEIGHT,
@@ -309,15 +329,14 @@ static void draw_file_browser(const HeartGuiDisplayInfo* display,
              COLOR_MUTED);
     }
     if (state->directory_entry_count == 0)
-        text(list_x, body_top + 52, "This directory is empty.", COLOR_MUTED);
+        text(list_x, body_top + 40, "This directory is empty.", COLOR_MUTED);
 
     if (preview_open)
     {
-        rect(270, display->height - 190, display->width - 318, 100,
-             COLOR_BG);
-        rect(270, display->height - 190, display->width - 318, 2,
-             COLOR_CRIMSON);
-        text(288, display->height - 170, "TEXT PREVIEW", COLOR_PINK);
+        const uint32_t preview_y = y + height - 108;
+        rect(list_x - 10, preview_y, list_width, 70, COLOR_BG);
+        rect(list_x - 10, preview_y, list_width, 2, COLOR_CRIMSON);
+        text(list_x, preview_y + 8, "TEXT PREVIEW", COLOR_PINK);
         char line_buffer[81];
         size_t source = 0;
         size_t line_number = 0;
@@ -332,13 +351,13 @@ static void draw_file_browser(const HeartGuiDisplayInfo* display,
                    column + 1 < sizeof(line_buffer))
                 line_buffer[column++] = state->preview_buffer[source++];
             line_buffer[column] = '\0';
-            text(288, display->height - 146 + (uint32_t)line_number * 18,
+            text(list_x, preview_y + 28 + (uint32_t)line_number * 16,
                  line_buffer, COLOR_TEXT);
             ++line_number;
         }
     }
 
-    text(56, display->height - 78,
+    text(x + 16, y + height - 26,
          "ENTER OPEN  UP/DOWN SELECT  BACKSPACE PARENT  ESC DESKTOP",
          COLOR_MUTED);
 }
@@ -417,39 +436,100 @@ static int open_selected(BrowserState* state, char* path, size_t selected)
     return 2;
 }
 
+static void draw_monitor_window(const BrowserWindow* window)
+{
+    const uint32_t x = window->x;
+    const uint32_t y = window->y;
+    const uint32_t w = window->width;
+    const uint32_t h = window->height;
+    rect(x + 5, y + 7, w, h, COLOR_BG);
+    rect(x, y, w, h, COLOR_PINK);
+    rect(x + 2, y + 2, w - 4, h - 4, COLOR_PANEL);
+    rect(x + 2, y + 2, w - 4, 36, COLOR_PANEL_LIGHT);
+    text(x + 16, y + 13, "HEARTOS MONITOR", COLOR_TEXT);
+    text(x + 16, y + h - 26, "ESC CLOSE MONITOR", COLOR_MUTED);
+}
+
+static void run_monitor_overlay(const HeartGuiDisplayInfo* display,
+                                const BrowserState* state,
+                                const BrowserWindow* file_window,
+                                const char* path, int selected,
+                                size_t first_visible, int preview_open,
+                                const BrowserWindow* monitor_window)
+{
+    draw_desktop(display, 1);
+    if (file_window->visible)
+        draw_file_browser(state, file_window, path, selected, first_visible,
+                          preview_open);
+    draw_monitor_window(monitor_window);
+    heart_monitor_run_in_window(monitor_window->x + 2,
+                                monitor_window->y + 38,
+                                monitor_window->width - 4,
+                                monitor_window->height - 64);
+}
+
 static void run_file_browser(const HeartGuiDisplayInfo* display,
                              uint32_t* pointer_x, uint32_t* pointer_y,
-                             uint32_t* pointer_buttons)
+                             uint32_t* pointer_buttons,
+                             int start_monitor)
 {
     BrowserState state = {0};
+    BrowserWindow window = {0};
+    BrowserWindow monitor_window = {0};
+    window.width = display->width > 1000
+        ? display->width - 320 : display->width - 180;
+    window.height = display->height - 170;
+    window.x = (display->width - window.width) / 2;
+    window.y = 52;
+    window.visible = !start_monitor;
+    monitor_window.width = display->width - 80;
+    monitor_window.height = display->height - 96;
+    monitor_window.x = 40;
+    monitor_window.y = 42;
     char path[HEARTOS_MAX_FILE_PATH_LENGTH + 1] = "/";
     int selected = 0;
+    int desktop_selection = start_monitor ? 1 : 0;
     size_t first_visible = 0;
     int preview_open = 0;
+    int focus = start_monitor ? 0 : 1;
     if (!load_directory(&state, path))
         return;
+
+    if (start_monitor)
+        run_monitor_overlay(display, &state, &window, path, selected,
+                            first_visible, preview_open, &monitor_window);
 
     int redraw = 1;
     for (;;)
     {
         if (redraw)
         {
-            const size_t visible_rows = display->height > 336
-                ? (display->height - 336) / FILE_ROW_HEIGHT : 1;
+            const size_t visible_rows = window.height > 228
+                ? (window.height - 228) / FILE_ROW_HEIGHT : 1;
             if ((size_t)selected < first_visible)
                 first_visible = (size_t)selected;
             else if ((size_t)selected >= first_visible + visible_rows)
                 first_visible = (size_t)selected - visible_rows + 1;
-            draw_file_browser(display, &state, path, selected, first_visible,
-                              preview_open);
+            draw_desktop(display, desktop_selection);
+            if (window.visible)
+                draw_file_browser(&state, &window, path, selected, first_visible,
+                                  preview_open);
             (void)HeartGui_set_pointer(*pointer_x, *pointer_y,
                                        *pointer_buttons);
             redraw = 0;
         }
         const uint16_t key = HeartGui_wait_key_or_tick();
         if (key == HEARTOS_KEY_ESCAPE)
-            return;
-        if (key == HEARTOS_KEY_UP)
+        {
+            if (focus != 0)
+            {
+                focus = 0;
+                redraw = 1;
+            }
+            else
+                return;
+        }
+        if (focus == 1 && window.visible && key == HEARTOS_KEY_UP)
         {
             if (selected > 0)
             {
@@ -457,7 +537,7 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                 redraw = 1;
             }
         }
-        else if (key == HEARTOS_KEY_DOWN)
+        else if (focus == 1 && window.visible && key == HEARTOS_KEY_DOWN)
         {
             if (selected + 1 < (int)state.directory_entry_count)
             {
@@ -465,7 +545,8 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                 redraw = 1;
             }
         }
-        else if (key == '\r' || key == '\n')
+        else if (focus == 1 && window.visible &&
+                 (key == '\r' || key == '\n'))
         {
             const int action = open_selected(&state, path, (size_t)selected);
             if (action == 1)
@@ -486,7 +567,7 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                 redraw = 1;
             }
         }
-        else if (key == '\b')
+        else if (focus == 1 && window.visible && key == '\b')
         {
             if (!same_text(path, "/"))
             {
@@ -497,6 +578,38 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                 (void)load_directory(&state, path);
                 redraw = 1;
             }
+        }
+        else if (focus == 0 &&
+                 (key == HEARTOS_KEY_UP || key == HEARTOS_KEY_DOWN))
+        {
+            desktop_selection = (desktop_selection + 1) % 2;
+            redraw = 1;
+        }
+        else if (focus == 0 && (key == '\r' || key == '\n'))
+        {
+            if (desktop_selection == 0)
+            {
+                window.visible = 1;
+                focus = 1;
+            }
+            else
+            {
+                run_monitor_overlay(display, &state, &window, path, selected,
+                                    first_visible, preview_open,
+                                    &monitor_window);
+                focus = window.visible ? 1 : 0;
+            }
+            redraw = 1;
+        }
+        else if (key == '\t')
+        {
+            if (focus == 0)
+                focus = window.visible ? 1 : 0;
+            else if (focus == 1)
+                focus = 0;
+            else
+                focus = 0;
+            redraw = 1;
         }
 
         uint64_t event = HeartGui_read_mouse_event();
@@ -513,52 +626,164 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
             const uint32_t buttons =
                 (uint32_t)HEARTOS_MOUSE_EVENT_BUTTONS(event);
             (void)HeartGui_set_pointer(*pointer_x, *pointer_y, buttons);
-            if ((buttons & HEARTOS_MOUSE_BUTTON_LEFT) &&
-                !(*pointer_buttons & HEARTOS_MOUSE_BUTTON_LEFT))
+            const int left_down =
+                (buttons & HEARTOS_MOUSE_BUTTON_LEFT) != 0;
+            const int left_was_down =
+                (*pointer_buttons & HEARTOS_MOUSE_BUTTON_LEFT) != 0;
+            BrowserWindow* dragging_window = window.dragging ? &window : NULL;
+            if (dragging_window && left_down)
             {
-                if (*pointer_y > display->height - 100 && *pointer_x < 180)
-                    return;
-                const uint32_t list_top = 162;
-                if (*pointer_x >= 268 && *pointer_y >= list_top)
+                int64_t next_x = (int64_t)*pointer_x -
+                                 dragging_window->drag_x;
+                int64_t next_y = (int64_t)*pointer_y -
+                                 dragging_window->drag_y;
+                const int64_t max_x = display->width - dragging_window->width;
+                const int64_t max_y = display->height - 56 -
+                                      dragging_window->height;
+                if (next_x < 0) next_x = 0;
+                if (next_x > max_x) next_x = max_x;
+                if (next_y < 44) next_y = 44;
+                if (next_y > max_y) next_y = max_y;
+                if ((uint32_t)next_x != dragging_window->move_x ||
+                    (uint32_t)next_y != dragging_window->move_y)
                 {
-                    const uint32_t row = (*pointer_y - list_top) /
-                                         FILE_ROW_HEIGHT;
-                    const size_t entry_index = first_visible + row;
-                    const size_t visible_rows = display->height > 336
-                        ? (display->height - 336) / FILE_ROW_HEIGHT : 1;
-                    if (row < visible_rows &&
-                        entry_index < state.directory_entry_count)
+                    if (dragging_window->drag_outline_visible)
+                        draw_drag_outline(dragging_window->move_x,
+                            dragging_window->move_y, dragging_window->width,
+                            dragging_window->height, COLOR_BG);
+                    dragging_window->move_x = (uint32_t)next_x;
+                    dragging_window->move_y = (uint32_t)next_y;
+                    draw_drag_outline(dragging_window->move_x,
+                        dragging_window->move_y, dragging_window->width,
+                        dragging_window->height, COLOR_PINK);
+                    dragging_window->drag_outline_visible = 1;
+                }
+            }
+            else if (!left_down)
+            {
+                if (window.dragging)
+                {
+                    if (window.x != window.move_x ||
+                        window.y != window.move_y)
                     {
-                        selected = (int)entry_index;
-                        const int action = open_selected(&state, path,
-                                                         entry_index);
-                        if (action == 1)
-                        {
-                            selected = 0;
-                            first_visible = 0;
-                            preview_open = 0;
-                            if (!load_directory(&state, path))
-                            {
-                                copy_text(path, "/", sizeof(path));
-                                (void)load_directory(&state, path);
-                            }
-                            redraw = 1;
-                        }
-                        else if (action == 2)
-                        {
-                            preview_open = 1;
-                            redraw = 1;
-                        }
+                        window.x = window.move_x;
+                        window.y = window.move_y;
+                    }
+                    window.drag_outline_visible = 0;
+                    redraw = 1;
+                }
+                window.dragging = 0;
+            }
+
+            if (left_down && !left_was_down)
+            {
+                const int in_window = window.visible && *pointer_x >= window.x &&
+                    *pointer_x < window.x + window.width &&
+                    *pointer_y >= window.y &&
+                    *pointer_y < window.y + window.height;
+                if (in_window && *pointer_y < window.y + 36)
+                {
+                    focus = 1;
+                    redraw = 1;
+                    const uint32_t relative_x = *pointer_x - window.x;
+                    if (relative_x >= window.width - 42)
+                    {
+                        window.visible = 0;
+                        focus = 0;
+                        redraw = 1;
+                    }
+                    if (relative_x >= window.width - 78)
+                    {
+                        window.visible = 0;
+                        focus = 0;
+                        redraw = 1;
+                    }
+                    if (window.visible)
+                    {
+                        window.dragging = 1;
+                        window.drag_x = *pointer_x - window.x;
+                        window.drag_y = *pointer_y - window.y;
+                        window.move_x = window.x;
+                        window.move_y = window.y;
+                        window.drag_outline_visible = 1;
+                        draw_drag_outline(window.x, window.y, window.width,
+                                          window.height, COLOR_PINK);
                     }
                 }
-                else if (*pointer_x < 260 && *pointer_y > 190 &&
-                         !same_text(path, "/"))
+                else if (in_window)
                 {
-                    parent_path(path);
-                    selected = 0;
-                    first_visible = 0;
-                    preview_open = 0;
-                    (void)load_directory(&state, path);
+                    focus = 1;
+                    redraw = 1;
+                    const uint32_t list_x = window.x + 194;
+                    const uint32_t list_top = window.y + 120;
+                    if (*pointer_x >= list_x && *pointer_y >= list_top &&
+                        *pointer_y < window.y + window.height - 112)
+                    {
+                        const uint32_t row = (*pointer_y - list_top) /
+                                             FILE_ROW_HEIGHT;
+                        const size_t entry_index = first_visible + row;
+                        const size_t visible_rows = window.height > 228
+                            ? (window.height - 228) / FILE_ROW_HEIGHT : 1;
+                        if (row < visible_rows &&
+                            entry_index < state.directory_entry_count)
+                        {
+                            selected = (int)entry_index;
+                            const int action = open_selected(&state, path,
+                                                             entry_index);
+                            if (action == 1)
+                            {
+                                selected = 0;
+                                first_visible = 0;
+                                preview_open = 0;
+                                if (!load_directory(&state, path))
+                                {
+                                    copy_text(path, "/", sizeof(path));
+                                    (void)load_directory(&state, path);
+                                }
+                                redraw = 1;
+                            }
+                            else if (action == 2)
+                            {
+                                preview_open = 1;
+                                redraw = 1;
+                            }
+                        }
+                    }
+                    else if (*pointer_x < window.x + 176 &&
+                             *pointer_y > window.y + 120 &&
+                             !same_text(path, "/"))
+                    {
+                        parent_path(path);
+                        selected = 0;
+                        first_visible = 0;
+                        preview_open = 0;
+                        (void)load_directory(&state, path);
+                        redraw = 1;
+                    }
+                }
+                else if (*pointer_y >= 270 && *pointer_y < 378 &&
+                         *pointer_x < 220)
+                {
+                    run_monitor_overlay(display, &state, &window, path,
+                        selected, first_visible, preview_open, &monitor_window);
+                    focus = window.visible ? 1 : 0;
+                    redraw = 1;
+                }
+                else if ((*pointer_y >= 148 && *pointer_y < 250 &&
+                          *pointer_x < 210) ||
+                         (*pointer_y > display->height - 140 &&
+                          *pointer_x < 270))
+                {
+                    window.visible = 1;
+                    focus = 1;
+                    redraw = 1;
+                }
+                else if (*pointer_y > display->height - 140 &&
+                         *pointer_x >= 270 && *pointer_x < 390)
+                {
+                    run_monitor_overlay(display, &state, &window, path,
+                        selected, first_visible, preview_open, &monitor_window);
+                    focus = window.visible ? 1 : 0;
                     redraw = 1;
                 }
             }
@@ -600,9 +825,10 @@ void heart_desktop_run(void)
         {
             if (selection == 0)
                 run_file_browser(&display, &pointer_x, &pointer_y,
-                                 &pointer_buttons);
+                                 &pointer_buttons, 0);
             else
-                heart_monitor_run();
+                run_file_browser(&display, &pointer_x, &pointer_y,
+                                 &pointer_buttons, 1);
             redraw = 1;
         }
 
@@ -627,26 +853,28 @@ void heart_desktop_run(void)
                 {
                     selection = 0;
                     run_file_browser(&display, &pointer_x, &pointer_y,
-                                     &pointer_buttons);
+                                     &pointer_buttons, 0);
                     redraw = 1;
                 }
                 else if (pointer_y >= 270 && pointer_y < 378 && pointer_x < 220)
                 {
                     selection = 1;
-                    heart_monitor_run();
+                    run_file_browser(&display, &pointer_x, &pointer_y,
+                                     &pointer_buttons, 1);
                     redraw = 1;
                 }
                 else if (pointer_y > display.height - 140 && pointer_x < 270)
                 {
                     selection = 0;
                     run_file_browser(&display, &pointer_x, &pointer_y,
-                                     &pointer_buttons);
+                                     &pointer_buttons, 0);
                     redraw = 1;
                 }
                 else if (pointer_y > display.height - 140 && pointer_x < 380)
                 {
                     selection = 1;
-                    heart_monitor_run();
+                    run_file_browser(&display, &pointer_x, &pointer_y,
+                                     &pointer_buttons, 1);
                     redraw = 1;
                 }
             }

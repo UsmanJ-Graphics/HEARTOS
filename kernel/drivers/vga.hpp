@@ -7,6 +7,8 @@ namespace VGA
     void write(const char* text);
     void write_hex(unsigned long long value);
     bool get_display_size(uint32_t* width, uint32_t* height);
+    bool gui_set_viewport(uint32_t x, uint32_t y, uint32_t width,
+                          uint32_t height);
     bool gui_fill_rect(uint32_t x, uint32_t y, uint32_t width,
                        uint32_t height, uint32_t rgb);
     bool gui_draw_text(uint32_t x, uint32_t y, const char* text,

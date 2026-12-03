@@ -69,6 +69,18 @@ int HeartGui_get_display_info(HeartGuiDisplayInfo* info)
     return info->width != 0 && info->height != 0;
 }
 
+int HeartGui_set_viewport(uint32_t x, uint32_t y, uint32_t width,
+                          uint32_t height)
+{
+    return syscall3(HEARTOS_SYSCALL_GUI_SET_VIEWPORT,
+                    pack_pair(x, y), pack_pair(width, height), 0) == 0;
+}
+
+void HeartGui_clear_viewport(void)
+{
+    (void)syscall3(HEARTOS_SYSCALL_GUI_SET_VIEWPORT, 0, 0, 0);
+}
+
 int HeartGui_fill_rect(uint32_t x, uint32_t y, uint32_t width,
                        uint32_t height, uint32_t rgb)
 {
@@ -130,7 +142,6 @@ int HeartGui_blit_row(uint32_t x, uint32_t y, const uint32_t* rgb_pixels,
         !HeartGui_get_display_info(&display) || y >= display.height ||
         x >= display.width || pixel_count > display.width - x)
         return 0;
-
     uint32_t offset = 0;
     while (offset < pixel_count)
     {

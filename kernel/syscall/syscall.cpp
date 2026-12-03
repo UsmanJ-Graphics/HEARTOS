@@ -276,6 +276,17 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         return 0;
     }
 
+    if (number == Syscall::GUI_SET_VIEWPORT)
+    {
+        const uint32_t x = static_cast<uint32_t>(argument1);
+        const uint32_t y = static_cast<uint32_t>(argument1 >> 32);
+        const uint32_t width = static_cast<uint32_t>(argument2);
+        const uint32_t height = static_cast<uint32_t>(argument2 >> 32);
+        number = VGA::gui_set_viewport(x, y, width, height)
+            ? 0 : EINVAL_VALUE;
+        return 0;
+    }
+
     if (number == Syscall::GUI_FILL_RECT)
     {
         const uint32_t x = static_cast<uint32_t>(argument1);

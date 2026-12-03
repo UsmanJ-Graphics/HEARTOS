@@ -60,6 +60,11 @@ call; lines are capped at 32,768 pixels. `GUI_RESTORE_CONSOLE`
 (number `30`) redraws the retained GOP text history after a full-screen app,
 and `GUI_SCROLL_CONSOLE` (number `31`) scrolls that text history by the signed
 line count in `RDI`.
+`GUI_SET_VIEWPORT` (number `36`) sets a kernel-managed drawing viewport using
+packed `(x, y)` in `RDI` and `(width, height)` in `RSI`. GUI coordinates and
+display-size queries are relative to that clipped region until the call is
+made with all-zero arguments to restore the full framebuffer. This supports
+the desktop monitor window; it is not a general multi-window compositor.
 `GET_FREE_PAGES` (number `4`) returns the number of free physical pages below
 4 GiB in `RAX`.
 `GET_TELEMETRY` (number `23`) copies a versioned `HeartOSTelemetrySnapshot`
