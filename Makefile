@@ -32,7 +32,7 @@ UEFI_USB_IMAGE:=$(BUILD)/heartos-uefi-usb.img
 AHCI_TEST_DISK:=$(BUILD)/heartos-ahci-test.img
 AHCI_LAUNCHER_DISK:=$(BUILD)/heartos-launcher-test.img
 
-.PHONY: all bios uefi usb-image run run-vga run-uefi clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-shell-path test-elf64-disk test-valve-manager test-heart-state-machine test-heart-instincts test-heart-ai test-heart-ai-training train-heart-ai test-cpu-accounting test-reproducible-fixtures
+.PHONY: all bios uefi usb-image run run-vga run-uefi clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-pe64 test-shell-path test-elf64-disk test-valve-manager test-heart-state-machine test-heart-instincts test-heart-ai test-heart-ai-training train-heart-ai test-cpu-accounting test-reproducible-fixtures
 
 all: bios uefi
 
@@ -154,6 +154,9 @@ $(BUILD)/process.o: kernel/process/process.cpp kernel/process/process.hpp kernel
 $(BUILD)/elf64.o: kernel/process/elf64.cpp kernel/process/elf64.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
+$(BUILD)/pe64.o: kernel/process/pe64.cpp kernel/process/pe64.hpp | $(BUILD)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
 $(BUILD)/elf_loader.o: kernel/process/elf_loader.cpp kernel/process/elf_loader.hpp kernel/process/elf64.hpp kernel/process/process.hpp kernel/core/logger.hpp kernel/filesystem/vfs.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp include/heartos_syscall.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
@@ -231,7 +234,7 @@ $(BUILD)/context_switch.o: kernel/process/context_switch.S | $(BUILD)
 $(BUILD)/cpu_accounting.o: kernel/telemetry/cpu_accounting.cpp kernel/telemetry/cpu_accounting.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-KERNEL_COMMON_OBJECTS := $(BUILD)/kernel_entry.o $(BUILD)/segments.o $(BUILD)/user_mode.o $(BUILD)/user_mode_entry.o $(BUILD)/syscall.o $(BUILD)/shell.o $(BUILD)/interrupts.o $(BUILD)/isr.o $(BUILD)/physical.o $(BUILD)/heap.o $(BUILD)/virtual.o $(BUILD)/scheduler.o $(BUILD)/process.o $(BUILD)/elf64.o $(BUILD)/elf_loader.o $(BUILD)/valve_manager.o $(BUILD)/authorization.o $(BUILD)/heart_state_machine.o $(BUILD)/heart_instincts.o $(BUILD)/cpu_accounting.o $(BUILD)/message_queue.o $(BUILD)/vfs.o $(BUILD)/partition_table.o $(BUILD)/fat32.o $(BUILD)/context_switch.o $(BUILD)/logger.o $(BUILD)/vga.o $(BUILD)/serial.o $(BUILD)/keyboard.o $(BUILD)/mouse.o $(BUILD)/pci.o $(BUILD)/ahci.o
+KERNEL_COMMON_OBJECTS := $(BUILD)/kernel_entry.o $(BUILD)/segments.o $(BUILD)/user_mode.o $(BUILD)/user_mode_entry.o $(BUILD)/syscall.o $(BUILD)/shell.o $(BUILD)/interrupts.o $(BUILD)/isr.o $(BUILD)/physical.o $(BUILD)/heap.o $(BUILD)/virtual.o $(BUILD)/scheduler.o $(BUILD)/process.o $(BUILD)/elf64.o $(BUILD)/pe64.o $(BUILD)/elf_loader.o $(BUILD)/valve_manager.o $(BUILD)/authorization.o $(BUILD)/heart_state_machine.o $(BUILD)/heart_instincts.o $(BUILD)/cpu_accounting.o $(BUILD)/message_queue.o $(BUILD)/vfs.o $(BUILD)/partition_table.o $(BUILD)/fat32.o $(BUILD)/context_switch.o $(BUILD)/logger.o $(BUILD)/vga.o $(BUILD)/serial.o $(BUILD)/keyboard.o $(BUILD)/mouse.o $(BUILD)/pci.o $(BUILD)/ahci.o
 
 $(BUILD)/kernel.elf: $(BUILD)/kernel_main_uefi.o $(KERNEL_COMMON_OBJECTS) $(BUILD)/user_shell_blob.o $(BUILD)/user_shell_loader.o kernel/uefi_linker.ld | $(BUILD)
 	$(LD) $(UEFI_KERNEL_LDFLAGS) -o $@ $(BUILD)/kernel_main_uefi.o $(KERNEL_COMMON_OBJECTS) $(BUILD)/user_shell_blob.o $(BUILD)/user_shell_loader.o
@@ -282,6 +285,12 @@ $(BUILD)/elf64_host_test: tests/elf64_host_test.cpp kernel/process/elf64.cpp ker
 test-elf64: $(BUILD)/elf64_host_test
 	$(BUILD)/elf64_host_test
 
+$(BUILD)/pe64_host_test: tests/pe64_host_test.cpp kernel/process/pe64.cpp kernel/process/pe64.hpp | $(BUILD)
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. $< kernel/process/pe64.cpp -o $@
+
+test-pe64: $(BUILD)/pe64_host_test
+	$(BUILD)/pe64_host_test
+
 $(BUILD)/elf64_disk_host_test: tests/elf64_disk_host_test.cpp kernel/process/elf64.cpp kernel/filesystem/fat32.cpp kernel/filesystem/vfs.cpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \
 		tests/elf64_disk_host_test.cpp kernel/process/elf64.cpp \
@@ -312,6 +321,7 @@ test:
 	$(MAKE) test-filesystem
 	$(MAKE) test-fat32-copy
 	$(MAKE) test-elf64
+	$(MAKE) test-pe64
 	$(MAKE) test-shell-path
 	$(MAKE) test-elf64-disk
 	$(MAKE) test-valve-manager

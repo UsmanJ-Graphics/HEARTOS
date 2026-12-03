@@ -1,0 +1,213 @@
+#include "pe64.hpp"
+
+namespace
+{
+    constexpr size_t DOS_HEADER_SIZE = 64;
+    constexpr size_t COFF_HEADER_SIZE = 20;
+    constexpr size_t PE32_PLUS_FIXED_SIZE = 112;
+    constexpr size_t SECTION_HEADER_SIZE = 40;
+    constexpr uint16_t IMAGE_FILE_MACHINE_AMD64 = 0x8664;
+    constexpr uint16_t IMAGE_FILE_EXECUTABLE_IMAGE = 0x0002;
+    constexpr uint16_t IMAGE_FILE_DLL = 0x2000;
+    constexpr uint16_t IMAGE_NT_OPTIONAL_HDR64_MAGIC = 0x20B;
+    constexpr uint32_t IMAGE_SCN_MEM_EXECUTE = 0x20000000;
+    constexpr uint32_t IMAGE_SCN_MEM_READ = 0x40000000;
+    constexpr uint32_t IMAGE_SCN_MEM_WRITE = 0x80000000;
+    constexpr uint64_t USER_CANONICAL_LIMIT = 0x0000800000000000ULL;
+
+    uint16_t read_u16(const uint8_t* bytes)
+    {
+        return static_cast<uint16_t>(bytes[0]) |
+               static_cast<uint16_t>(bytes[1]) << 8;
+    }
+
+    uint32_t read_u32(const uint8_t* bytes)
+    {
+        return static_cast<uint32_t>(bytes[0]) |
+               static_cast<uint32_t>(bytes[1]) << 8 |
+               static_cast<uint32_t>(bytes[2]) << 16 |
+               static_cast<uint32_t>(bytes[3]) << 24;
+    }
+
+    uint64_t read_u64(const uint8_t* bytes)
+    {
+        return static_cast<uint64_t>(read_u32(bytes)) |
+               static_cast<uint64_t>(read_u32(bytes + 4)) << 32;
+    }
+
+    bool fail(Process::PE64::Error value, Process::PE64::Error* error)
+    {
+        if (error)
+            *error = value;
+        return false;
+    }
+
+    bool overlaps(uint64_t a_start, uint64_t a_size,
+                  uint64_t b_start, uint64_t b_size)
+    {
+        return a_start < b_start + b_size && b_start < a_start + a_size;
+    }
+}
+
+namespace Process
+{
+namespace PE64
+{
+    bool inspect(const uint8_t* image, size_t image_size, ImagePlan* plan,
+                 Error* error)
+    {
+        if (error)
+            *error = Error::None;
+        if (!image || !plan)
+            return fail(Error::InvalidArgument, error);
+        *plan = {};
+        if (image_size < DOS_HEADER_SIZE)
+            return fail(Error::TruncatedDosHeader, error);
+        if (image[0] != 'M' || image[1] != 'Z')
+            return fail(Error::InvalidDosSignature, error);
+
+        const uint32_t pe_offset = read_u32(image + 0x3C);
+        if (pe_offset < DOS_HEADER_SIZE || pe_offset > image_size)
+            return fail(Error::InvalidPEOffset, error);
+        if (image_size - pe_offset < 4 + COFF_HEADER_SIZE)
+            return fail(Error::TruncatedPEHeader, error);
+        if (read_u32(image + pe_offset) != 0x00004550)
+            return fail(Error::InvalidPESignature, error);
+
+        const uint8_t* coff = image + pe_offset + 4;
+        if (read_u16(coff) != IMAGE_FILE_MACHINE_AMD64)
+            return fail(Error::UnsupportedMachine, error);
+        const uint16_t section_count = read_u16(coff + 2);
+        const uint16_t optional_size = read_u16(coff + 16);
+        const uint16_t characteristics = read_u16(coff + 18);
+        const size_t optional_offset = static_cast<size_t>(pe_offset) + 4 +
+                                       COFF_HEADER_SIZE;
+        if (optional_size < PE32_PLUS_FIXED_SIZE ||
+            optional_offset > image_size ||
+            optional_size > image_size - optional_offset)
+            return fail(Error::TruncatedPEHeader, error);
+        const uint8_t* optional = image + optional_offset;
+        if (read_u16(optional) != IMAGE_NT_OPTIONAL_HDR64_MAGIC)
+            return fail(Error::UnsupportedOptionalHeader, error);
+        if ((characteristics & IMAGE_FILE_EXECUTABLE_IMAGE) == 0 ||
+            (characteristics & IMAGE_FILE_DLL) != 0)
+            return fail(Error::InvalidHeader, error);
+        if (section_count == 0 || section_count > MAX_SECTIONS)
+            return fail(Error::TooManySections, error);
+
+        const uint32_t entry_rva = read_u32(optional + 16);
+        const uint64_t preferred_base = read_u64(optional + 24);
+        const uint32_t section_alignment = read_u32(optional + 32);
+        const uint32_t file_alignment = read_u32(optional + 36);
+        const uint32_t image_size_field = read_u32(optional + 56);
+        const uint32_t headers_size = read_u32(optional + 60);
+        const uint32_t directory_count = read_u32(optional + 108);
+        if (preferred_base < 0x100000000ULL ||
+            preferred_base >= USER_CANONICAL_LIMIT ||
+            section_alignment < 4096 ||
+            (section_alignment & (section_alignment - 1)) != 0 ||
+            file_alignment == 0 ||
+            (file_alignment & (file_alignment - 1)) != 0 ||
+            image_size_field == 0 || image_size_field > MAX_IMAGE_SIZE ||
+            image_size_field % section_alignment != 0 ||
+            (preferred_base & 0xFFFF) != 0 ||
+            headers_size == 0 || headers_size > image_size ||
+            headers_size > image_size_field ||
+            directory_count > (optional_size - PE32_PLUS_FIXED_SIZE) / 8)
+            return fail(Error::InvalidHeader, error);
+
+        const size_t section_table = optional_offset + optional_size;
+        const size_t table_bytes = static_cast<size_t>(section_count) *
+                                   SECTION_HEADER_SIZE;
+        if (section_table > image_size || table_bytes > image_size - section_table ||
+            section_table + table_bytes > headers_size)
+            return fail(Error::InvalidSectionTable, error);
+
+        plan->preferred_base = preferred_base;
+        plan->entry = preferred_base + entry_rva;
+        plan->image_size = image_size_field;
+        plan->headers_size = headers_size;
+        if (directory_count > 1)
+        {
+            plan->import_rva = read_u32(optional + PE32_PLUS_FIXED_SIZE + 8);
+            plan->import_size = read_u32(optional + PE32_PLUS_FIXED_SIZE + 12);
+        }
+        if (directory_count > 5)
+        {
+            plan->relocation_rva = read_u32(optional + PE32_PLUS_FIXED_SIZE + 5 * 8);
+            plan->relocation_size = read_u32(optional + PE32_PLUS_FIXED_SIZE + 5 * 8 + 4);
+        }
+        if ((plan->import_rva == 0) != (plan->import_size == 0) ||
+            (plan->relocation_rva == 0) != (plan->relocation_size == 0) ||
+            (plan->import_rva != 0 &&
+             (plan->import_rva >= image_size_field ||
+              plan->import_size > image_size_field - plan->import_rva)) ||
+            (plan->relocation_rva != 0 &&
+             (plan->relocation_rva >= image_size_field ||
+              plan->relocation_size > image_size_field - plan->relocation_rva)))
+            return fail(Error::InvalidHeader, error);
+
+        bool entry_is_executable = false;
+        for (uint16_t i = 0; i < section_count; ++i)
+        {
+            const uint8_t* header = image + section_table +
+                                    static_cast<size_t>(i) * SECTION_HEADER_SIZE;
+            const uint32_t virtual_size = read_u32(header + 8);
+            const uint32_t virtual_address = read_u32(header + 12);
+            const uint32_t raw_size = read_u32(header + 16);
+            const uint32_t raw_offset = read_u32(header + 20);
+            const uint32_t flags = read_u32(header + 36);
+            const uint32_t mapped_size = virtual_size > raw_size
+                ? virtual_size : raw_size;
+            if (mapped_size == 0 || virtual_address < headers_size ||
+                virtual_address >= image_size_field ||
+                mapped_size > image_size_field - virtual_address ||
+                (raw_size != 0 &&
+                 (raw_offset < headers_size || raw_offset > image_size ||
+                  raw_size > image_size - raw_offset)) ||
+                ((flags & (IMAGE_SCN_MEM_READ | IMAGE_SCN_MEM_WRITE |
+                           IMAGE_SCN_MEM_EXECUTE)) == 0) ||
+                ((flags & (IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE)) ==
+                 (IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_EXECUTE)))
+                return fail(Error::InvalidSection, error);
+            if ((virtual_address % section_alignment) != 0 ||
+                (raw_size != 0 && raw_offset % file_alignment != 0))
+                return fail(Error::InvalidSection, error);
+
+            for (size_t prior = 0; prior < plan->section_count; ++prior)
+            {
+                const Section& section = plan->sections[prior];
+                const uint32_t prior_size = section.virtual_size > section.raw_size
+                    ? section.virtual_size : section.raw_size;
+                const uint64_t prior_page_start =
+                    section.virtual_address & ~uint64_t(4095);
+                const uint64_t prior_page_end =
+                    (static_cast<uint64_t>(section.virtual_address) + prior_size +
+                     4095) & ~uint64_t(4095);
+                const uint64_t page_start = virtual_address & ~uint64_t(4095);
+                const uint64_t page_end =
+                    (static_cast<uint64_t>(virtual_address) + mapped_size +
+                     4095) & ~uint64_t(4095);
+                if (overlaps(page_start, page_end - page_start,
+                             prior_page_start, prior_page_end - prior_page_start) ||
+                    (raw_size != 0 && section.raw_size != 0 &&
+                     overlaps(raw_offset, raw_size, section.raw_offset,
+                              section.raw_size)))
+                    return fail(Error::OverlappingSections, error);
+            }
+
+            Section& section = plan->sections[plan->section_count++];
+            section = {virtual_address, virtual_size, raw_offset, raw_size, flags};
+            if ((flags & IMAGE_SCN_MEM_EXECUTE) != 0 &&
+                entry_rva >= virtual_address &&
+                entry_rva - virtual_address < mapped_size)
+                entry_is_executable = true;
+        }
+
+        if (entry_rva == 0 || entry_rva >= image_size_field ||
+            !entry_is_executable)
+            return fail(Error::InvalidEntryPoint, error);
+        return true;
+    }
+}
+}

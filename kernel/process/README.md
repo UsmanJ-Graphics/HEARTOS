@@ -72,3 +72,11 @@ through its normal process return path. The parent then reaps the thread and
 address space through `wait_for_process`; the built-in HeartShell is not marked
 as an application and remains available for status, records, and recovery.
 `Hrun` reports `Program stopped by Heart protection.` for this exit status.
+
+The PE32+ inspector validates bounded AMD64 executable headers and section
+layouts, including entry-point placement, image bounds, overlap, and
+writable/executable section rejection. It is a format-validation foundation
+only: HeartOS does not yet map or execute PE files, resolve imports, apply base
+relocations, provide the Windows x64 startup contract, or implement Win32 APIs.
+The next compatibility work must add these pieces before Windows application
+execution is claimed.
