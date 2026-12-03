@@ -81,3 +81,10 @@ an RVA-layout image buffer and apply validated DIR64 base relocations. These
 helpers do not create a HeartOS process. HeartOS does not yet resolve DLL
 imports, provide the Windows x64 startup contract, or implement Win32 APIs;
 those pieces are required before Windows application execution is claimed.
+
+The Win64 import shim currently defines `KERNEL32.dll` stubs for
+`ExitProcess`, `GetStdHandle`, `WriteFile`, `WriteConsoleA`, and `GetLastError`.
+The console-output stubs call the existing HeartOS `WRITE` syscall, and the
+process-exit stub calls `EXIT`. Import resolution is a bounded host/kernel
+component today; the PE process launcher does not yet map the stub page or
+patch the image IAT, and CRT or GUI imports are unsupported.

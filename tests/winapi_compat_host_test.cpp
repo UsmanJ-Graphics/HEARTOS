@@ -1,0 +1,78 @@
+#include "kernel/process/winapi_compat.hpp"
+
+#include <cstdio>
+#include <cstring>
+
+int main()
+{
+    Process::PE64::ImportModule module{};
+    Process::PE64::Import import{};
+    std::memcpy(module.name, "KERNEL32.DLL", 13);
+    std::memcpy(import.name, "WriteFile", 10);
+    uint64_t address = 0;
+    Process::WinAPI::Error error{};
+    if (!Process::WinAPI::resolve_import(module, import, 0x50000000,
+                                         &address, &error) ||
+        address != 0x50000000 + Process::WinAPI::WRITE_FILE_OFFSET ||
+        error != Process::WinAPI::Error::None)
+    {
+        std::fputs("FAIL: resolve supported case-insensitive KERNEL32 import\n", stderr);
+        return 1;
+    }
+
+    std::memcpy(import.name, "WriteConsoleA", 14);
+    if (!Process::WinAPI::resolve_import(module, import, 0x50000000,
+                                         &address) ||
+        address != 0x50000000 + Process::WinAPI::WRITE_CONSOLE_A_OFFSET)
+    {
+        std::fputs("FAIL: resolve WriteConsoleA alias\n", stderr);
+        return 1;
+    }
+
+    std::memcpy(import.name, "CreateFileW", 12);
+    if (Process::WinAPI::resolve_import(module, import, 0x50000000,
+                                        &address, &error) ||
+        error != Process::WinAPI::Error::UnsupportedImport)
+    {
+        std::fputs("FAIL: reject unsupported Win32 import\n", stderr);
+        return 1;
+    }
+
+    std::memcpy(module.name, "MSVCRT.dll", 11);
+    std::memcpy(import.name, "ExitProcess", 12);
+    if (Process::WinAPI::resolve_import(module, import, 0x50000000,
+                                        &address, &error) ||
+        error != Process::WinAPI::Error::UnsupportedModule)
+    {
+        std::fputs("FAIL: reject unsupported DLL\n", stderr);
+        return 1;
+    }
+
+    std::memcpy(module.name, "KERNEL32.dll", 13);
+    import.by_ordinal = true;
+    if (Process::WinAPI::resolve_import(module, import, 0x50000000,
+                                        &address, &error) ||
+        error != Process::WinAPI::Error::UnsupportedOrdinal)
+    {
+        std::fputs("FAIL: reject ordinal import\n", stderr);
+        return 1;
+    }
+
+    uint8_t page[Process::WinAPI::STUB_PAGE_SIZE]{};
+    if (!Process::WinAPI::build_stub_page(page, sizeof(page)) ||
+        page[Process::WinAPI::EXIT_PROCESS_OFFSET] != 0x48 ||
+        page[Process::WinAPI::GET_STD_HANDLE_OFFSET] != 0xB8 ||
+        page[Process::WinAPI::WRITE_FILE_OFFSET] != 0x57 ||
+        page[Process::WinAPI::GET_LAST_ERROR_OFFSET] != 0x31 ||
+        page[Process::WinAPI::RETURN_TO_EXIT_OFFSET] != 0x89 ||
+        page[Process::WinAPI::RETURN_TO_EXIT_OFFSET + 2] != 0xE9 ||
+        page[Process::WinAPI::RETURN_TO_EXIT_OFFSET + 3] != 0xA9 ||
+        Process::WinAPI::build_stub_page(page, 32))
+    {
+        std::fputs("FAIL: build bounded Win64 compatibility stub page\n", stderr);
+        return 1;
+    }
+
+    std::puts("PASS: bounded KERNEL32 console and process-exit import shim");
+    return 0;
+}
