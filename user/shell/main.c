@@ -8,6 +8,7 @@
 #include "../../include/heartos_heart.h"
 #include "../monitor/monitor.h"
 #include "../gui/desktop.h"
+#include "shell_api.h"
 
 enum
 {
@@ -52,6 +53,14 @@ enum
 };
 
 enum { USERNAME_CAPACITY = 16 };
+
+static char shell_current_directory[PATH_CAPACITY] = "/";
+static char shell_session_username[USERNAME_CAPACITY] = "guest";
+static HeartOSTelemetrySnapshot shell_cpu_baseline;
+static int shell_have_cpu_baseline;
+static char* shell_capture_output;
+static size_t shell_capture_capacity;
+static size_t shell_capture_length;
 
 typedef struct
 {
@@ -115,6 +124,16 @@ static uint64_t syscall3(uint64_t number, uint64_t argument1,
 
 static void write_bytes(const char* text, size_t length)
 {
+    if (shell_capture_output)
+    {
+        const size_t available = shell_capture_capacity > shell_capture_length
+            ? shell_capture_capacity - shell_capture_length - 1 : 0;
+        const size_t copied = length < available ? length : available;
+        for (size_t index = 0; index < copied; ++index)
+            shell_capture_output[shell_capture_length++] = text[index];
+        shell_capture_output[shell_capture_length] = '\0';
+        return;
+    }
     while (length != 0)
     {
         const uint64_t chunk = length > 256 ? 256 : length;
@@ -1378,14 +1397,63 @@ static void execute_command(const char* command, char* current_directory,
     }
 }
 
+size_t heart_shell_gui_execute(const char* command, char* output,
+                               size_t output_capacity)
+{
+    if (!command || !output || output_capacity == 0)
+        return 0;
+
+    output[0] = '\0';
+    shell_capture_output = output;
+    shell_capture_capacity = output_capacity;
+    shell_capture_length = 0;
+
+    if (string_equals(command, "Hdesktop") ||
+        string_equals(command, "Hmonitor") ||
+        string_equals(command, "Hmouse"))
+    {
+        write_text("This command is unavailable inside the desktop terminal.\r\n");
+    }
+    else
+    {
+        execute_command(command, shell_current_directory,
+                        shell_session_username, &shell_cpu_baseline,
+                        &shell_have_cpu_baseline);
+    }
+
+    shell_capture_output = NULL;
+    shell_capture_capacity = 0;
+    return shell_capture_length;
+}
+
+size_t heart_shell_gui_prompt(char* output, size_t output_capacity)
+{
+    if (!output || output_capacity == 0)
+        return 0;
+
+    size_t length = 0;
+    const char* parts[] = {"HeartOS ", shell_session_username, ":",
+                           shell_current_directory, "> "};
+    for (size_t part = 0; part < sizeof(parts) / sizeof(parts[0]); ++part)
+    {
+        for (size_t index = 0; parts[part][index] != '\0'; ++index)
+        {
+            if (length + 1 >= output_capacity)
+            {
+                output[length] = '\0';
+                return length;
+            }
+            output[length++] = parts[part][index];
+        }
+    }
+    output[length] = '\0';
+    return length;
+}
+
 __attribute__((noreturn, section(".text.entry"), used)) void _start(void)
 {
     char line[LINE_CAPACITY];
     char history[HISTORY_COUNT][HISTORY_LINE_CAPACITY] = {};
-    char current_directory[PATH_CAPACITY] = "/";
-    char shell_username[USERNAME_CAPACITY] = "guest";
-    HeartOSTelemetrySnapshot cpu_baseline = {0};
-    int have_cpu_baseline = 0;
     size_t length = 0;
     size_t cursor = 0;
     size_t displayed_length = 0;
@@ -1401,7 +1469,7 @@ __attribute__((noreturn, section(".text.entry"), used)) void _start(void)
 
     for (;;)
     {
-        write_prompt(current_directory, shell_username);
+        write_prompt(shell_current_directory, shell_session_username);
         history_position = history_count;
         cursor = 0;
         displayed_length = 0;
@@ -1445,7 +1513,8 @@ __attribute__((noreturn, section(".text.entry"), used)) void _start(void)
                     line[index] = history[history_position][index];
                 line[length] = '\0';
                 cursor = length;
-                redraw_input_line(current_directory, shell_username, line,
+                redraw_input_line(shell_current_directory,
+                                  shell_session_username, line,
                                   length, cursor, displayed_length);
                 displayed_length = length;
                 continue;
@@ -1496,8 +1565,9 @@ __attribute__((noreturn, section(".text.entry"), used)) void _start(void)
                         history[history_count][index] = line[index];
                     ++history_count;
                 }
-                execute_command(line, current_directory, shell_username,
-                                &cpu_baseline, &have_cpu_baseline);
+                execute_command(line, shell_current_directory,
+                                shell_session_username, &shell_cpu_baseline,
+                                &shell_have_cpu_baseline);
                 length = 0;
                 cursor = 0;
                 displayed_length = 0;
@@ -1515,7 +1585,8 @@ __attribute__((noreturn, section(".text.entry"), used)) void _start(void)
                     if (cursor == length)
                         write_text("\b \b");
                     else
-                        redraw_input_line(current_directory, shell_username,
+                        redraw_input_line(shell_current_directory,
+                                          shell_session_username,
                                           line, length, cursor,
                                           displayed_length);
                     displayed_length = length;
@@ -1533,7 +1604,8 @@ __attribute__((noreturn, section(".text.entry"), used)) void _start(void)
                 if (cursor == length)
                     write_bytes(&character, 1);
                 else
-                    redraw_input_line(current_directory, shell_username, line,
+                    redraw_input_line(shell_current_directory,
+                                      shell_session_username, line,
                                       length, cursor, displayed_length);
                 displayed_length = length;
             }

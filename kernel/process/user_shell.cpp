@@ -106,9 +106,10 @@ namespace UserShell
                 ? remaining : Memory::Virtual::PAGE_SIZE;
             copy_page(image_pages[mapped_pages], image + offset, bytes);
 
+            /* The embedded shell is one flat segment with writable globals. */
             if (!Memory::Virtual::map_user_page(
                     &space, USER_IMAGE_BASE + offset,
-                    image_pages[mapped_pages], false))
+                    image_pages[mapped_pages], true))
             {
                 break;
             }

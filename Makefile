@@ -70,7 +70,7 @@ $(BUILD)/kernel_main.o: kernel/core/kernel_main.cpp kernel/core/logger.hpp kerne
 $(BUILD)/kernel_main_uefi.o: kernel/core/kernel_main.cpp kernel/core/logger.hpp kernel/core/shell.hpp kernel/cpu/segments.hpp kernel/cpu/user_mode.hpp kernel/interrupts/interrupts.hpp kernel/drivers/keyboard.hpp kernel/drivers/mouse.hpp kernel/drivers/pci.hpp kernel/drivers/ahci.hpp kernel/memory/physical.hpp kernel/memory/heap.hpp kernel/memory/virtual.hpp kernel/process/scheduler.hpp kernel/process/process.hpp kernel/process/user_shell.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp kernel/filesystem/partition_table.hpp kernel/filesystem/fat32.hpp kernel/security/valve_manager.hpp kernel/heart/state_machine.hpp kernel/heart/instincts.hpp kernel/telemetry/cpu_accounting.hpp include/heartos_ipc.h include/heartos_boot.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -DHEARTOS_ENABLE_USER_SHELL -c $< -o $@
 
-$(BUILD)/user_shell.o: user/shell/main.c user/monitor/monitor.h user/gui/desktop.h include/heartos_syscall.h include/heartos_keyboard.h include/heartos_mouse.h include/heartos_ipc.h include/heartos_telemetry.h include/heartos_heart.h | $(BUILD)
+$(BUILD)/user_shell.o: user/shell/main.c user/shell/shell_api.h user/monitor/monitor.h user/gui/desktop.h include/heartos_syscall.h include/heartos_keyboard.h include/heartos_mouse.h include/heartos_ipc.h include/heartos_telemetry.h include/heartos_heart.h | $(BUILD)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
 $(BUILD)/gui_toolkit.o: user/gui/toolkit.c user/gui/toolkit.h include/heartos_syscall.h include/heartos_keyboard.h include/heartos_telemetry.h | $(BUILD)
@@ -79,7 +79,7 @@ $(BUILD)/gui_toolkit.o: user/gui/toolkit.c user/gui/toolkit.h include/heartos_sy
 $(BUILD)/gui_surface.o: user/gui/surface.c user/gui/surface.h user/gui/toolkit.h include/heartos_syscall.h | $(BUILD)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
-$(BUILD)/desktop_app.o: user/gui/desktop.c user/gui/desktop.h user/gui/toolkit.h user/monitor/monitor.h include/heartos_syscall.h include/heartos_keyboard.h include/heartos_mouse.h | $(BUILD)
+$(BUILD)/desktop_app.o: user/gui/desktop.c user/gui/desktop.h user/gui/toolkit.h user/monitor/monitor.h user/shell/shell_api.h include/heartos_syscall.h include/heartos_keyboard.h include/heartos_mouse.h | $(BUILD)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
 $(BUILD)/monitor_app.o: user/monitor/monitor.c user/monitor/monitor.h user/gui/toolkit.h include/heartos_keyboard.h include/heartos_mouse.h include/heartos_telemetry.h | $(BUILD)
@@ -254,7 +254,7 @@ $(IMAGE): $(BUILD)/stage1.bin $(BUILD)/stage2.padded $(BUILD)/kernel.padded | $(
 	ls -lh $@
 
 $(BUILD)/uefi/BOOTX64.EFI: boot/HeartBoot/uefi/x86_64/loader.c include/heartos_boot.h
-	$(MAKE) -C boot/HeartBoot/uefi/x86_64 ROOT=../../../../ OUT=../../../../$(BUILD)/uefi
+	$(MAKE) -C boot/HeartBoot/uefi/x86_64 ROOT=../../../../ OUT=$(abspath $(BUILD)/uefi)
 
 prepare-ahci-test-disk: | $(BUILD)
 	$(PYTHON) scripts/create_ahci_test_disk.py $(AHCI_TEST_DISK)

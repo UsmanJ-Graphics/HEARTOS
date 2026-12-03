@@ -8,6 +8,7 @@
 #include "../../include/heartos_syscall.h"
 #include "../../include/heartos_keyboard.h"
 #include "../../include/heartos_mouse.h"
+#include "../shell/shell_api.h"
 
 enum
 {
@@ -23,8 +24,26 @@ enum
     FILE_BUFFER_SIZE = HEARTOS_MAX_DIRECTORY_LIST_BYTES,
     FILE_ENTRY_LIMIT = 48,
     PREVIEW_SIZE = 768,
-    FILE_ROW_HEIGHT = 24
+    FILE_ROW_HEIGHT = 24,
+    TERMINAL_OUTPUT_CAPACITY = 4096,
+    TERMINAL_LINE_CAPACITY = 128,
+    TERMINAL_HISTORY_COUNT = 16
 };
+
+typedef struct
+{
+    char output[TERMINAL_OUTPUT_CAPACITY];
+    size_t output_length;
+    char line[TERMINAL_LINE_CAPACITY];
+    size_t length;
+    size_t cursor;
+    char history[TERMINAL_HISTORY_COUNT][TERMINAL_LINE_CAPACITY];
+    size_t history_count;
+    size_t history_position;
+    size_t scroll_rows;
+} TerminalState;
+
+static TerminalState desktop_terminal;
 
 static uint64_t call1(uint64_t number, uint64_t a1)
 {
@@ -163,12 +182,14 @@ static void draw_desktop(const HeartGuiDisplayInfo* display, int selection)
     text(44, 98, "Choose an app. Your files remain in the VFS.", COLOR_MUTED);
     draw_app_tile(72, 158, "[F]", "FILES", selection == 0);
     draw_app_tile(72, 280, "[H]", "HEART MONITOR", selection == 1);
+    draw_app_tile(72, 402, "[>]", "TERMINAL", selection == 2);
 
     rect(36, display->height - 116, display->width - 72, 42, COLOR_PANEL);
     rect(36, display->height - 116, 4, 42, COLOR_RED);
     text(56, display->height - 102, "HEARTOS", COLOR_PINK);
     text(184, display->height - 102, "FILES", COLOR_TEXT);
     text(270, display->height - 102, "MONITOR", COLOR_TEXT);
+    text(370, display->height - 102, "TERMINAL", COLOR_TEXT);
     text(display->width - 180, display->height - 102,
          "FILES: VFS", COLOR_GREEN);
 }
@@ -196,6 +217,295 @@ typedef struct
     int drag_outline_visible;
     int visible;
 } BrowserWindow;
+
+static void terminal_append(TerminalState* state, const char* value)
+{
+    for (size_t index = 0; value[index] != '\0'; ++index)
+    {
+        if (state->output_length + 1 >= sizeof(state->output))
+        {
+            size_t remove = state->output_length / 2;
+            while (remove < state->output_length &&
+                   state->output[remove] != '\n')
+                ++remove;
+            if (remove < state->output_length)
+                ++remove;
+            else
+                remove = state->output_length;
+            size_t remaining = state->output_length - remove;
+            for (size_t move = 0; move < remaining; ++move)
+                state->output[move] = state->output[remove + move];
+            state->output_length = remaining;
+            state->output[state->output_length] = '\0';
+        }
+        state->output[state->output_length++] = value[index];
+        state->output[state->output_length] = '\0';
+    }
+}
+
+static void terminal_store_history(TerminalState* state)
+{
+    if (state->length == 0 || state->length >= TERMINAL_LINE_CAPACITY ||
+        (state->history_count != 0 &&
+         same_text(state->history[state->history_count - 1], state->line)))
+        return;
+    if (state->history_count == TERMINAL_HISTORY_COUNT)
+    {
+        for (size_t entry = 1; entry < TERMINAL_HISTORY_COUNT; ++entry)
+            copy_text(state->history[entry - 1], state->history[entry],
+                      TERMINAL_LINE_CAPACITY);
+        --state->history_count;
+    }
+    copy_text(state->history[state->history_count++], state->line,
+              TERMINAL_LINE_CAPACITY);
+}
+
+static void terminal_submit(TerminalState* state)
+{
+    state->line[state->length] = '\0';
+    terminal_store_history(state);
+    state->scroll_rows = 0;
+
+    char prompt[HEARTOS_MAX_FILE_PATH_LENGTH + 32];
+    (void)heart_shell_gui_prompt(prompt, sizeof(prompt));
+    terminal_append(state, prompt);
+    terminal_append(state, state->line);
+    terminal_append(state, "\r\n");
+
+    char result[2048];
+    const size_t result_length = heart_shell_gui_execute(
+        state->line, result, sizeof(result));
+    result[result_length < sizeof(result) ? result_length : sizeof(result) - 1]
+        = '\0';
+    terminal_append(state, result);
+    if (result_length != 0 && result[result_length - 1] != '\n')
+        terminal_append(state, "\r\n");
+
+    state->length = 0;
+    state->cursor = 0;
+    state->line[0] = '\0';
+    state->history_position = state->history_count;
+}
+
+static uint32_t terminal_visible_rows(const BrowserWindow* window)
+{
+    const uint32_t content_height = window->height - 42;
+    const uint32_t output_y = 14;
+    const uint32_t input_y = content_height > 30
+        ? content_height - 26 : 4;
+    const uint32_t rows = input_y > output_y
+        ? (input_y - output_y) / 18 : 1;
+    return rows == 0 ? 1 : rows;
+}
+
+static uint32_t terminal_columns(const BrowserWindow* window)
+{
+    const uint32_t content_width = window->width - 6;
+    uint32_t columns = (content_width - 24) / 8;
+    if (columns > 144) columns = 144;
+    return columns == 0 ? 1 : columns;
+}
+
+static uint32_t terminal_output_rows(const TerminalState* state,
+                                     const BrowserWindow* window)
+{
+    const uint32_t max_columns = terminal_columns(window);
+    uint32_t rows = 1;
+    uint32_t column = 0;
+    for (size_t index = 0; index < state->output_length; ++index)
+    {
+        const char character = state->output[index];
+        if (character == '\n' ||
+            (character != '\r' && ++column >= max_columns))
+        {
+            ++rows;
+            column = 0;
+        }
+    }
+    return rows;
+}
+
+static int terminal_handle_key(TerminalState* state,
+                               const BrowserWindow* window, uint16_t key)
+{
+    const uint32_t page_rows = terminal_visible_rows(window);
+    const uint32_t output_rows = terminal_output_rows(state, window);
+    const uint32_t max_scroll = output_rows > page_rows
+        ? output_rows - page_rows : 0;
+    if (key == HEARTOS_KEY_PAGE_UP)
+    {
+        state->scroll_rows = state->scroll_rows + page_rows > max_scroll
+            ? max_scroll : state->scroll_rows + page_rows;
+        return 1;
+    }
+    if (key == HEARTOS_KEY_PAGE_DOWN)
+    {
+        state->scroll_rows = state->scroll_rows > page_rows
+            ? state->scroll_rows - page_rows : 0;
+        return 1;
+    }
+
+    if (key == '\r' || key == '\n')
+    {
+        terminal_submit(state);
+        return 1;
+    }
+    if (key == HEARTOS_KEY_LEFT)
+    {
+        if (state->cursor != 0) --state->cursor;
+        return 1;
+    }
+    if (key == HEARTOS_KEY_RIGHT)
+    {
+        if (state->cursor < state->length) ++state->cursor;
+        return 1;
+    }
+    if (key == HEARTOS_KEY_UP || key == HEARTOS_KEY_DOWN)
+    {
+        if (state->history_count == 0)
+            return 0;
+        if (key == HEARTOS_KEY_UP)
+        {
+            if (state->history_position == 0 ||
+                state->history_position >= state->history_count)
+                state->history_position = state->history_count - 1;
+            else
+                --state->history_position;
+        }
+        else if (state->history_position < state->history_count)
+            ++state->history_position;
+        if (state->history_position == state->history_count)
+        {
+            state->length = 0;
+            state->line[0] = '\0';
+        }
+        else
+        {
+            copy_text(state->line,
+                      state->history[state->history_position],
+                      sizeof(state->line));
+            state->length = text_length(state->line);
+        }
+        state->cursor = state->length;
+        state->scroll_rows = 0;
+        return 1;
+    }
+    if (key == '\b')
+    {
+        if (state->cursor != 0)
+        {
+            for (size_t index = state->cursor; index < state->length; ++index)
+                state->line[index - 1] = state->line[index];
+            --state->cursor;
+            --state->length;
+            state->line[state->length] = '\0';
+            state->scroll_rows = 0;
+            return 1;
+        }
+        return 0;
+    }
+    if (key >= 0x20 && key <= 0x7E &&
+        state->length + 1 < sizeof(state->line))
+    {
+        for (size_t index = state->length; index > state->cursor; --index)
+            state->line[index] = state->line[index - 1];
+        state->line[state->cursor++] = (char)key;
+        ++state->length;
+        state->line[state->length] = '\0';
+        state->scroll_rows = 0;
+        return 1;
+    }
+    return 0;
+}
+
+static void draw_terminal_window(const TerminalState* state,
+                                const BrowserWindow* window)
+{
+    const uint32_t x = window->x;
+    const uint32_t y = window->y;
+    const uint32_t w = window->width;
+    const uint32_t h = window->height;
+    rect(x, y, w, h, COLOR_CRIMSON);
+    rect(x + 2, y + 2, w - 4, h - 4, COLOR_PANEL);
+    rect(x + 2, y + 2, w - 4, 34, COLOR_PANEL_LIGHT);
+    text(x + 14, y + 12, "HEARTOS TERMINAL", COLOR_TEXT);
+    text(x + w - 78, y + 12, "_", COLOR_MUTED);
+    rect(x + w - 42, y + 7, 30, 26, COLOR_CRIMSON);
+    text(x + w - 34, y + 13, "X", COLOR_TEXT);
+
+    const uint32_t content_height = h - 42;
+    const uint32_t content_width = w - 6;
+    if (!HeartGui_set_viewport(x + 3, y + 38,
+                               content_width, content_height))
+        return;
+    rect(0, 0, content_width, content_height, COLOR_BG);
+
+    const uint32_t output_x = 12;
+    const uint32_t output_y = 14;
+    const uint32_t line_height = 18;
+    const uint32_t input_y = content_height > 30
+        ? content_height - 26 : 4;
+    const uint32_t max_rows = terminal_visible_rows(window);
+    const uint32_t max_columns = terminal_columns(window);
+    const uint32_t output_rows = terminal_output_rows(state, window);
+    const uint32_t skipped_rows = output_rows > max_rows + state->scroll_rows
+        ? output_rows - max_rows - (uint32_t)state->scroll_rows : 0;
+
+    size_t first = 0;
+    uint32_t completed_rows = 0;
+    uint32_t column = 0;
+    for (size_t index = 0; index < state->output_length; ++index)
+    {
+        const char character = state->output[index];
+        if (character == '\n' ||
+            (character != '\r' && ++column >= max_columns))
+        {
+            ++completed_rows;
+            column = 0;
+            if (completed_rows <= skipped_rows)
+                first = index + 1;
+        }
+    }
+
+    uint32_t row = 0;
+    char line[145];
+    size_t line_length = 0;
+    column = 0;
+    for (size_t index = first; index < state->output_length; ++index)
+    {
+        const char character = state->output[index];
+        if (character == '\r')
+            continue;
+        if (character == '\n' || column >= max_columns)
+        {
+            line[line_length] = '\0';
+            if (row < max_rows)
+                text(output_x, output_y + row * line_height, line, COLOR_TEXT);
+            ++row;
+            line_length = 0;
+            column = 0;
+            if (character == '\n')
+                continue;
+        }
+        if (line_length + 1 < sizeof(line))
+            line[line_length++] = character;
+        ++column;
+    }
+    if (row < max_rows)
+    {
+        line[line_length] = '\0';
+        text(output_x, output_y + row * line_height, line, COLOR_TEXT);
+    }
+
+    char prompt[HEARTOS_MAX_FILE_PATH_LENGTH + 32];
+    const size_t prompt_length = heart_shell_gui_prompt(prompt, sizeof(prompt));
+    text(output_x, input_y, prompt, COLOR_PINK);
+    text(output_x + (uint32_t)prompt_length * 8, input_y, state->line,
+         COLOR_TEXT);
+    text(output_x + (uint32_t)(prompt_length + state->cursor) * 8,
+         input_y + 1, "_", COLOR_RED);
+    HeartGui_clear_viewport();
+}
 
 static int load_directory(BrowserState* state, const char* path)
 {
@@ -474,33 +784,50 @@ static int monitor_supports_desktop_window(const HeartGuiDisplayInfo* display)
 static void run_file_browser(const HeartGuiDisplayInfo* display,
                              uint32_t* pointer_x, uint32_t* pointer_y,
                              uint32_t* pointer_buttons,
-                             int start_monitor)
+                             int start_app)
 {
     BrowserState state = {0};
     BrowserWindow window = {0};
     BrowserWindow monitor_window = {0};
+    BrowserWindow terminal_window = {0};
     window.width = display->width > 1000
         ? display->width - 320 : display->width - 180;
     window.height = display->height - 170;
     window.x = (display->width - window.width) / 2;
     window.y = 52;
-    window.visible = !start_monitor;
+    window.visible = start_app == 0;
     monitor_window.width = display->width - 240;
     monitor_window.height = display->height - 180;
     monitor_window.x = display->width - monitor_window.width - 24;
     monitor_window.y = 96;
-    monitor_window.visible = start_monitor;
+    monitor_window.visible = start_app == 1;
+    terminal_window.width = display->width > 1080
+        ? 760 : display->width - 80;
+    terminal_window.height = display->height - 220;
+    terminal_window.x = (display->width - terminal_window.width) / 2;
+    terminal_window.y = 92;
+    terminal_window.visible = start_app == 2;
+    if (terminal_window.width < 520 || terminal_window.height < 360)
+    {
+        terminal_window.width = display->width - 48;
+        terminal_window.height = display->height - 160;
+        terminal_window.x = 24;
+        terminal_window.y = 52;
+    }
     char path[HEARTOS_MAX_FILE_PATH_LENGTH + 1] = "/";
     int selected = 0;
-    int desktop_selection = start_monitor ? 1 : 0;
+    int desktop_selection = start_app == 1 ? 1 : start_app == 2 ? 2 : 0;
     uint32_t monitor_tab = 0;
     size_t first_visible = 0;
     int preview_open = 0;
-    int focus = start_monitor ? 2 : 1;
+    int focus = start_app == 1 ? 2 : start_app == 2 ? 3 : 1;
     uint64_t last_monitor_refresh = HeartGui_get_ticks();
     if (!load_directory(&state, path))
         return;
-    if (start_monitor && !monitor_supports_desktop_window(display))
+    if (desktop_terminal.output_length == 0)
+        terminal_append(&desktop_terminal,
+            "HeartOS desktop terminal\r\nType help to see available commands.\r\n");
+    if (start_app == 1 && !monitor_supports_desktop_window(display))
     {
         heart_monitor_run();
         return;
@@ -520,9 +847,16 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
             draw_desktop(display, desktop_selection);
             if (monitor_window.visible && focus != 2)
                 draw_monitor_window(&monitor_window, monitor_tab);
-            if (window.visible)
+            if (terminal_window.visible && focus != 3)
+                draw_terminal_window(&desktop_terminal, &terminal_window);
+            if (window.visible && focus != 1)
                 draw_file_browser(&state, &window, path, selected, first_visible,
                                   preview_open);
+            if (window.visible && focus == 1)
+                draw_file_browser(&state, &window, path, selected, first_visible,
+                                  preview_open);
+            if (terminal_window.visible && focus == 3)
+                draw_terminal_window(&desktop_terminal, &terminal_window);
             if (monitor_window.visible && focus == 2)
                 draw_monitor_window(&monitor_window, monitor_tab);
             (void)HeartGui_set_pointer(*pointer_x, *pointer_y,
@@ -599,7 +933,7 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
         else if (focus == 0 &&
                  (key == HEARTOS_KEY_UP || key == HEARTOS_KEY_DOWN))
         {
-            desktop_selection = (desktop_selection + 1) % 2;
+            desktop_selection = (desktop_selection + 1) % 3;
             redraw = 1;
         }
         else if (focus == 0 && (key == '\r' || key == '\n'))
@@ -608,6 +942,11 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
             {
                 window.visible = 1;
                 focus = 1;
+            }
+            else if (desktop_selection == 2)
+            {
+                terminal_window.visible = 1;
+                focus = 3;
             }
             else
             {
@@ -632,14 +971,24 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                 ((key == HEARTOS_KEY_UP || key == HEARTOS_KEY_LEFT) ? 4 : 1)) % 5;
             redraw = 1;
         }
+        else if (focus == 3 && terminal_window.visible &&
+                 terminal_handle_key(&desktop_terminal,
+                                     &terminal_window, key))
+        {
+            redraw = 1;
+        }
         else if (key == '\t')
         {
             if (focus == 0)
-                focus = window.visible ? 1 : monitor_window.visible ? 2 : 0;
+                focus = window.visible ? 1 : monitor_window.visible ? 2
+                    : terminal_window.visible ? 3 : 0;
             else if (focus == 1)
-                focus = monitor_window.visible ? 2 : 0;
+                focus = monitor_window.visible ? 2 : terminal_window.visible
+                    ? 3 : 0;
+            else if (focus == 2)
+                focus = terminal_window.visible ? 3 : window.visible ? 1 : 0;
             else
-                focus = window.visible ? 1 : 0;
+                focus = window.visible ? 1 : monitor_window.visible ? 2 : 0;
             redraw = 1;
         }
 
@@ -662,7 +1011,8 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
             const int left_was_down =
                 (*pointer_buttons & HEARTOS_MOUSE_BUTTON_LEFT) != 0;
             BrowserWindow* dragging_window = window.dragging ? &window
-                : monitor_window.dragging ? &monitor_window : NULL;
+                : monitor_window.dragging ? &monitor_window
+                : terminal_window.dragging ? &terminal_window : NULL;
             if (dragging_window && left_down)
             {
                 int64_t next_x = (int64_t)*pointer_x -
@@ -693,10 +1043,12 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
             }
             else if (!left_down)
             {
-                if (window.dragging || monitor_window.dragging)
+                if (window.dragging || monitor_window.dragging ||
+                    terminal_window.dragging)
                 {
-                    BrowserWindow* moved_window = window.dragging
-                        ? &window : &monitor_window;
+                    BrowserWindow* moved_window = window.dragging ? &window
+                        : monitor_window.dragging ? &monitor_window
+                        : &terminal_window;
                     if (moved_window->x != moved_window->move_x ||
                         moved_window->y != moved_window->move_y)
                     {
@@ -708,6 +1060,7 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                 }
                 window.dragging = 0;
                 monitor_window.dragging = 0;
+                terminal_window.dragging = 0;
             }
 
             if (left_down && !left_was_down)
@@ -717,15 +1070,67 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                     *pointer_x < monitor_window.x + monitor_window.width &&
                     *pointer_y >= monitor_window.y &&
                     *pointer_y < monitor_window.y + monitor_window.height;
+                int in_terminal = terminal_window.visible &&
+                    *pointer_x >= terminal_window.x &&
+                    *pointer_x < terminal_window.x + terminal_window.width &&
+                    *pointer_y >= terminal_window.y &&
+                    *pointer_y < terminal_window.y + terminal_window.height;
                 int in_window = window.visible && *pointer_x >= window.x &&
                     *pointer_x < window.x + window.width &&
                     *pointer_y >= window.y &&
                     *pointer_y < window.y + window.height;
                 if (focus == 2 && in_monitor)
+                {
                     in_window = 0;
-                else if (focus == 1 && in_window)
+                    in_terminal = 0;
+                }
+                else if (focus == 3 && in_terminal)
+                {
                     in_monitor = 0;
-                if (in_monitor && *pointer_y < monitor_window.y + 36)
+                    in_window = 0;
+                }
+                else if (focus == 1 && in_window)
+                {
+                    in_monitor = 0;
+                    in_terminal = 0;
+                }
+                else if (in_terminal)
+                {
+                    in_monitor = 0;
+                    in_window = 0;
+                }
+                if (in_terminal && *pointer_y < terminal_window.y + 36)
+                {
+                    focus = 3;
+                    const uint32_t relative_x =
+                        *pointer_x - terminal_window.x;
+                    if (relative_x >= terminal_window.width - 42)
+                    {
+                        terminal_window.visible = 0;
+                        focus = window.visible ? 1 : monitor_window.visible ? 2 : 0;
+                    }
+                    else if (relative_x >= terminal_window.width - 78)
+                    {
+                        terminal_window.visible = 0;
+                        focus = window.visible ? 1 : monitor_window.visible ? 2 : 0;
+                    }
+                    else
+                    {
+                        terminal_window.dragging = 1;
+                        terminal_window.drag_x =
+                            *pointer_x - terminal_window.x;
+                        terminal_window.drag_y =
+                            *pointer_y - terminal_window.y;
+                        terminal_window.move_x = terminal_window.x;
+                        terminal_window.move_y = terminal_window.y;
+                        terminal_window.drag_outline_visible = 1;
+                        draw_drag_outline(terminal_window.x,
+                            terminal_window.y, terminal_window.width,
+                            terminal_window.height, COLOR_PINK);
+                    }
+                    redraw = 1;
+                }
+                else if (in_monitor && *pointer_y < monitor_window.y + 36)
                 {
                     focus = 2;
                     redraw = 1;
@@ -829,6 +1234,11 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                         redraw = 1;
                     }
                 }
+                else if (in_terminal)
+                {
+                    focus = 3;
+                    redraw = 1;
+                }
                 else if (in_monitor)
                 {
                     focus = 2;
@@ -852,6 +1262,15 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                         heart_monitor_run();
                         focus = 0;
                     }
+                    redraw = 1;
+                }
+                else if ((*pointer_y >= 392 && *pointer_y < 500 &&
+                          *pointer_x < 220) ||
+                         (*pointer_y > display->height - 140 &&
+                          *pointer_x >= 390 && *pointer_x < 520))
+                {
+                    terminal_window.visible = 1;
+                    focus = 3;
                     redraw = 1;
                 }
                 else if ((*pointer_y >= 148 && *pointer_y < 250 &&
@@ -910,7 +1329,7 @@ void heart_desktop_run(void)
             break;
         if (key == HEARTOS_KEY_UP || key == HEARTOS_KEY_DOWN)
         {
-            selection = (selection + 1) % 2;
+            selection = (selection + 1) % 3;
             redraw = 1;
         }
         else if (key == '\r' || key == '\n')
@@ -918,9 +1337,12 @@ void heart_desktop_run(void)
             if (selection == 0)
                 run_file_browser(&display, &pointer_x, &pointer_y,
                                  &pointer_buttons, 0);
-            else
+            else if (selection == 1)
                 run_file_browser(&display, &pointer_x, &pointer_y,
                                  &pointer_buttons, 1);
+            else
+                run_file_browser(&display, &pointer_x, &pointer_y,
+                                 &pointer_buttons, 2);
             redraw = 1;
         }
 
@@ -955,6 +1377,14 @@ void heart_desktop_run(void)
                                      &pointer_buttons, 1);
                     redraw = 1;
                 }
+                else if (pointer_y >= 392 && pointer_y < 500 &&
+                         pointer_x < 220)
+                {
+                    selection = 2;
+                    run_file_browser(&display, &pointer_x, &pointer_y,
+                                     &pointer_buttons, 2);
+                    redraw = 1;
+                }
                 else if (pointer_y > display.height - 140 && pointer_x < 270)
                 {
                     selection = 0;
@@ -967,6 +1397,13 @@ void heart_desktop_run(void)
                     selection = 1;
                     run_file_browser(&display, &pointer_x, &pointer_y,
                                      &pointer_buttons, 1);
+                    redraw = 1;
+                }
+                else if (pointer_y > display.height - 140 && pointer_x < 520)
+                {
+                    selection = 2;
+                    run_file_browser(&display, &pointer_x, &pointer_y,
+                                     &pointer_buttons, 2);
                     redraw = 1;
                 }
             }

@@ -46,8 +46,12 @@ those limits clear.
    syscalls; show `/`, nested folders, and the actual mounted test volume. Add
    directory navigation and supported text-file viewing. Do not invent a Home
    tree, Trash behavior, or writable disk volume before those services exist.
-3. **App integration:** host HeartMonitor and the existing shell as windows,
-   retaining their current working behavior.
+3. **App integration:** HeartMonitor and the existing HeartShell now run as
+   desktop windows. The Terminal calls the real command dispatcher, shares the
+   shell's current directory and session display name, and has its own line
+   editor, bounded command history, and Page Up/Down output scrolling. QEMU
+   checks confirmed commands, identity updates, history, scrolling, and Escape
+   navigation.
 4. **Polish:** add lightweight transitions, settings, and visual refinement
    after measuring redraw cost and input responsiveness in QEMU.
 
@@ -55,7 +59,9 @@ those limits clear.
 
 - QEMU boots to the shell or desktop without losing the existing boot checks.
 - The desktop opens the monitor and terminal, and windows can be focused,
-  moved, and closed with mouse and keyboard.
+  moved, and closed with mouse and keyboard. The Terminal runs real HeartShell
+  commands and keeps the shell's current directory and session name. Page
+  Up/Down scrolls terminal output without taking away Up/Down shell history.
 - File Manager lists entries returned by VFS, navigates nested directories,
   and opens a readable text file. The visible drive and access mode match the
   mounted kernel volume.
