@@ -17,6 +17,7 @@ namespace
         Process::PE64::MAX_IMAGE_SIZE / Memory::Virtual::PAGE_SIZE;
     constexpr size_t PE_STACK_PAGES = 4;
     constexpr size_t PE_MAX_OWNED_PAGES = PE_MAX_IMAGE_PAGES + 1 + PE_STACK_PAGES;
+    constexpr size_t PE_MAX_BASE_CANDIDATES = 128;
     constexpr uint64_t USER_ADDRESS_LIMIT = 0x0000008000000000ULL;
 
     struct OwnedPage
@@ -188,6 +189,165 @@ namespace
         }
         return true;
     }
+
+    bool make_image_layout(uint64_t image_base, uint32_t image_size,
+                           uint64_t* image_end, uint64_t* stub_base,
+                           uint64_t* stack_base, uint64_t* stack_top)
+    {
+        if (!image_end || !stub_base || !stack_base || !stack_top ||
+            image_base < 0x100000000ULL ||
+            (image_base & 0xFFFF) != 0 ||
+            image_base >= USER_ADDRESS_LIMIT ||
+            image_size > USER_ADDRESS_LIMIT - image_base)
+            return false;
+
+        *image_end = image_base + image_size;
+        if ((*image_end & (Memory::Virtual::PAGE_SIZE - 1)) != 0 ||
+            *image_end > USER_ADDRESS_LIMIT -
+                (1 + PE_STACK_PAGES) * Memory::Virtual::PAGE_SIZE)
+            return false;
+        *stub_base = *image_end;
+        *stack_base = *stub_base + Memory::Virtual::PAGE_SIZE;
+        *stack_top = *stack_base + PE_STACK_PAGES *
+            Memory::Virtual::PAGE_SIZE;
+        return *stack_top <= USER_ADDRESS_LIMIT;
+    }
+
+    bool layout_is_free(Memory::Virtual::AddressSpace* address_space,
+                        uint64_t image_base, uint32_t image_size,
+                        uint64_t stub_base, uint64_t stack_base)
+    {
+        uint64_t ignored_physical = 0;
+        for (uint64_t offset = 0; offset < image_size;
+             offset += Memory::Virtual::PAGE_SIZE)
+        {
+            if (Memory::Virtual::translate_user_in_address_space(
+                    address_space, image_base + offset,
+                    &ignored_physical, false))
+                return false;
+        }
+        if (Memory::Virtual::translate_user_in_address_space(
+                address_space, stub_base, &ignored_physical, false))
+            return false;
+        for (size_t index = 0; index < PE_STACK_PAGES; ++index)
+        {
+            if (Memory::Virtual::translate_user_in_address_space(
+                    address_space,
+                    stack_base + index * Memory::Virtual::PAGE_SIZE,
+                    &ignored_physical, false))
+                return false;
+        }
+        return true;
+    }
+
+    bool choose_image_layout(Memory::Virtual::AddressSpace* address_space,
+                             const Process::PE64::ImagePlan& plan,
+                             uint64_t* image_base, uint64_t* image_end,
+                             uint64_t* stub_base, uint64_t* stack_base,
+                             uint64_t* stack_top)
+    {
+        if (!address_space || !image_base || !image_end || !stub_base ||
+            !stack_base || !stack_top)
+            return false;
+
+        const uint64_t span = static_cast<uint64_t>(plan.image_size) +
+            (1 + PE_STACK_PAGES) * Memory::Virtual::PAGE_SIZE;
+        const uint64_t candidate_stride = (span + 0xFFFFULL) & ~0xFFFFULL;
+        if (candidate_stride < span)
+            return false;
+
+        uint64_t candidate = plan.preferred_base;
+        for (size_t index = 0; index < PE_MAX_BASE_CANDIDATES; ++index)
+        {
+            uint64_t candidate_end = 0;
+            uint64_t candidate_stub = 0;
+            uint64_t candidate_stack = 0;
+            uint64_t candidate_top = 0;
+            if (make_image_layout(candidate, plan.image_size,
+                                  &candidate_end, &candidate_stub,
+                                  &candidate_stack, &candidate_top) &&
+                layout_is_free(address_space, candidate, plan.image_size,
+                               candidate_stub, candidate_stack))
+            {
+                if (candidate != plan.preferred_base &&
+                    (plan.relocation_size == 0 ||
+                     plan.relocation_count == 0))
+                    return false;
+                *image_base = candidate;
+                *image_end = candidate_end;
+                *stub_base = candidate_stub;
+                *stack_base = candidate_stack;
+                *stack_top = candidate_top;
+                return true;
+            }
+
+            if (candidate > USER_ADDRESS_LIMIT - candidate_stride)
+                break;
+            candidate += candidate_stride;
+        }
+        return false;
+    }
+
+    bool copy_from_child(Memory::Virtual::AddressSpace* address_space,
+                         uint64_t source, void* destination, size_t length)
+    {
+        uint8_t* bytes = static_cast<uint8_t*>(destination);
+        while (length != 0)
+        {
+            uint64_t physical = 0;
+            if (!Memory::Virtual::translate_user_in_address_space(
+                    address_space, source, &physical, false))
+                return false;
+            const size_t page_remaining = Memory::Virtual::PAGE_SIZE -
+                static_cast<size_t>(source &
+                    (Memory::Virtual::PAGE_SIZE - 1));
+            const size_t chunk = length < page_remaining
+                ? length : page_remaining;
+            const volatile uint8_t* input =
+                reinterpret_cast<const volatile uint8_t*>(
+                    static_cast<uintptr_t>(physical));
+            for (size_t index = 0; index < chunk; ++index)
+                bytes[index] = input[index];
+            source += chunk;
+            bytes += chunk;
+            length -= chunk;
+        }
+        return true;
+    }
+
+    bool relocate_child_image(Memory::Virtual::AddressSpace* address_space,
+                              uint64_t image_base,
+                              const Process::PE64::ImagePlan& plan)
+    {
+        if (image_base == plan.preferred_base)
+            return true;
+        if (plan.relocation_size == 0 || plan.relocation_count == 0)
+            return false;
+
+        for (size_t index = 0; index < plan.relocation_count; ++index)
+        {
+            const Process::PE64::Relocation& relocation =
+                plan.relocations[index];
+            if (relocation.type != 10 ||
+                relocation.target_rva > plan.image_size ||
+                sizeof(uint64_t) > plan.image_size - relocation.target_rva)
+                return false;
+            uint64_t value = 0;
+            if (!copy_from_child(address_space,
+                    image_base + relocation.target_rva,
+                    &value, sizeof(value)))
+                return false;
+            uint64_t adjusted = 0;
+            if (!Process::PE64::relocate_value(
+                    value, plan.preferred_base, image_base, &adjusted))
+                return false;
+            if (!copy_to_child(address_space,
+                    image_base + relocation.target_rva,
+                    &adjusted, sizeof(adjusted)))
+                return false;
+        }
+        return true;
+    }
 }
 
 namespace Process
@@ -232,20 +392,24 @@ namespace PE64
         if (!inspect(pe_file_buffer, file_size, &pe_plan))
             return launch_error("PE launcher rejected the PE32+ image.");
 
-        const uint64_t image_base = pe_plan.preferred_base;
-        const uint64_t image_end = image_base + pe_plan.image_size;
-        const uint64_t stub_base = image_end;
-        const uint64_t stack_base = stub_base + Memory::Virtual::PAGE_SIZE;
-        const uint64_t stack_top = stack_base +
-            PE_STACK_PAGES * Memory::Virtual::PAGE_SIZE;
-        if (image_end < image_base || stack_top >= USER_ADDRESS_LIMIT ||
-            (stub_base & (Memory::Virtual::PAGE_SIZE - 1)) != 0 ||
-            !preflight_imports(stub_base))
-            return launch_error("PE image address layout or imports are unsupported.");
-
         Memory::Virtual::AddressSpace address_space{};
         if (!Memory::Virtual::create_address_space(&address_space))
             return launch_error("PE launcher could not create a child address space.");
+
+        uint64_t image_base = 0;
+        uint64_t image_end = 0;
+        uint64_t stub_base = 0;
+        uint64_t stack_base = 0;
+        uint64_t stack_top = 0;
+        if (!choose_image_layout(&address_space, pe_plan, &image_base,
+                                 &image_end, &stub_base, &stack_base,
+                                 &stack_top) ||
+            !preflight_imports(stub_base))
+        {
+            release_image(&address_space, 0);
+            return launch_error("PE image has no free supported layout or imports.");
+        }
+
         size_t owned_count = 0;
         const size_t image_page_count = pe_plan.image_size /
                                        Memory::Virtual::PAGE_SIZE;
@@ -295,6 +459,12 @@ namespace PE64
             }
         }
 
+        if (!relocate_child_image(&address_space, image_base, pe_plan))
+        {
+            release_image(&address_space, owned_count);
+            return launch_error("PE launcher could not apply the image base relocations.");
+        }
+
         if (!WinAPI::build_stub_page(pe_stub_page, sizeof(pe_stub_page)) ||
             !copy_to_child(&address_space, stub_base, pe_stub_page,
                            sizeof(pe_stub_page)))
@@ -329,7 +499,9 @@ namespace PE64
         }
 
         uint64_t process_id = 0;
-        if (!Process::create_user_process(&address_space, pe_plan.entry,
+        const uint64_t user_entry = image_base +
+            (pe_plan.entry - pe_plan.preferred_base);
+        if (!Process::create_user_process(&address_space, user_entry,
                                           initial_stack, &process_id,
                                           Process::UserProcessKind::Application))
         {

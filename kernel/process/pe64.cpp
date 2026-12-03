@@ -472,6 +472,28 @@ namespace PE64
         return true;
     }
 
+    bool relocate_value(uint64_t value, uint64_t preferred_base,
+                        uint64_t load_base, uint64_t* relocated_value)
+    {
+        if (!relocated_value)
+            return false;
+        if (load_base > preferred_base)
+        {
+            const uint64_t delta = load_base - preferred_base;
+            if (value > UINT64_MAX - delta)
+                return false;
+            *relocated_value = value + delta;
+        }
+        else
+        {
+            const uint64_t delta = preferred_base - load_base;
+            if (value < delta)
+                return false;
+            *relocated_value = value - delta;
+        }
+        return true;
+    }
+
     bool apply_relocations(uint8_t* mapped_image, size_t mapped_size,
                            const ImagePlan* plan, uint64_t load_base)
     {
@@ -491,24 +513,14 @@ namespace PE64
             if (relocation.type != 10 || relocation.target_rva > mapped_size ||
                 8 > mapped_size - relocation.target_rva)
                 return false;
-            uint64_t value = read_u64(mapped_image + relocation.target_rva);
-            if (load_base > plan->preferred_base)
-            {
-                const uint64_t delta = load_base - plan->preferred_base;
-                if (value > UINT64_MAX - delta)
-                    return false;
-                value += delta;
-            }
-            else
-            {
-                const uint64_t delta = plan->preferred_base - load_base;
-                if (value < delta)
-                    return false;
-                value -= delta;
-            }
+            const uint64_t value = read_u64(mapped_image + relocation.target_rva);
+            uint64_t adjusted = 0;
+            if (!relocate_value(value, plan->preferred_base, load_base,
+                                &adjusted))
+                return false;
             for (size_t byte = 0; byte < 8; ++byte)
                 mapped_image[relocation.target_rva + byte] =
-                    static_cast<uint8_t>(value >> (byte * 8));
+                    static_cast<uint8_t>(adjusted >> (byte * 8));
         }
         return true;
     }

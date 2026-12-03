@@ -113,6 +113,20 @@ int main()
     using Process::PE64::Error;
     Process::PE64::ImagePlan plan{};
     Process::PE64::Error error{};
+    uint64_t relocated_value = 0;
+    if (!Process::PE64::relocate_value(0x140001000ULL, 0x140000000ULL,
+                                      0x180000000ULL, &relocated_value) ||
+        relocated_value != 0x180001000ULL ||
+        !Process::PE64::relocate_value(0x180001000ULL, 0x180000000ULL,
+                                      0x140000000ULL, &relocated_value) ||
+        relocated_value != 0x140001000ULL ||
+        Process::PE64::relocate_value(UINT64_MAX, 0, 1, &relocated_value) ||
+        Process::PE64::relocate_value(0, 1, 0, &relocated_value) ||
+        Process::PE64::relocate_value(1, 1, 1, nullptr))
+    {
+        std::fputs("FAIL: checked positive and negative DIR64 base deltas\n", stderr);
+        return 1;
+    }
     valid_image();
     if (!Process::PE64::inspect(image, sizeof(image), &plan, &error) ||
         error != Error::None || plan.preferred_base != 0x140000000ULL ||
