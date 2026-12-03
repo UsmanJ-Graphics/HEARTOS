@@ -3,6 +3,7 @@
 
 import hashlib
 import pathlib
+import struct
 import subprocess
 import sys
 import tempfile
@@ -63,11 +64,37 @@ def build_fixture_set(directory):
     return outputs
 
 
+def memory_fixture_import_calls(path: pathlib.Path):
+    image = path.read_bytes()
+    text = image[0x200:0x400]
+    expected_targets = {
+        0x2080 + index * 8
+        for index in range(6)
+    }
+    calls = []
+    for offset in range(len(text) - 5):
+        if text[offset:offset + 2] != b"\xFF\x15":
+            continue
+        displacement = struct.unpack_from("<i", text, offset + 2)[0]
+        target = 0x1000 + offset + 6 + displacement
+        if target not in expected_targets:
+            return False
+        calls.append(target)
+    expected_calls = [
+        0x2080, 0x2088, 0x2090, 0x2098, 0x20A0, 0x20A8, 0x20A8
+    ]
+    return sorted(calls) == sorted(expected_calls)
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="heartos-repro-") as temporary:
         root = pathlib.Path(temporary)
         first = build_fixture_set(root / "first")
         second = build_fixture_set(root / "second")
+
+        if not memory_fixture_import_calls(first["MEMTEST.EXE"]):
+            print("FAIL: MEMTEST.EXE has an unpatched or unexpected import call")
+            return 1
 
         for name in first:
             if digest(first[name]) != digest(second[name]):

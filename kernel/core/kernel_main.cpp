@@ -886,6 +886,8 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                     "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0";
                                 const char expected_pe_names[] =
                                     "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0";
+                                const char expected_memory_pe_names[] =
+                                    "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0";
                                 const int64_t listed_bytes = VFS::list_root(
                                     listed_names, sizeof(listed_names));
                                 const char* const expected_options[] = {
@@ -893,18 +895,20 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                     expected_launcher_names,
                                     expected_probe_names,
                                     expected_capability_names,
-                                    expected_pe_names
+                                    expected_pe_names,
+                                    expected_memory_pe_names
                                 };
                                 const size_t expected_lengths[] = {
                                     sizeof(expected_base_names) - 1,
                                     sizeof(expected_launcher_names) - 1,
                                     sizeof(expected_probe_names) - 1,
                                     sizeof(expected_capability_names) - 1,
-                                    sizeof(expected_pe_names) - 1
+                                    sizeof(expected_pe_names) - 1,
+                                    sizeof(expected_memory_pe_names) - 1
                                 };
                                 bool listing_test_passed = false;
                                 for (size_t option = 0;
-                                     option < 5 && !listing_test_passed;
+                                     option < 6 && !listing_test_passed;
                                      ++option)
                                 {
                                     if (listed_bytes != static_cast<int64_t>(

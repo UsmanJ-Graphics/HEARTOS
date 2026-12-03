@@ -59,7 +59,9 @@ def main() -> None:
     emit(b"\x48\x83\xEC\x38")                 # Win64 shadow space
 
     def call_import(name: str) -> None:
-        iat_calls[name] = emit(b"\xFF\x15\x00\x00\x00\x00")
+        iat_calls.setdefault(name, []).append(
+            emit(b"\xFF\x15\x00\x00\x00\x00")
+        )
 
     call_import("GetProcessHeap")
     emit(b"\x48\x89\xC1")                     # rcx = heap handle
@@ -112,8 +114,9 @@ def main() -> None:
              "WriteFile", "ExitProcess")
     iat_rvas = {name: 0x2080 + index * 8
                 for index, name in enumerate(names)}
-    for name, instruction in iat_calls.items():
-        patch_rel32(instruction, 2, 6, iat_rvas[name])
+    for name, instructions in iat_calls.items():
+        for instruction in instructions:
+            patch_rel32(instruction, 2, 6, iat_rvas[name])
     output[0x200:0x200 + len(code)] = code
 
     idata_file = 0x400
