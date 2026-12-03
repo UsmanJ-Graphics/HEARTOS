@@ -63,6 +63,8 @@ int main()
         page[Process::WinAPI::EXIT_PROCESS_OFFSET] != 0x48 ||
         page[Process::WinAPI::GET_STD_HANDLE_OFFSET] != 0xB8 ||
         page[Process::WinAPI::WRITE_FILE_OFFSET] != 0x57 ||
+        page[Process::WinAPI::WRITE_FILE_OFFSET + 15] != 0xCD ||
+        page[Process::WinAPI::WRITE_FILE_OFFSET + 16] != 0x80 ||
         page[Process::WinAPI::GET_LAST_ERROR_OFFSET] != 0x31 ||
         page[Process::WinAPI::RETURN_TO_EXIT_OFFSET] != 0x89 ||
         page[Process::WinAPI::RETURN_TO_EXIT_OFFSET + 2] != 0xE9 ||

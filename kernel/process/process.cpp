@@ -744,9 +744,14 @@ namespace Process
             !address_space->root_physical_address || !process_id ||
             user_stack_top == 0 ||
             (kind != UserProcessKind::InteractiveShell &&
-             kind != UserProcessKind::Application) ||
-            !Interrupts::install_user_syscall_gate())
+             kind != UserProcessKind::Application))
         {
+            Log::error("User process creation rejected invalid state or arguments.");
+            return false;
+        }
+        if (!Interrupts::install_user_syscall_gate())
+        {
+            Log::error("User process creation could not install the syscall gate.");
             return false;
         }
 
@@ -757,6 +762,7 @@ namespace Process
                 address_space, user_stack_top - 1,
                 &ignored_physical_address, true))
         {
+            Log::error("User process entry or stack is not mapped with required permissions.");
             return false;
         }
 
@@ -773,6 +779,7 @@ namespace Process
         if (!process)
         {
             restore_interrupts(flags);
+            Log::error("User process table is full.");
             return false;
         }
 
@@ -796,6 +803,7 @@ namespace Process
         {
             clear_process(process);
             restore_interrupts(flags);
+            Log::error("Scheduler could not allocate or queue the user process thread.");
             return false;
         }
 

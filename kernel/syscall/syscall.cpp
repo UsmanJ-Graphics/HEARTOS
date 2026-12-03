@@ -18,6 +18,7 @@
 #include "../process/scheduler.hpp"
 #include "../process/process.hpp"
 #include "../process/elf_loader.hpp"
+#include "../process/pe_loader.hpp"
 #include "../security/authorization.hpp"
 #include "../ipc/message_queue.hpp"
 #include "../filesystem/fat32.hpp"
@@ -824,7 +825,10 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
             return 0;
         }
         int32_t exit_code = 0;
-        if (!Process::ELF64::launch(path, arguments, &exit_code))
+        const bool launched = Process::PE64::has_exe_extension(path)
+            ? Process::PE64::launch(path, arguments, &exit_code)
+            : Process::ELF64::launch(path, arguments, &exit_code);
+        if (!launched)
         {
             number = ENOEXEC_VALUE;
             return 0;

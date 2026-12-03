@@ -5,7 +5,11 @@ LD:=ld
 OBJCOPY:=objcopy
 QEMU:=qemu-system-x86_64
 PYTHON?=python3
-BUILD:=build
+HOST_TRIPLE := $(shell $(CXX) -dumpmachine 2>/dev/null)
+ifeq ($(strip $(HOST_TRIPLE)),)
+HOST_TRIPLE := unknown-toolchain
+endif
+BUILD ?= build-$(HOST_TRIPLE)
 IMAGE:=$(BUILD)/heartos.img
 
 CFLAGS := -Iinclude -ffreestanding -fno-stack-protector -fno-pic -fno-pie -mno-red-zone -m64 -O2 -Wall -Wextra -mno-sse -mno-sse2 -mno-mmx -mno-80387 -mgeneral-regs-only
@@ -40,13 +44,7 @@ bios: $(IMAGE)
 
 uefi: $(BUILD)/uefi/BOOTX64.EFI $(BUILD)/kernel.elf
 	mkdir -p $(UEFI_DIR)/EFI/BOOT $(UEFI_DIR)/EFI/HEARTOS
-	cp $(BUILD)/uefi/BOOTX64.EFI $(UEFI_APP)
-	cp $(BUILD)/kernel.elf $(UEFI_KERNEL)
-	@test -s $(UEFI_APP) || { echo "Staged UEFI application is empty: $(UEFI_APP)"; exit 1; }
-	@test -s $(BUILD)/kernel.elf || { echo "Kernel ELF is missing or empty: $(BUILD)/kernel.elf"; exit 1; }
-	@test -s $(UEFI_KERNEL) || { echo "Staged UEFI kernel is empty: $(UEFI_KERNEL)"; exit 1; }
-	@cmp -s $(BUILD)/uefi/BOOTX64.EFI $(UEFI_APP) || { echo "Staged UEFI application differs from build output: $(UEFI_APP)"; exit 1; }
-	@cmp -s $(BUILD)/kernel.elf $(UEFI_KERNEL) || { echo "Staged UEFI kernel differs from build output: $(UEFI_KERNEL)"; exit 1; }
+	$(PYTHON) scripts/stage_uefi.py $(BUILD)/uefi/BOOTX64.EFI $(UEFI_APP) $(BUILD)/kernel.elf $(UEFI_KERNEL)
 
 usb-image: uefi
 	bash scripts/create-uefi-image.sh $(UEFI_USB_IMAGE) $(UEFI_DIR)
@@ -100,7 +98,7 @@ $(BUILD)/segments.o: kernel/cpu/segments.cpp kernel/cpu/segments.hpp kernel/proc
 $(BUILD)/user_mode.o: kernel/cpu/user_mode.cpp kernel/cpu/user_mode.hpp kernel/cpu/segments.hpp kernel/core/logger.hpp kernel/interrupts/interrupts.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp kernel/process/scheduler.hpp kernel/syscall/syscall.hpp include/heartos_syscall.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/syscall.o: kernel/syscall/syscall.cpp kernel/syscall/syscall.hpp kernel/core/logger.hpp kernel/interrupts/interrupts.hpp kernel/memory/virtual.hpp kernel/memory/physical.hpp kernel/drivers/serial.hpp kernel/drivers/vga.hpp kernel/drivers/keyboard.hpp kernel/drivers/mouse.hpp kernel/process/scheduler.hpp kernel/process/process.hpp kernel/process/elf_loader.hpp kernel/security/authorization.hpp kernel/security/valve_manager.hpp kernel/heart/state_machine.hpp kernel/heart/instincts.hpp kernel/telemetry/cpu_accounting.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp kernel/filesystem/fat32.hpp include/heartos_syscall.h include/heartos_keyboard.h include/heartos_mouse.h include/heartos_ipc.h include/heartos_telemetry.h include/heartos_heart.h | $(BUILD)
+$(BUILD)/syscall.o: kernel/syscall/syscall.cpp kernel/syscall/syscall.hpp kernel/core/logger.hpp kernel/interrupts/interrupts.hpp kernel/memory/virtual.hpp kernel/memory/physical.hpp kernel/drivers/serial.hpp kernel/drivers/vga.hpp kernel/drivers/keyboard.hpp kernel/drivers/mouse.hpp kernel/process/scheduler.hpp kernel/process/process.hpp kernel/process/elf_loader.hpp kernel/process/pe_loader.hpp kernel/security/authorization.hpp kernel/security/valve_manager.hpp kernel/heart/state_machine.hpp kernel/heart/instincts.hpp kernel/telemetry/cpu_accounting.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp kernel/filesystem/fat32.hpp include/heartos_syscall.h include/heartos_keyboard.h include/heartos_mouse.h include/heartos_ipc.h include/heartos_telemetry.h include/heartos_heart.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/user_mode_entry.o: kernel/cpu/user_mode.asm | $(BUILD)
@@ -158,6 +156,9 @@ $(BUILD)/pe64.o: kernel/process/pe64.cpp kernel/process/pe64.hpp kernel/process/
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/winapi_compat.o: kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/pe64.hpp | $(BUILD)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(BUILD)/pe_loader.o: kernel/process/pe_loader.cpp kernel/process/pe_loader.hpp kernel/process/pe64.hpp kernel/process/winapi_compat.hpp kernel/process/process.hpp kernel/filesystem/vfs.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/elf_loader.o: kernel/process/elf_loader.cpp kernel/process/elf_loader.hpp kernel/process/elf64.hpp kernel/process/process.hpp kernel/core/logger.hpp kernel/filesystem/vfs.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp include/heartos_syscall.h | $(BUILD)
@@ -237,7 +238,7 @@ $(BUILD)/context_switch.o: kernel/process/context_switch.S | $(BUILD)
 $(BUILD)/cpu_accounting.o: kernel/telemetry/cpu_accounting.cpp kernel/telemetry/cpu_accounting.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-KERNEL_COMMON_OBJECTS := $(BUILD)/kernel_entry.o $(BUILD)/segments.o $(BUILD)/user_mode.o $(BUILD)/user_mode_entry.o $(BUILD)/syscall.o $(BUILD)/shell.o $(BUILD)/interrupts.o $(BUILD)/isr.o $(BUILD)/physical.o $(BUILD)/heap.o $(BUILD)/virtual.o $(BUILD)/scheduler.o $(BUILD)/process.o $(BUILD)/elf64.o $(BUILD)/pe64.o $(BUILD)/winapi_compat.o $(BUILD)/elf_loader.o $(BUILD)/valve_manager.o $(BUILD)/authorization.o $(BUILD)/heart_state_machine.o $(BUILD)/heart_instincts.o $(BUILD)/cpu_accounting.o $(BUILD)/message_queue.o $(BUILD)/vfs.o $(BUILD)/partition_table.o $(BUILD)/fat32.o $(BUILD)/context_switch.o $(BUILD)/logger.o $(BUILD)/vga.o $(BUILD)/serial.o $(BUILD)/keyboard.o $(BUILD)/mouse.o $(BUILD)/pci.o $(BUILD)/ahci.o
+KERNEL_COMMON_OBJECTS := $(BUILD)/kernel_entry.o $(BUILD)/segments.o $(BUILD)/user_mode.o $(BUILD)/user_mode_entry.o $(BUILD)/syscall.o $(BUILD)/shell.o $(BUILD)/interrupts.o $(BUILD)/isr.o $(BUILD)/physical.o $(BUILD)/heap.o $(BUILD)/virtual.o $(BUILD)/scheduler.o $(BUILD)/process.o $(BUILD)/elf64.o $(BUILD)/pe64.o $(BUILD)/winapi_compat.o $(BUILD)/pe_loader.o $(BUILD)/elf_loader.o $(BUILD)/valve_manager.o $(BUILD)/authorization.o $(BUILD)/heart_state_machine.o $(BUILD)/heart_instincts.o $(BUILD)/cpu_accounting.o $(BUILD)/message_queue.o $(BUILD)/vfs.o $(BUILD)/partition_table.o $(BUILD)/fat32.o $(BUILD)/context_switch.o $(BUILD)/logger.o $(BUILD)/vga.o $(BUILD)/serial.o $(BUILD)/keyboard.o $(BUILD)/mouse.o $(BUILD)/pci.o $(BUILD)/ahci.o
 
 $(BUILD)/kernel.elf: $(BUILD)/kernel_main_uefi.o $(KERNEL_COMMON_OBJECTS) $(BUILD)/user_shell_blob.o $(BUILD)/user_shell_loader.o kernel/uefi_linker.ld | $(BUILD)
 	$(LD) $(UEFI_KERNEL_LDFLAGS) -o $@ $(BUILD)/kernel_main_uefi.o $(KERNEL_COMMON_OBJECTS) $(BUILD)/user_shell_blob.o $(BUILD)/user_shell_loader.o
@@ -265,8 +266,11 @@ $(BUILD)/uefi/BOOTX64.EFI: boot/HeartBoot/uefi/x86_64/loader.c include/heartos_b
 prepare-ahci-test-disk: | $(BUILD)
 	$(PYTHON) scripts/create_ahci_test_disk.py $(AHCI_TEST_DISK)
 
-prepare-ahci-launcher-disk: $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF | $(BUILD)
-	$(PYTHON) scripts/create_ahci_test_disk.py $(AHCI_LAUNCHER_DISK) $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF
+$(BUILD)/HELLO.EXE: scripts/build_hello_pe64.py | $(BUILD)
+	$(PYTHON) $< $@
+
+prepare-ahci-launcher-disk: $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE | $(BUILD)
+	$(PYTHON) scripts/create_ahci_test_disk.py $(AHCI_LAUNCHER_DISK) $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE
 
 $(BUILD)/fat32_path_host_test: tests/fat32_path_host_test.cpp kernel/filesystem/fat32.cpp kernel/filesystem/vfs.cpp kernel/filesystem/fat32.hpp kernel/filesystem/vfs.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \
@@ -300,9 +304,10 @@ $(BUILD)/winapi_compat_host_test: tests/winapi_compat_host_test.cpp kernel/proce
 test-winapi-compat: $(BUILD)/winapi_compat_host_test
 	$(BUILD)/winapi_compat_host_test
 
-$(BUILD)/elf64_disk_host_test: tests/elf64_disk_host_test.cpp kernel/process/elf64.cpp kernel/filesystem/fat32.cpp kernel/filesystem/vfs.cpp | $(BUILD)
+$(BUILD)/elf64_disk_host_test: tests/elf64_disk_host_test.cpp kernel/process/elf64.cpp kernel/process/pe64.cpp kernel/process/winapi_compat.cpp kernel/filesystem/fat32.cpp kernel/filesystem/vfs.cpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \
 		tests/elf64_disk_host_test.cpp kernel/process/elf64.cpp \
+		kernel/process/pe64.cpp kernel/process/winapi_compat.cpp \
 		kernel/filesystem/fat32.cpp kernel/filesystem/vfs.cpp -o $@
 
 test-elf64-disk: $(BUILD)/elf64_disk_host_test prepare-ahci-launcher-disk

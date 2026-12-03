@@ -12,9 +12,9 @@ namespace WinAPI
     constexpr size_t STUB_PAGE_SIZE = 4096;
     constexpr uint32_t EXIT_PROCESS_OFFSET = 0x100;
     constexpr uint32_t GET_STD_HANDLE_OFFSET = 0x120;
-    constexpr uint32_t WRITE_FILE_OFFSET = 0x130;
-    constexpr uint32_t WRITE_CONSOLE_A_OFFSET = 0x130;
-    constexpr uint32_t GET_LAST_ERROR_OFFSET = 0x140;
+    constexpr uint32_t GET_LAST_ERROR_OFFSET = 0x160;
+    constexpr uint32_t WRITE_FILE_OFFSET = 0x180;
+    constexpr uint32_t WRITE_CONSOLE_A_OFFSET = 0x180;
     constexpr uint32_t RETURN_TO_EXIT_OFFSET = 0x150;
 
     enum class Error : uint8_t

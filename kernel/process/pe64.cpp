@@ -282,7 +282,11 @@ namespace PE64
             *error = Error::None;
         if (!image || !plan)
             return fail(Error::InvalidArgument, error);
-        *plan = {};
+        /* Keep the freestanding kernel parser independent of libc memset. */
+        volatile uint8_t* plan_bytes =
+            reinterpret_cast<volatile uint8_t*>(plan);
+        for (size_t i = 0; i < sizeof(*plan); ++i)
+            plan_bytes[i] = 0;
         if (image_size < DOS_HEADER_SIZE)
             return fail(Error::TruncatedDosHeader, error);
         if (image[0] != 'M' || image[1] != 'Z')

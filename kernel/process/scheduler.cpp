@@ -4,6 +4,7 @@
 #include "../memory/virtual.hpp"
 #include "../cpu/segments.hpp"
 #include "../interrupts/interrupts.hpp"
+#include "../core/logger.hpp"
 
 extern "C" void __attribute__((sysv_abi)) heartos_context_switch(
     uintptr_t* previous_stack_pointer,
@@ -14,8 +15,12 @@ extern "C" [[noreturn]] void __attribute__((sysv_abi))
 namespace
 {
     constexpr size_t KERNEL_THREAD_STACK_SIZE = 3072;
-    /* The current single-page heap caps one allocation at 4032 bytes. */
-    constexpr size_t THREAD_PRIVILEGE_STACK_SIZE = 4000;
+    /* Keep syscall/exception frames away from small general thread stacks. */
+    constexpr size_t THREAD_PRIVILEGE_STACK_SIZE = 65536;
+    constexpr size_t THREAD_PRIVILEGE_STACK_GUARD_SIZE = 64;
+    constexpr uint8_t THREAD_PRIVILEGE_STACK_GUARD_BYTE = 0xA5;
+    alignas(16) uint8_t privilege_stacks[Scheduler::MAX_KERNEL_THREADS]
+                                         [THREAD_PRIVILEGE_STACK_SIZE];
 
     struct ReadyQueue
     {
@@ -34,6 +39,39 @@ namespace
     volatile uint64_t scheduler_tick_count = 0;
     uint32_t quantum_ticks = 0;
     volatile bool idle_halt_active = false;
+
+    static void initialize_privilege_stack_guard(size_t thread_index)
+    {
+        for (size_t index = 0; index < THREAD_PRIVILEGE_STACK_GUARD_SIZE;
+             ++index)
+        {
+            privilege_stacks[thread_index][index] =
+                THREAD_PRIVILEGE_STACK_GUARD_BYTE;
+        }
+    }
+
+    static bool privilege_stack_guard_intact(
+        const Scheduler::ThreadControlBlock* thread)
+    {
+        if (!thread || !thread->privilege_stack_base)
+            return true;
+        const uintptr_t base = reinterpret_cast<uintptr_t>(privilege_stacks);
+        const uintptr_t address = thread->privilege_stack_base;
+        const uintptr_t bytes = sizeof(privilege_stacks);
+        if (address < base || address - base >= bytes ||
+            (address - base) % THREAD_PRIVILEGE_STACK_SIZE != 0)
+            return false;
+        const size_t thread_index = static_cast<size_t>(
+            (address - base) / THREAD_PRIVILEGE_STACK_SIZE);
+        const volatile uint8_t* const guard = privilege_stacks[thread_index];
+        for (size_t index = 0; index < THREAD_PRIVILEGE_STACK_GUARD_SIZE;
+             ++index)
+        {
+            if (guard[index] != THREAD_PRIVILEGE_STACK_GUARD_BYTE)
+                return false;
+        }
+        return true;
+    }
 
     static uint64_t save_and_disable_interrupts()
     {
@@ -198,16 +236,9 @@ namespace
             thread->stack_size = 0;
             thread->saved_stack_pointer = 0;
         }
-        if (thread->privilege_stack_base)
-        {
-            if (!Memory::Heap::free(reinterpret_cast<void*>(
-                    thread->privilege_stack_base)))
-            {
-                return false;
-            }
-            thread->privilege_stack_base = 0;
-            thread->privilege_stack_size = 0;
-        }
+        /* Privilege stacks are fixed per TCB slot and live in kernel BSS. */
+        thread->privilege_stack_base = 0;
+        thread->privilege_stack_size = 0;
         return true;
     }
 
@@ -701,9 +732,20 @@ namespace Scheduler
             *thread_id = 0;
         if (!ready_queue.initialized || !entry || !address_space_root ||
             (address_space_root & (Memory::Virtual::PAGE_SIZE - 1)) != 0)
+        {
+            Log::error("Scheduler rejected invalid thread state or address-space root.");
             return false;
+        }
+        if (!privilege_stack_guard_intact(current_thread))
+        {
+            Log::error("Current thread exhausted its kernel privilege stack.");
+            return false;
+        }
         if (joinable && !thread_id)
+        {
+            Log::error("Scheduler rejected a joinable thread without an ID output.");
             return false;
+        }
 
         const uint64_t saved_flags = save_and_disable_interrupts();
         reap_exited_threads();
@@ -720,19 +762,17 @@ namespace Scheduler
         if (!thread)
         {
             restore_interrupts(saved_flags);
+            Log::error("Scheduler kernel thread table is full.");
             return false;
         }
 
         void* const stack = Memory::Heap::allocate(KERNEL_THREAD_STACK_SIZE);
-        void* const privilege_stack = Memory::Heap::allocate(
-            THREAD_PRIVILEGE_STACK_SIZE);
-        if (!stack || !privilege_stack)
+        const size_t thread_index = static_cast<size_t>(thread - thread_pool);
+        void* const privilege_stack = privilege_stacks[thread_index];
+        if (!stack)
         {
-            if (stack)
-                Memory::Heap::free(stack);
-            if (privilege_stack)
-                Memory::Heap::free(privilege_stack);
             restore_interrupts(saved_flags);
+            Log::error("Scheduler could not allocate the kernel thread stack.");
             return false;
         }
 
@@ -745,16 +785,53 @@ namespace Scheduler
         thread->privilege_stack_base =
             reinterpret_cast<uintptr_t>(privilege_stack);
         thread->privilege_stack_size = THREAD_PRIVILEGE_STACK_SIZE;
+        initialize_privilege_stack_guard(thread_index);
         thread->address_space_root = address_space_root;
         thread->entry = entry;
         thread->argument = argument;
         thread->joinable = joinable;
 
-        if (!initialize_thread_stack(thread) || !enqueue(ready_queue, thread))
+        if (!initialize_thread_stack(thread))
         {
             release_thread_stacks(thread);
             clear_thread(thread);
             restore_interrupts(saved_flags);
+            Log::error("Scheduler could not initialize the kernel thread stack frame.");
+            return false;
+        }
+        if (!ready_queue.initialized)
+        {
+            release_thread_stacks(thread);
+            clear_thread(thread);
+            restore_interrupts(saved_flags);
+            Log::error("Scheduler ready queue is not initialized.");
+            return false;
+        }
+        if (thread->state != ThreadState::Ready || thread->in_ready_queue ||
+            thread->next_ready)
+        {
+            release_thread_stacks(thread);
+            clear_thread(thread);
+            restore_interrupts(saved_flags);
+            Log::error("Scheduler new thread has invalid ready-queue metadata.");
+            return false;
+        }
+        if (ready_queue.count >= MAX_READY_THREADS)
+        {
+            const uint64_t queued = ready_queue.count;
+            release_thread_stacks(thread);
+            clear_thread(thread);
+            restore_interrupts(saved_flags);
+            Log::hex("Scheduler ready queue unexpectedly full; count=",
+                     queued);
+            return false;
+        }
+        if (!enqueue(ready_queue, thread))
+        {
+            release_thread_stacks(thread);
+            clear_thread(thread);
+            restore_interrupts(saved_flags);
+            Log::error("Scheduler ready queue rejected the new kernel thread.");
             return false;
         }
         if (thread_id)

@@ -875,7 +875,7 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                 else
                                     Log::error("FAT32/VFS nested directory listing self-test failed.");
 
-                                char listed_names[64];
+                                char listed_names[128];
                                 const char expected_base_names[] =
                                     "HELLO.TXT\0DOCS/\0RWTEST.TXT\0";
                                 const char expected_launcher_names[] =
@@ -884,23 +884,27 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                     "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0";
                                 const char expected_capability_names[] =
                                     "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0";
+                                const char expected_pe_names[] =
+                                    "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0";
                                 const int64_t listed_bytes = VFS::list_root(
                                     listed_names, sizeof(listed_names));
                                 const char* const expected_options[] = {
                                     expected_base_names,
                                     expected_launcher_names,
                                     expected_probe_names,
-                                    expected_capability_names
+                                    expected_capability_names,
+                                    expected_pe_names
                                 };
                                 const size_t expected_lengths[] = {
                                     sizeof(expected_base_names) - 1,
                                     sizeof(expected_launcher_names) - 1,
                                     sizeof(expected_probe_names) - 1,
-                                    sizeof(expected_capability_names) - 1
+                                    sizeof(expected_capability_names) - 1,
+                                    sizeof(expected_pe_names) - 1
                                 };
                                 bool listing_test_passed = false;
                                 for (size_t option = 0;
-                                     option < 4 && !listing_test_passed;
+                                     option < 5 && !listing_test_passed;
                                      ++option)
                                 {
                                     if (listed_bytes != static_cast<int64_t>(

@@ -13,6 +13,7 @@ FIXTURE_SCRIPTS = (
     ("build_hello_elf.py", "HELLO.ELF"),
     ("build_syscall_probe_elf.py", "PROBE.ELF"),
     ("build_capability_probe_elf.py", "CAPTEST.ELF"),
+    ("build_hello_pe64.py", "HELLO.EXE"),
 )
 
 
@@ -30,6 +31,7 @@ def build_fixture_set(directory):
         "HELLO.ELF": directory / "HELLO.ELF",
         "PROBE.ELF": directory / "PROBE.ELF",
         "CAPTEST.ELF": directory / "CAPTEST.ELF",
+        "HELLO.EXE": directory / "HELLO.EXE",
     }
     for script, name in FIXTURE_SCRIPTS:
         subprocess.run(
@@ -48,6 +50,7 @@ def build_fixture_set(directory):
             str(outputs["HELLO.ELF"]),
             str(outputs["PROBE.ELF"]),
             str(outputs["CAPTEST.ELF"]),
+            str(outputs["HELLO.EXE"]),
         ],
         cwd=ROOT,
         check=True,
@@ -68,7 +71,7 @@ def main() -> int:
                 print(f"FAIL: generated {name} differs between identical builds")
                 return 1
 
-    print("PASS: launcher ELF fixtures and GPT/FAT32 image are byte-reproducible")
+    print("PASS: launcher ELF/PE fixtures and GPT/FAT32 image are byte-reproducible")
     return 0
 
 

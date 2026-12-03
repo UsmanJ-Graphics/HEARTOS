@@ -1,11 +1,14 @@
 #include "kernel/filesystem/fat32.hpp"
 #include "kernel/filesystem/vfs.hpp"
 #include "kernel/process/elf64.hpp"
+#include "kernel/process/pe64.hpp"
+#include "kernel/process/winapi_compat.hpp"
 
 #include <fstream>
 #include <iostream>
 #include <stdint.h>
 #include <string>
+#include <string.h>
 
 namespace
 {
@@ -49,9 +52,9 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    char root_names[64]{};
+    char root_names[128]{};
     constexpr char expected_root_names[] =
-        "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0";
+        "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0";
     const int64_t root_bytes = VFS::list_root(root_names, sizeof(root_names));
     if (root_bytes != static_cast<int64_t>(sizeof(expected_root_names) - 1))
     {
@@ -101,6 +104,44 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    std::cout << "PASS: FAT32 VFS lists launcher fixtures and loads both runnable static ELF64 fixtures\n";
+    image_size = 0;
+    if (VFS::load_file("/HELLO.EXE", image, sizeof(image), &image_size) !=
+            VFS::FileLoadResult::Loaded)
+    {
+        std::cerr << "VFS did not load HELLO.EXE\n";
+        return 1;
+    }
+    Process::PE64::ImagePlan pe_plan{};
+    if (!Process::PE64::inspect(image, image_size, &pe_plan) ||
+        pe_plan.entry != pe_plan.preferred_base + 0x1000 ||
+        pe_plan.import_count != 3 || pe_plan.import_module_count != 1)
+    {
+        std::cerr << "HELLO.EXE failed PE32+ import inspection\n";
+        return 1;
+    }
+    uint8_t mapped_image[Process::PE64::MAX_IMAGE_SIZE > 0x3000 ? 0x3000 : 1]{};
+    if (!Process::PE64::materialize(image, image_size, &pe_plan,
+                                    mapped_image, sizeof(mapped_image)) ||
+        !Process::PE64::bind_imports(mapped_image, sizeof(mapped_image),
+                                    &pe_plan, 0x140003000ULL))
+    {
+        std::cerr << "HELLO.EXE could not materialize and bind supported imports\n";
+        return 1;
+    }
+    uint64_t get_std_handle = 0;
+    uint64_t write_file = 0;
+    uint64_t exit_process = 0;
+    memcpy(&get_std_handle, mapped_image + 0x2060, sizeof(get_std_handle));
+    memcpy(&write_file, mapped_image + 0x2068, sizeof(write_file));
+    memcpy(&exit_process, mapped_image + 0x2070, sizeof(exit_process));
+    if (get_std_handle != 0x140003120ULL ||
+        write_file != 0x140003180ULL ||
+        exit_process != 0x140003100ULL)
+    {
+        std::cerr << "HELLO.EXE imports did not bind to expected KERNEL32 stubs\n";
+        return 1;
+    }
+
+    std::cout << "PASS: FAT32 VFS loads ELF and PE launcher fixtures; HELLO.EXE imports bind to the supported Win64 shim\n";
     return 0;
 }

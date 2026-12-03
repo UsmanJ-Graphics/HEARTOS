@@ -98,19 +98,24 @@ def make_long_name_entries(name: str, short_name: bytes):
 
 
 def main() -> None:
-    if len(sys.argv) not in (2, 3, 4, 5):
+    if len(sys.argv) not in (2, 3, 4, 5, 6):
         raise SystemExit(
-            f"usage: {sys.argv[0]} OUTPUT.img [HELLO.ELF [PROBE.ELF [CAPABILITY.ELF]]]"
+            f"usage: {sys.argv[0]} OUTPUT.img [HELLO.ELF [PROBE.ELF [CAPABILITY.ELF [HELLO.EXE]]]]"
         )
 
     image_path = pathlib.Path(sys.argv[1])
     hello_elf = pathlib.Path(sys.argv[2]).read_bytes() if len(sys.argv) >= 3 else None
     probe_elf = pathlib.Path(sys.argv[3]).read_bytes() if len(sys.argv) >= 4 else None
     capability_elf = pathlib.Path(sys.argv[4]).read_bytes() if len(sys.argv) == 5 else None
+    if len(sys.argv) >= 6:
+        capability_elf = pathlib.Path(sys.argv[4]).read_bytes()
+    hello_pe = pathlib.Path(sys.argv[5]).read_bytes() if len(sys.argv) == 6 else None
     for name, elf in (("HELLO.ELF", hello_elf), ("PROBE.ELF", probe_elf),
                       ("CAPABILITY.ELF", capability_elf)):
         if elf is not None and (not elf or len(elf) > SECTOR_SIZE):
             raise SystemExit(f"{name} must fit within one 512-byte FAT32 cluster")
+    if hello_pe is not None and (not hello_pe or len(hello_pe) > 4096):
+        raise SystemExit("HELLO.EXE must fit within the 4096-byte VFS file limit")
     image_path.parent.mkdir(parents=True, exist_ok=True)
 
     entries = bytearray(ENTRY_COUNT * ENTRY_SIZE)
@@ -191,6 +196,11 @@ def main() -> None:
         struct.pack_into("<I", fat, 10 * 4, 0x0FFFFFFF)
     if capability_elf is not None:
         struct.pack_into("<I", fat, 11 * 4, 0x0FFFFFFF)
+    if hello_pe is not None:
+        pe_cluster_count = (len(hello_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE
+        for index in range(pe_cluster_count):
+            next_cluster = 12 + index + 1 if index + 1 < pe_cluster_count else 0x0FFFFFFF
+            struct.pack_into("<I", fat, (12 + index) * 4, next_cluster)
 
     root_directory = bytearray(SECTOR_SIZE)
     root_directory[0:32] = make_directory_entry(
@@ -211,6 +221,10 @@ def main() -> None:
     if capability_elf is not None:
         root_directory[160:192] = make_directory_entry(
             b"CAPTEST ELF", 0x20, 11, len(capability_elf)
+        )
+    if hello_pe is not None:
+        root_directory[192:224] = make_directory_entry(
+            b"HELLO   EXE", 0x20, 12, len(hello_pe)
         )
 
     docs_directory = bytearray(SECTOR_SIZE)
@@ -287,6 +301,9 @@ def main() -> None:
         if capability_elf is not None:
             image.seek((first_data_lba + 9) * SECTOR_SIZE)
             image.write(capability_elf)
+        if hello_pe is not None:
+            image.seek((first_data_lba + 10) * SECTOR_SIZE)
+            image.write(hello_pe)
         image.seek((first_data_lba + 3) * SECTOR_SIZE)
         image.write(docs_directory)
         image.seek((first_data_lba + 4) * SECTOR_SIZE)
@@ -307,6 +324,8 @@ def main() -> None:
         suffix += " and PROBE.ELF syscall-protection fixture"
     if capability_elf is not None:
         suffix += " and CAPTEST.ELF capability fixture"
+    if hello_pe is not None:
+        suffix += " and HELLO.EXE Win64 launcher fixture"
     print(f"Created {image_path} with FAT32 read/write fixtures{suffix}.")
 
 
