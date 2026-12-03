@@ -46,6 +46,7 @@ namespace Syscall
     constexpr uint64_t GUI_RESTORE_CONSOLE =
         HEARTOS_SYSCALL_GUI_RESTORE_CONSOLE;
     constexpr uint64_t GUI_SCROLL_CONSOLE = HEARTOS_SYSCALL_GUI_SCROLL_CONSOLE;
+    constexpr uint64_t WAIT_KEY_OR_TICK = HEARTOS_SYSCALL_WAIT_KEY_OR_TICK;
     constexpr uint64_t TEST_COMPLETE = 0xFFFFFFFFFFFFFFFEULL;
 
     void reset_user_round_trip_test();

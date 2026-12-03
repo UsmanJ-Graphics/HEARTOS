@@ -19,6 +19,11 @@ console scrollback navigation.
 It blocks the calling thread when another thread can run, or halts until an
 interrupt when it cannot; use it for interactive input instead of repeatedly
 polling `READ_CHAR`.
+`WAIT_KEY_OR_TICK` (number `32`) returns a queued key using the same 16-bit key
+codes, or returns zero after the next interrupt when no key is queued. The PIT
+provides the regular wakeup, so user-space monitors can refresh on a bounded
+cadence without spinning. This is suitable for lightweight GUI event loops;
+`WAIT_CHAR` remains the blocking choice for shells.
 `LIST_FILES` (number `13`) lists root entries for compatibility. The new
 `LIST_DIRECTORY` syscall (number `14`) takes an absolute path, writable output
 buffer, and capacity in `RDI`, `RSI`, and `RDX`. It returns a packed sequence of

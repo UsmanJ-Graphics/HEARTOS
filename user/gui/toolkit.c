@@ -116,6 +116,16 @@ uint16_t HeartGui_wait_key(void)
     return (uint16_t)syscall0(HEARTOS_SYSCALL_WAIT_CHAR);
 }
 
+uint16_t HeartGui_wait_key_or_tick(void)
+{
+    return (uint16_t)syscall0(HEARTOS_SYSCALL_WAIT_KEY_OR_TICK);
+}
+
+uint64_t HeartGui_get_ticks(void)
+{
+    return syscall0(HEARTOS_SYSCALL_GET_TICKS);
+}
+
 void HeartGui_clear(uint32_t rgb)
 {
     HeartGuiDisplayInfo info;

@@ -193,6 +193,21 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         return 0;
     }
 
+    if (number == Syscall::WAIT_KEY_OR_TICK)
+    {
+        uint16_t key = 0;
+        if (!Keyboard::read_key(&key))
+        {
+            /* Let the next interrupt (normally the PIT tick) wake the caller.
+               A queued key also wakes HLT immediately, and the second read
+               closes the check/sleep race while interrupts were disabled. */
+            __asm__ __volatile__("sti; hlt; cli" ::: "memory");
+            (void)Keyboard::read_key(&key);
+        }
+        number = key;
+        return 0;
+    }
+
     if (number == Syscall::GET_FREE_PAGES)
     {
         number = Memory::Physical::available_pages();
