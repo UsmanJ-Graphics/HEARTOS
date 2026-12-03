@@ -207,6 +207,12 @@ namespace Keyboard
         if (released)
             return;
 
+        if (code == 0x01)
+        {
+            enqueue_key(HEARTOS_KEY_ESCAPE);
+            return;
+        }
+
         const char character = translate_scancode(
             code, left_shift_down || right_shift_down);
         if (character != '\0')

@@ -33,6 +33,7 @@ enum
     SYS_GET_TELEMETRY = HEARTOS_SYSCALL_GET_TELEMETRY,
     SYS_GET_HEART_RECORDS = HEARTOS_SYSCALL_GET_HEART_RECORDS,
     SYS_GET_CAPABILITIES = HEARTOS_SYSCALL_GET_CAPABILITIES,
+    SYS_SHOW_MONITOR = HEARTOS_SYSCALL_SHOW_MONITOR,
     FILE_OPEN_READ = HEARTOS_FILE_OPEN_READ,
     FILE_OPEN_WRITE = HEARTOS_FILE_OPEN_WRITE,
     FILE_OPEN_CREATE = HEARTOS_FILE_OPEN_CREATE,
@@ -423,6 +424,67 @@ static void display_cpu_activity(
 
     *previous = *snapshot;
     *have_previous = 1;
+}
+
+static void write_monitor_bar(const char* label, uint64_t percent)
+{
+    enum { MONITOR_BAR_WIDTH = 24 };
+    if (percent > 100)
+        percent = 100;
+    const size_t filled = (size_t)(percent * MONITOR_BAR_WIDTH / 100);
+    write_text(label);
+    write_text(" [");
+    write_repeated('#', filled);
+    write_repeated('-', MONITOR_BAR_WIDTH - filled);
+    write_text("] ");
+    write_decimal(percent);
+    write_text("%\r\n");
+}
+
+static void execute_monitor(void)
+{
+    HeartOSTelemetrySnapshot snapshot = {0};
+    const uint64_t result = syscall1(
+        SYS_GET_TELEMETRY, (uint64_t)(uintptr_t)&snapshot);
+    if (result != 0 || snapshot.version != HEARTOS_TELEMETRY_VERSION ||
+        snapshot.size != sizeof(snapshot))
+    {
+        write_text("Heart Monitor is unavailable.\r\n");
+        return;
+    }
+
+    const uint64_t sampled = snapshot.idle_ticks + snapshot.kernel_ticks +
+                             snapshot.process_ticks;
+    write_text("+----------------------------------------------------------+\r\n");
+    write_text("|                    HEARTOS MONITOR                      |\r\n");
+    write_text("+----------------------------------------------------------+\r\n");
+    write_text("System state: ");
+    write_telemetry_state(snapshot.system_state);
+    write_text("\r\nUptime estimate: ");
+    write_decimal(snapshot.pit_ticks / 100);
+    write_text(" seconds   Active processes: ");
+    write_decimal(snapshot.active_processes);
+    write_text("\r\n\r\nCPU activity since boot (PIT sample estimate)\r\n");
+    if (sampled == 0)
+    {
+        write_text("No scheduler samples are available yet.\r\n");
+    }
+    else
+    {
+        write_monitor_bar("Idle   ", snapshot.idle_ticks * 100 / sampled);
+        write_monitor_bar("Kernel ", snapshot.kernel_ticks * 100 / sampled);
+        write_monitor_bar("Process", snapshot.process_ticks * 100 / sampled);
+    }
+    write_text("\r\nFree memory: ");
+    write_decimal(snapshot.free_pages * 4096 / (1024 * 1024));
+    write_text(" MiB  (");
+    write_decimal(snapshot.free_pages);
+    write_text(" pages)\r\nThis process CPU ticks: ");
+    write_decimal(snapshot.current_process_ticks);
+    write_text("\r\n+----------------------------------------------------------+\r\n");
+    if (syscall1(SYS_SHOW_MONITOR,
+                 (uint64_t)(uintptr_t)&snapshot) != 0)
+        write_text("Graphical monitor is unavailable; showing text snapshot.\r\n");
 }
 
 static int heart_records_syscall_self_test(void)
@@ -1160,7 +1222,7 @@ static void execute_command(const char* command, char* current_directory,
 
     if (string_equals(command, "help"))
     {
-        write_text("Commands: help, status, Hrecords, Hcaps, ticks, mem, echo text, Hwhoami, Hconfig user name, Hpwd, Hcd path, Hls [path], Htree [path], Hrun path [arguments], Htouch name, Hcreate path/name, Hmkdir path/name, Hrmdir path/name, Hrename old => new, Hcopy source => new, Hrm path/name, write name text, Hcat path, Hwrite path text\r\n");
+        write_text("Commands: help, status, Hmonitor, Hrecords, Hcaps, ticks, mem, echo text, Hwhoami, Hconfig user name, Hpwd, Hcd path, Hls [path], Htree [path], Hrun path [arguments], Htouch name, Hcreate path/name, Hmkdir path/name, Hrmdir path/name, Hrename old => new, Hcopy source => new, Hrm path/name, write name text, Hcat path, Hwrite path text\r\n");
     }
     else if (string_equals(command, "Hcaps"))
     {
@@ -1234,6 +1296,10 @@ static void execute_command(const char* command, char* current_directory,
             write_hex(snapshot.active_processes);
             write_text("\r\n");
         }
+    }
+    else if (string_equals(command, "Hmonitor"))
+    {
+        execute_monitor();
     }
     else if (string_equals(command, "Hrecords"))
     {

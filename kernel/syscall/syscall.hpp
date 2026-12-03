@@ -38,6 +38,7 @@ namespace Syscall
     constexpr uint64_t GET_TELEMETRY = HEARTOS_SYSCALL_GET_TELEMETRY;
     constexpr uint64_t GET_HEART_RECORDS = HEARTOS_SYSCALL_GET_HEART_RECORDS;
     constexpr uint64_t GET_CAPABILITIES = HEARTOS_SYSCALL_GET_CAPABILITIES;
+    constexpr uint64_t SHOW_MONITOR = HEARTOS_SYSCALL_SHOW_MONITOR;
     constexpr uint64_t TEST_COMPLETE = 0xFFFFFFFFFFFFFFFEULL;
 
     void reset_user_round_trip_test();

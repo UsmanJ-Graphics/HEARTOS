@@ -16,9 +16,39 @@ namespace
     uint32_t fb_height = 0;
     uint32_t fb_pitch = 0;
     uint32_t foreground_pixel = 0x00FFFFFF;
+    uint32_t background_pixel = 0;
+    uint32_t framebuffer_format = HEARTOS_PIXEL_BGR_RESERVED8;
+    HeartOSPixelMask framebuffer_mask{};
     constexpr uint32_t GOP_FONT_SCALE = 2;
     constexpr uint32_t GOP_CELL_WIDTH = 6 * GOP_FONT_SCALE;
     constexpr uint32_t GOP_CELL_HEIGHT = 8 * GOP_FONT_SCALE;
+
+    static uint32_t pack_rgb(uint8_t red, uint8_t green, uint8_t blue)
+    {
+        if (framebuffer_format == HEARTOS_PIXEL_RGB_RESERVED8)
+            return static_cast<uint32_t>(red) |
+                   (static_cast<uint32_t>(green) << 8) |
+                   (static_cast<uint32_t>(blue) << 16);
+        if (framebuffer_format == HEARTOS_PIXEL_BGR_RESERVED8)
+            return static_cast<uint32_t>(blue) |
+                   (static_cast<uint32_t>(green) << 8) |
+                   (static_cast<uint32_t>(red) << 16);
+
+        const auto channel = [](uint8_t value, uint32_t mask) -> uint32_t
+        {
+            if (mask == 0)
+                return 0;
+            uint32_t shift = 0;
+            while (((mask >> shift) & 1u) == 0 && shift < 31)
+                ++shift;
+            const uint32_t range = mask >> shift;
+            return ((static_cast<uint32_t>(value) * range + 127) / 255
+                    << shift) & mask;
+        };
+        return channel(red, framebuffer_mask.red) |
+               channel(green, framebuffer_mask.green) |
+               channel(blue, framebuffer_mask.blue);
+    }
 
     static uint16_t text_cell(char c)
     {
@@ -101,7 +131,7 @@ namespace
 
         const uint64_t pixels = (uint64_t)fb_pitch * fb_height;
         for (uint64_t i = 0; i < pixels; ++i)
-            framebuffer[i] = 0;
+            framebuffer[i] = background_pixel;
     }
 
     static void scroll_gop()
@@ -124,7 +154,7 @@ namespace
         {
             const uint64_t offset = (uint64_t)y * fb_pitch;
             for (uint32_t x = 0; x < fb_pitch; ++x)
-                framebuffer[offset + x] = 0;
+                framebuffer[offset + x] = background_pixel;
         }
     }
 
@@ -298,7 +328,8 @@ namespace
 
         for (uint32_t y = 0; y < GOP_CELL_HEIGHT && y0 + y < fb_height; ++y)
             for (uint32_t x = 0; x < GOP_CELL_WIDTH && x0 + x < fb_width; ++x)
-                framebuffer[(uint64_t)(y0 + y) * fb_pitch + x0 + x] = 0;
+                framebuffer[(uint64_t)(y0 + y) * fb_pitch + x0 + x] =
+                    background_pixel;
 
         for (uint32_t x = 0; x < 5 && x0 + x < fb_width; ++x)
             for (uint32_t y = 0; y < 7 && y0 + y < fb_height; ++y)
@@ -325,6 +356,66 @@ namespace
 
 namespace VGA
 {
+    namespace
+    {
+        void fill_rect(uint32_t x, uint32_t y, uint32_t width,
+                       uint32_t height, uint32_t color)
+        {
+            if (!framebuffer || x >= fb_width || y >= fb_height)
+                return;
+            if (width > fb_width - x)
+                width = fb_width - x;
+            if (height > fb_height - y)
+                height = fb_height - y;
+            for (uint32_t row_index = 0; row_index < height; ++row_index)
+            {
+                const uint64_t offset =
+                    static_cast<uint64_t>(y + row_index) * fb_pitch + x;
+                for (uint32_t column = 0; column < width; ++column)
+                    framebuffer[offset + column] = color;
+            }
+        }
+
+        void text_at(uint32_t x, uint32_t y, const char* text,
+                     uint32_t foreground, uint32_t background)
+        {
+            if (!text || x >= fb_width || y >= fb_height)
+                return;
+            row = static_cast<int>(y / GOP_CELL_HEIGHT);
+            col = static_cast<int>(x / GOP_CELL_WIDTH);
+            foreground_pixel = foreground;
+            background_pixel = background;
+            write(text);
+        }
+
+        void number_at(uint32_t x, uint32_t y, uint64_t value,
+                       uint32_t foreground, uint32_t background)
+        {
+            char digits[20];
+            uint32_t length = 0;
+            do
+            {
+                digits[length++] = static_cast<char>('0' + value % 10);
+                value /= 10;
+            } while (value != 0 && length < sizeof(digits));
+            char text[sizeof(digits) + 1];
+            for (uint32_t index = 0; index < length; ++index)
+                text[index] = digits[length - index - 1];
+            text[length] = '\0';
+            text_at(x, y, text, foreground, background);
+        }
+
+        void draw_bar(uint32_t x, uint32_t y, uint32_t width,
+                      uint64_t percent, uint32_t color)
+        {
+            if (percent > 100)
+                percent = 100;
+            fill_rect(x, y, width, 14, pack_rgb(33, 45, 60));
+            fill_rect(x, y, static_cast<uint32_t>(width * percent / 100),
+                      14, color);
+        }
+    }
+
     void init(const HeartOSBootInfo* boot)
     {
         row = 0;
@@ -334,6 +425,9 @@ namespace VGA
         fb_height = 0;
         fb_pitch = 0;
         foreground_pixel = 0x00FFFFFF;
+        background_pixel = 0;
+        framebuffer_format = HEARTOS_PIXEL_BGR_RESERVED8;
+        framebuffer_mask = {};
 
         const bool uefi =
             boot &&
@@ -356,6 +450,8 @@ namespace VGA
             fb_width = boot->framebuffer.width;
             fb_height = boot->framebuffer.height;
             fb_pitch = boot->framebuffer.pixels_per_scanline;
+            framebuffer_format = boot->framebuffer.format;
+            framebuffer_mask = boot->pixel_mask;
             if (boot->framebuffer.format == HEARTOS_PIXEL_BIT_MASK)
             {
                 foreground_pixel = boot->pixel_mask.red |
@@ -376,6 +472,117 @@ namespace VGA
 
         enabled = true;
         clear_text();
+    }
+
+    bool show_monitor(const HeartOSTelemetrySnapshot& snapshot)
+    {
+        if (!framebuffer || fb_width < 640 || fb_height < 400 ||
+            fb_pitch < fb_width)
+            return false;
+
+        const uint32_t dark = pack_rgb(10, 16, 27);
+        const uint32_t panel = pack_rgb(20, 31, 46);
+        const uint32_t edge = pack_rgb(40, 57, 72);
+        const uint32_t white = pack_rgb(235, 244, 250);
+        const uint32_t muted = pack_rgb(148, 166, 181);
+        const uint32_t teal = pack_rgb(39, 185, 157);
+        const uint32_t amber = pack_rgb(240, 180, 70);
+        const uint32_t red = pack_rgb(235, 83, 91);
+        const uint32_t blue = pack_rgb(84, 156, 232);
+
+        background_pixel = dark;
+        clear_gop();
+        const uint32_t margin = fb_width / 32;
+        const uint32_t content_width = fb_width - margin * 2;
+        fill_rect(margin, 24, content_width, 54, teal);
+        text_at(margin + 20, 42, "HEARTOS MONITOR", white, teal);
+        text_at(margin + 20, 102, "SYSTEM STATE", muted, dark);
+
+        const uint32_t state_color = snapshot.system_state == HEARTOS_STATE_PROTECT
+            ? red : snapshot.system_state == HEARTOS_STATE_ALERT
+                ? amber : snapshot.system_state == HEARTOS_STATE_RECOVERY
+                    ? blue : teal;
+        const char* state_text = snapshot.system_state == HEARTOS_STATE_NORMAL
+            ? "NORMAL" : snapshot.system_state == HEARTOS_STATE_ALERT
+                ? "ALERT" : snapshot.system_state == HEARTOS_STATE_PROTECT
+                    ? "PROTECT" : snapshot.system_state == HEARTOS_STATE_RECOVERY
+                        ? "RECOVERY" : "UNKNOWN";
+        fill_rect(margin, 92, content_width / 3, 140, panel);
+        fill_rect(margin, 92, 5, 140, state_color);
+        text_at(margin + 22, 126, state_text, state_color, panel);
+        text_at(margin + 22, 170, "UPTIME", muted, panel);
+        number_at(margin + 110, 170, snapshot.pit_ticks / 100, white, panel);
+        text_at(margin + 168, 170, "SEC", muted, panel);
+
+        const uint32_t cpu_x = margin + content_width / 3 + 16;
+        const uint32_t cpu_width = content_width - content_width / 3 - 16;
+        fill_rect(cpu_x, 92, cpu_width, 140, panel);
+        fill_rect(cpu_x, 92, cpu_width, 3, edge);
+        text_at(cpu_x + 18, 102, "CPU TIME SINCE BOOT  /  PIT SAMPLE ESTIMATE",
+               muted, panel);
+        const uint64_t total = snapshot.idle_ticks + snapshot.kernel_ticks +
+                               snapshot.process_ticks;
+        const uint64_t idle = total ? snapshot.idle_ticks * 100 / total : 0;
+        const uint64_t kernel = total ? snapshot.kernel_ticks * 100 / total : 0;
+        const uint64_t process = total ? snapshot.process_ticks * 100 / total : 0;
+        const uint32_t bar_x = cpu_x + 100;
+        const uint32_t bar_width = cpu_width > 200 ? cpu_width - 190 : 40;
+        text_at(cpu_x + 18, 138, "IDLE", white, panel);
+        draw_bar(bar_x, 140, bar_width, idle, teal);
+        number_at(bar_x + bar_width + 12, 138, idle, white, panel);
+        text_at(bar_x + bar_width + 42, 138, "%", muted, panel);
+        text_at(cpu_x + 18, 174, "KERNEL", white, panel);
+        draw_bar(bar_x, 176, bar_width, kernel, amber);
+        number_at(bar_x + bar_width + 12, 174, kernel, white, panel);
+        text_at(bar_x + bar_width + 42, 174, "%", muted, panel);
+        text_at(cpu_x + 18, 210, "PROCESS", white, panel);
+        draw_bar(bar_x, 212, bar_width, process, blue);
+        number_at(bar_x + bar_width + 12, 210, process, white, panel);
+        text_at(bar_x + bar_width + 42, 210, "%", muted, panel);
+
+        const uint32_t cards_y = 256;
+        const uint32_t gap = 16;
+        const uint32_t card_width = (content_width - gap * 2) / 3;
+        const uint32_t memory_x = margin;
+        const uint32_t process_x = memory_x + card_width + gap;
+        const uint32_t ticks_x = process_x + card_width + gap;
+        fill_rect(memory_x, cards_y, card_width, 116, panel);
+        fill_rect(memory_x, cards_y, card_width, 3, edge);
+        fill_rect(process_x, cards_y, card_width, 116, panel);
+        fill_rect(process_x, cards_y, card_width, 3, edge);
+        fill_rect(ticks_x, cards_y, card_width, 116, panel);
+        fill_rect(ticks_x, cards_y, card_width, 3, edge);
+        text_at(memory_x + 18, cards_y + 20, "FREE MEMORY", muted, panel);
+        number_at(memory_x + 18, cards_y + 58,
+                  snapshot.free_pages * 4096 / (1024 * 1024), white, panel);
+        text_at(memory_x + 100, cards_y + 58, "MIB", muted, panel);
+        text_at(process_x + 18, cards_y + 20, "ACTIVE PROCESSES", muted, panel);
+        number_at(process_x + 18, cards_y + 58,
+                  snapshot.active_processes, white, panel);
+        text_at(ticks_x + 18, cards_y + 20, "THIS PROCESS TICKS", muted, panel);
+        number_at(ticks_x + 18, cards_y + 58,
+                  snapshot.current_process_ticks, white, panel);
+
+        fill_rect(margin, fb_height - 52, content_width, 2, edge);
+        text_at(margin + 12, fb_height - 40,
+                "PRESS ESC TO RETURN TO HEART SHELL", white, dark);
+
+        foreground_pixel = white;
+        background_pixel = dark;
+        row = static_cast<int>((fb_height - 1) / GOP_CELL_HEIGHT);
+        col = 0;
+        return true;
+    }
+
+    void restore_console()
+    {
+        if (!framebuffer)
+            return;
+        background_pixel = 0;
+        foreground_pixel = 0x00FFFFFF;
+        clear_gop();
+        row = 0;
+        col = 0;
     }
 
     void putc(char c)

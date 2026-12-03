@@ -233,6 +233,38 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         return 0;
     }
 
+    if (number == Syscall::SHOW_MONITOR)
+    {
+        HeartOSTelemetrySnapshot snapshot{};
+        if (!argument1 || !Memory::Virtual::copy_from_user(
+                              &snapshot, argument1, sizeof(snapshot)) ||
+            snapshot.version != HEARTOS_TELEMETRY_VERSION ||
+            snapshot.size != sizeof(snapshot))
+        {
+            number = EFAULT_VALUE;
+            return 0;
+        }
+        if (!VGA::show_monitor(snapshot))
+        {
+            number = static_cast<uint64_t>(-19);
+            return 0;
+        }
+
+        uint16_t key = 0;
+        while (key != HEARTOS_KEY_ESCAPE)
+        {
+            while (!Keyboard::read_key(&key))
+            {
+                if (Scheduler::block_current_if(keyboard_queue_empty))
+                    continue;
+                __asm__ __volatile__("sti; hlt; cli" ::: "memory");
+            }
+        }
+        VGA::restore_console();
+        number = 0;
+        return 0;
+    }
+
     if (number == Syscall::GET_HEART_RECORDS)
     {
         if (argument2 == 0 ||
