@@ -58,9 +58,10 @@ those limits clear.
 4. **Polish:** a 240 ms tick-driven pulse now marks the focused dock item. It
    redraws only the dock band, and the event loop continues to accept input
    while it runs. Terminal edits redraw only the input row, while submitted
-   commands and output scrolling redraw only the Terminal window. Broader
-   window transitions, settings, and visual refinement remain after further
-   QEMU cost and responsiveness checks.
+   commands and output scrolling redraw only the Terminal window. The live
+   prompt has a separated, shaded input row and aligned caret. Broader window
+   transitions, settings, and visual refinement remain after further QEMU
+   cost and responsiveness checks.
 
 ## First desktop acceptance checks
 

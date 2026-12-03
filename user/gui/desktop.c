@@ -561,11 +561,13 @@ static void draw_terminal_window(const TerminalState* state,
 
     char prompt[HEARTOS_MAX_FILE_PATH_LENGTH + 32];
     const size_t prompt_length = heart_shell_gui_prompt(prompt, sizeof(prompt));
+    rect(0, input_y - 8, content_width, 1, COLOR_RED);
+    rect(0, input_y - 4, content_width, 22, COLOR_PANEL_LIGHT);
     text(output_x, input_y, prompt, COLOR_PINK);
     text(output_x + (uint32_t)prompt_length * 8, input_y, state->line,
          COLOR_TEXT);
     text(output_x + (uint32_t)(prompt_length + state->cursor) * 8,
-         input_y + 1, "_", COLOR_RED);
+         input_y, "|", COLOR_RED);
     HeartGui_clear_viewport();
 }
 
@@ -580,7 +582,8 @@ static void draw_terminal_input(const TerminalState* state,
                                content_width, content_height))
         return;
 
-    rect(0, input_y, content_width, 18, COLOR_BG);
+    rect(0, input_y - 8, content_width, 1, COLOR_RED);
+    rect(0, input_y - 4, content_width, 22, COLOR_PANEL_LIGHT);
     const uint32_t output_x = 12;
     char prompt[HEARTOS_MAX_FILE_PATH_LENGTH + 32];
     const size_t prompt_length = heart_shell_gui_prompt(prompt, sizeof(prompt));
@@ -588,7 +591,7 @@ static void draw_terminal_input(const TerminalState* state,
     text(output_x + (uint32_t)prompt_length * 8, input_y, state->line,
          COLOR_TEXT);
     text(output_x + (uint32_t)(prompt_length + state->cursor) * 8,
-         input_y + 1, "_", COLOR_RED);
+         input_y, "|", COLOR_RED);
     HeartGui_clear_viewport();
 }
 
