@@ -151,7 +151,10 @@ int main()
         page[Process::WinAPI::CREATE_FILE_A_OFFSET] != 0x57 ||
         page[Process::WinAPI::CREATE_FILE_A_OFFSET + 33] != 0xB8 ||
         page[Process::WinAPI::CREATE_FILE_A_OFFSET + 38] != 0xCD ||
-        page[Process::WinAPI::READ_FILE_OFFSET] != 0x48 ||
+        page[Process::WinAPI::READ_FILE_OFFSET] != 0x57 ||
+        page[Process::WinAPI::READ_FILE_OFFSET + 2] != 0x48 ||
+        page[Process::WinAPI::READ_FILE_OFFSET + 8] != 0x75 ||
+        page[Process::WinAPI::READ_FILE_OFFSET + 9] != 0x25 ||
         page[Process::WinAPI::READ_FILE_OFFSET + 19] != 0xB8 ||
         page[Process::WinAPI::READ_FILE_OFFSET + 24] != 0xCD ||
         page[Process::WinAPI::CLOSE_HANDLE_OFFSET] != 0x57 ||

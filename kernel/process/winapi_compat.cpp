@@ -224,10 +224,10 @@ namespace WinAPI
         };
         /* ReadFile(handle,buffer,size,bytesRead,NULL) -> READ_FILE syscall. */
         static const uint8_t read_file[] = {
-            0x48, 0x83, 0x7C, 0x24, 0x28, 0x00,   // reject OVERLAPPED
-            0x75, 0x27,                               // jne .failure
             0x57,                                     // preserve Win64 nonvolatile rdi
             0x56,                                     // preserve Win64 nonvolatile rsi
+            0x48, 0x83, 0x7C, 0x24, 0x38, 0x00,   // reject OVERLAPPED
+            0x75, 0x25,                               // jne .failure
             0x48, 0x89, 0xCF,                         // mov rdi,rcx (handle)
             0x48, 0x89, 0xD6,                         // mov rsi,rdx (buffer)
             0x4C, 0x89, 0xC2,                         // mov rdx,r8 (length)
