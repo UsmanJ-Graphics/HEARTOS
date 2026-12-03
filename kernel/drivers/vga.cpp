@@ -735,6 +735,27 @@ namespace VGA
         return true;
     }
 
+    bool gui_blit_row(uint32_t x, uint32_t y, uint32_t pixel_count,
+                      const uint32_t* rgb_pixels)
+    {
+        if (!framebuffer || fb_pitch < fb_width || !rgb_pixels ||
+            y >= fb_height || x >= fb_width || pixel_count == 0 ||
+            pixel_count > HEARTOS_GUI_MAX_BLIT_ROW_PIXELS ||
+            pixel_count > fb_width - x)
+            return false;
+
+        restore_gui_pointer();
+        const uint64_t row_offset = static_cast<uint64_t>(y) * fb_pitch + x;
+        for (uint32_t index = 0; index < pixel_count; ++index)
+        {
+            const uint32_t rgb = rgb_pixels[index];
+            framebuffer[row_offset + index] = pack_rgb(
+                (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
+        }
+        draw_gui_pointer();
+        return true;
+    }
+
     bool gui_set_pointer(uint32_t x, uint32_t y, uint32_t buttons)
     {
         if (!framebuffer || fb_pitch < fb_width || fb_width == 0 ||

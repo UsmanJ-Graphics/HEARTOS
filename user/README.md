@@ -60,3 +60,12 @@ yet, and the shell has no mouse selection or host clipboard integration.
 to print relative X/Y deltas and left/right/middle button state, then press
 Escape to return. `Hmonitor` uses a visible pointer and left-clicks on sidebar
 items to change pages; keyboard arrow navigation remains available.
+`Hdesktop` opens the early HeartOS desktop and its read-only VFS browser;
+Escape returns to the shell. The browser lists actual VFS entries and previews
+supported text files. It does not yet report physical disk capacity or provide
+desktop windows.
+
+The planned desktop direction and staged acceptance checks are in
+[`gui/DESKTOP_PLAN.md`](gui/DESKTOP_PLAN.md). The desktop must list real VFS
+contents and report the actual mounted volume/access mode; it must not show
+placeholder files or hardware as real.

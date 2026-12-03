@@ -316,6 +316,34 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         return 0;
     }
 
+    if (number == Syscall::GUI_BLIT_ROW)
+    {
+        const uint32_t x = static_cast<uint32_t>(argument1);
+        const uint32_t y = static_cast<uint32_t>(argument1 >> 32);
+        if (argument2 > UINT32_MAX)
+        {
+            number = EINVAL_VALUE;
+            return 0;
+        }
+        const uint32_t pixel_count = static_cast<uint32_t>(argument2);
+        if (pixel_count == 0 ||
+            pixel_count > HEARTOS_GUI_MAX_BLIT_ROW_PIXELS)
+        {
+            number = EINVAL_VALUE;
+            return 0;
+        }
+        uint32_t pixels[HEARTOS_GUI_MAX_BLIT_ROW_PIXELS];
+        if (!Memory::Virtual::copy_from_user(
+                pixels, argument3, pixel_count * sizeof(uint32_t)))
+        {
+            number = EFAULT_VALUE;
+            return 0;
+        }
+        number = VGA::gui_blit_row(x, y, pixel_count, pixels)
+            ? 0 : EINVAL_VALUE;
+        return 0;
+    }
+
     if (number == Syscall::GUI_SET_POINTER)
     {
         const uint32_t x = static_cast<uint32_t>(argument1);

@@ -13,6 +13,8 @@ namespace VGA
                        uint32_t rgb);
     bool gui_draw_line(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1,
                        uint32_t rgb);
+    bool gui_blit_row(uint32_t x, uint32_t y, uint32_t pixel_count,
+                      const uint32_t* rgb_pixels);
     bool gui_set_pointer(uint32_t x, uint32_t y, uint32_t buttons);
     void restore_console();
     void scroll_console(int32_t line_delta);

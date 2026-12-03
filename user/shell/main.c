@@ -7,6 +7,7 @@
 #include "../../include/heartos_telemetry.h"
 #include "../../include/heartos_heart.h"
 #include "../monitor/monitor.h"
+#include "../gui/desktop.h"
 
 enum
 {
@@ -1205,7 +1206,7 @@ static void execute_command(const char* command, char* current_directory,
 
     if (string_equals(command, "help"))
     {
-        write_text("Commands: help, status, Hmonitor, Hmouse, Hrecords, Hcaps, ticks, mem, echo text, Hwhoami, Hconfig user name, Hpwd, Hcd path, Hls [path], Htree [path], Hrun path [arguments], Htouch name, Hcreate path/name, Hmkdir path/name, Hrmdir path/name, Hrename old => new, Hcopy source => new, Hrm path/name, write name text, Hcat path, Hwrite path text\r\n");
+        write_text("Commands: help, status, Hdesktop, Hmonitor, Hmouse, Hrecords, Hcaps, ticks, mem, echo text, Hwhoami, Hconfig user name, Hpwd, Hcd path, Hls [path], Htree [path], Hrun path [arguments], Htouch name, Hcreate path/name, Hmkdir path/name, Hrmdir path/name, Hrename old => new, Hcopy source => new, Hrm path/name, write name text, Hcat path, Hwrite path text\r\n");
         write_text("Console: Page Up/Down scrolls recent output; new output returns to the live prompt.\r\n");
     }
     else if (string_equals(command, "Hcaps"))
@@ -1284,6 +1285,10 @@ static void execute_command(const char* command, char* current_directory,
     else if (string_equals(command, "Hmonitor"))
     {
         execute_monitor();
+    }
+    else if (string_equals(command, "Hdesktop"))
+    {
+        heart_desktop_run();
     }
     else if (string_equals(command, "Hmouse"))
     {

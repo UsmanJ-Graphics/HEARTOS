@@ -1,0 +1,65 @@
+# HeartOS desktop direction
+
+## Product goal
+
+Build a simple, efficient HeartOS desktop with a distinct dark burgundy and
+ECG-red identity. The supplied image is visual inspiration: a desktop panel,
+real file manager, terminal, app shortcuts, and a dock. Keep the interface
+native to HeartOS instead of copying another operating system's labels or
+appearance.
+
+The desktop must make actual storage visible. Drive and file views must come
+from kernel device and VFS information; never show sample files, capacities, or
+devices as if they were installed. Today the AHCI FAT32 test volume is mounted
+read-only in normal boots. Guarded write-enabled builds may expose test-disk
+mutations only through ValveManager confirmation. The file manager should make
+those limits clear.
+
+## Interaction and visual requirements
+
+- A desktop surface with a compact top panel, a small set of functional app
+  shortcuts, and a bottom dock. Each icon must open a working app or be omitted.
+- Draggable, focused windows with clear title bars and close/minimize controls.
+  Keyboard focus and shortcuts must remain usable without a mouse.
+- A file manager that browses real VFS directories, displays names and entry
+  types, navigates into and out of folders, and opens supported text files.
+  Show file size or drive capacity only when the kernel API provides a real
+  value. Distinguish RAM files from disk files and show the mounted volume's
+  actual access mode.
+- A terminal window that runs the existing HeartOS shell and preserves its
+  current command history, editing, and path behavior.
+- A HeartMonitor shortcut that opens the existing telemetry application.
+- HeartOS styling: black/burgundy glass-like panels, neon ECG red accents,
+  readable text, and green health indicators only for a healthy state.
+- Keep drawing and input work bounded. Redraw changed regions rather than the
+  entire screen for routine window changes.
+- Add restrained open, close, focus, and dock motion only after the window and
+  input model is stable. Use timer-driven steps and avoid blur or other effects
+  that require expensive full-screen redraws. Animations must not block input.
+
+## Implementation sequence
+
+1. **Desktop and window manager:** use the current ring-3 surface/compositor
+   foundation to draw a desktop panel, dock, focus order, and movable windows.
+   Add pointer hit testing and keyboard window navigation.
+2. **Real file manager:** query VFS paths and device state through bounded
+   syscalls; show `/`, nested folders, and the actual mounted test volume. Add
+   directory navigation and supported text-file viewing. Do not invent a Home
+   tree, Trash behavior, or writable disk volume before those services exist.
+3. **App integration:** host HeartMonitor and the existing shell as windows,
+   retaining their current working behavior.
+4. **Polish:** add lightweight transitions, settings, and visual refinement
+   after measuring redraw cost and input responsiveness in QEMU.
+
+## First desktop acceptance checks
+
+- QEMU boots to the shell or desktop without losing the existing boot checks.
+- The desktop opens the monitor and terminal, and windows can be focused,
+  moved, and closed with mouse and keyboard.
+- File Manager lists entries returned by VFS, navigates nested directories,
+  and opens a readable text file. The visible drive and access mode match the
+  mounted kernel volume.
+- Unsupported actions are unavailable or explained; no placeholder storage
+  data is presented as real.
+- Window movement and opening do not freeze input or require a full-screen
+  animation.

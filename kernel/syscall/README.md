@@ -46,7 +46,13 @@ Y/N confirmation. A declined action returns `-13` (`EACCES`). Guarded FAT32
 mutation syscalls use the same confirmation gate before changing the test disk.
 The GUI display calls (`GUI_GET_DISPLAY_SIZE`, `GUI_FILL_RECT`,
 `GUI_DRAW_TEXT`, and `GUI_DRAW_LINE`, numbers `26` through `29`) provide bounded
-framebuffer primitives for user-space applications. `GUI_SET_POINTER` (number
+framebuffer primitives for user-space applications. `GUI_BLIT_ROW` (number
+`35`) copies a user-readable row of 1 to 512 packed `0x00RRGGBB` pixels from
+`RDX` to framebuffer position `(x, y)`, with `x` in the low half of `RDI`, `y`
+in the high half, and pixel count in `RSI`. The kernel validates and copies the
+row before drawing it; the toolkit splits longer rows into bounded calls.
+This is a transfer primitive for future user-space surfaces, not yet a window
+surface manager or compositor. `GUI_SET_POINTER` (number
 `34`) positions a kernel-composited pointer and sets its button-state appearance;
 the pointer remains visible above subsequent GUI drawing calls and is hidden
 when the console is restored. Rectangle fills are capped at 32,768 pixels per

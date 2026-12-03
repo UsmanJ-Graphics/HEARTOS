@@ -122,6 +122,30 @@ int HeartGui_draw_line(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1,
                     pack_pair(x0, y0), pack_pair(x1, y1), rgb) == 0;
 }
 
+int HeartGui_blit_row(uint32_t x, uint32_t y, const uint32_t* rgb_pixels,
+                      uint32_t pixel_count)
+{
+    HeartGuiDisplayInfo display;
+    if (!rgb_pixels || pixel_count == 0 ||
+        !HeartGui_get_display_info(&display) || y >= display.height ||
+        x >= display.width || pixel_count > display.width - x)
+        return 0;
+
+    uint32_t offset = 0;
+    while (offset < pixel_count)
+    {
+        const uint32_t remaining = pixel_count - offset;
+        const uint32_t chunk = remaining > HEARTOS_GUI_MAX_BLIT_ROW_PIXELS
+            ? HEARTOS_GUI_MAX_BLIT_ROW_PIXELS : remaining;
+        if (syscall3(HEARTOS_SYSCALL_GUI_BLIT_ROW,
+                     pack_pair(x + offset, y), chunk,
+                     (uint64_t)(uintptr_t)(rgb_pixels + offset)) != 0)
+            return 0;
+        offset += chunk;
+    }
+    return 1;
+}
+
 int HeartGui_set_pointer(uint32_t x, uint32_t y, uint32_t buttons)
 {
     return syscall2(HEARTOS_SYSCALL_GUI_SET_POINTER, pack_pair(x, y),
