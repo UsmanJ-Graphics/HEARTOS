@@ -24,6 +24,12 @@ codes, or returns zero after the next interrupt when no key is queued. The PIT
 provides the regular wakeup, so user-space monitors can refresh on a bounded
 cadence without spinning. This is suitable for lightweight GUI event loops;
 `WAIT_CHAR` remains the blocking choice for shells.
+`READ_MOUSE_EVENT` (number `33`) returns zero when the PS/2 mouse event queue is
+empty. Otherwise bit 63 marks a valid event, bits 0-15 and 16-31 contain signed
+16-bit X/Y movement deltas, and bits 32-34 contain left/right/middle button
+states. The bounded queue drops new events when full. `Hmouse` prints these
+events as a device-input diagnostic; HeartMonitor consumes them for its
+pointer and sidebar-click behavior.
 `LIST_FILES` (number `13`) lists root entries for compatibility. The new
 `LIST_DIRECTORY` syscall (number `14`) takes an absolute path, writable output
 buffer, and capacity in `RDI`, `RSI`, and `RDX`. It returns a packed sequence of
@@ -40,8 +46,11 @@ Y/N confirmation. A declined action returns `-13` (`EACCES`). Guarded FAT32
 mutation syscalls use the same confirmation gate before changing the test disk.
 The GUI display calls (`GUI_GET_DISPLAY_SIZE`, `GUI_FILL_RECT`,
 `GUI_DRAW_TEXT`, and `GUI_DRAW_LINE`, numbers `26` through `29`) provide bounded
-framebuffer primitives for user-space applications. Rectangle fills are capped
-at 32,768 pixels per call; lines are capped at 32,768 pixels. `GUI_RESTORE_CONSOLE`
+framebuffer primitives for user-space applications. `GUI_SET_POINTER` (number
+`34`) positions a kernel-composited pointer and sets its button-state appearance;
+the pointer remains visible above subsequent GUI drawing calls and is hidden
+when the console is restored. Rectangle fills are capped at 32,768 pixels per
+call; lines are capped at 32,768 pixels. `GUI_RESTORE_CONSOLE`
 (number `30`) redraws the retained GOP text history after a full-screen app,
 and `GUI_SCROLL_CONSOLE` (number `31`) scrolls that text history by the signed
 line count in `RDI`.

@@ -56,3 +56,7 @@ cursor, and Backspace removes the character before it. The prompt uses the
 temporary `guest` identity by default and displays the current directory.
 HeartOS does not have user accounts or authentication
 yet, and the shell has no mouse selection or host clipboard integration.
+`Hmouse` is a diagnostic for the PS/2 mouse event path: move or click the mouse
+to print relative X/Y deltas and left/right/middle button state, then press
+Escape to return. `Hmonitor` uses a visible pointer and left-clicks on sidebar
+items to change pages; keyboard arrow navigation remains available.

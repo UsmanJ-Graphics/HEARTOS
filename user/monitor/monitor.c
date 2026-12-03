@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include "../gui/toolkit.h"
 #include "../../include/heartos_keyboard.h"
+#include "../../include/heartos_mouse.h"
 #include "../../include/heartos_telemetry.h"
 
 enum
@@ -317,8 +318,20 @@ static void draw_footer(uint32_t width, uint32_t height)
 {
     rectangle(0, height - 40, width, 40, 0x10090D);
     rectangle(0, height - 40, width, 2, COLOR_CRIMSON);
-    text(18, height - 26, "ARROWS  NAVIGATE", COLOR_PINK);
+    text(18, height - 26, "ARROWS / CLICK NAV", COLOR_PINK);
     text(width - 276, height - 26, "ESC  BACK TO SHELL", COLOR_WHITE);
+}
+
+static int sidebar_tab_at(uint32_t x, uint32_t y)
+{
+    if (x >= 118)
+        return -1;
+    if (y >= 98 && y < 170) return TAB_MONITOR;
+    if (y >= 178 && y < 236) return TAB_MACHINE;
+    if (y >= 242 && y < 300) return TAB_DEVICES;
+    if (y >= 306 && y < 364) return TAB_SETTINGS;
+    if (y >= 370 && y < 428) return TAB_ABOUT;
+    return -1;
 }
 
 static void draw_monitor_page(uint32_t width, uint32_t height,
@@ -431,7 +444,7 @@ static void draw_info_page(uint32_t width, uint32_t height, uint32_t tab,
         text(main_x + 32, 164, "TELEMETRY REFRESH", COLOR_MUTED);
         text(main_x + 240, 164, "1 SECOND", COLOR_WHITE);
         text(main_x + 32, 210, "NAVIGATION", COLOR_MUTED);
-        text(main_x + 240, 210, "ARROW KEYS", COLOR_WHITE);
+        text(main_x + 240, 210, "ARROWS OR CLICK", COLOR_WHITE);
         text(main_x + 32, 256, "RETURN TO SHELL", COLOR_MUTED);
         text(main_x + 240, 256, "ESCAPE", COLOR_WHITE);
         text(main_x + 32, 322,
@@ -473,8 +486,12 @@ void heart_monitor_run(void)
         return;
 
     uint32_t selected_tab = TAB_MONITOR;
+    uint32_t pointer_x = display.width / 2;
+    uint32_t pointer_y = display.height / 2;
+    uint32_t pointer_buttons = 0;
     uint64_t last_refresh = HeartGui_get_ticks();
     draw_page(display.width, display.height, selected_tab, &snapshot);
+    (void)HeartGui_set_pointer(pointer_x, pointer_y, pointer_buttons);
 
     for (;;)
     {
@@ -492,6 +509,38 @@ void heart_monitor_run(void)
         {
             selected_tab = (selected_tab + 1) % TAB_COUNT;
             redraw = true;
+        }
+
+        uint64_t mouse_event = HeartGui_read_mouse_event();
+        while (mouse_event & HEARTOS_MOUSE_EVENT_VALID)
+        {
+            const int32_t dx = HEARTOS_MOUSE_EVENT_DX(mouse_event);
+            const int32_t dy = HEARTOS_MOUSE_EVENT_DY(mouse_event);
+            int64_t next_x = (int64_t)pointer_x + dx;
+            int64_t next_y = (int64_t)pointer_y - dy;
+            if (next_x < 0) next_x = 0;
+            if (next_y < 0) next_y = 0;
+            if (next_x >= display.width) next_x = display.width - 1;
+            if (next_y >= display.height) next_y = display.height - 1;
+            pointer_x = (uint32_t)next_x;
+            pointer_y = (uint32_t)next_y;
+
+            const uint32_t new_buttons =
+                (uint32_t)HEARTOS_MOUSE_EVENT_BUTTONS(mouse_event);
+            (void)HeartGui_set_pointer(pointer_x, pointer_y, new_buttons);
+            if ((new_buttons & HEARTOS_MOUSE_BUTTON_LEFT) != 0 &&
+                (pointer_buttons & HEARTOS_MOUSE_BUTTON_LEFT) == 0)
+            {
+                const int clicked_tab = sidebar_tab_at(pointer_x, pointer_y);
+                if (clicked_tab >= 0 &&
+                    (uint32_t)clicked_tab != selected_tab)
+                {
+                    selected_tab = (uint32_t)clicked_tab;
+                    redraw = true;
+                }
+            }
+            pointer_buttons = new_buttons;
+            mouse_event = HeartGui_read_mouse_event();
         }
 
         const uint64_t now = HeartGui_get_ticks();

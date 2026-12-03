@@ -4,6 +4,7 @@
 #include "../cpu/user_mode.hpp"
 #include "../drivers/serial.hpp"
 #include "../drivers/keyboard.hpp"
+#include "../drivers/mouse.hpp"
 #include "../drivers/pci.hpp"
 #include "../drivers/ahci.hpp"
 #include "../interrupts/interrupts.hpp"
@@ -986,6 +987,11 @@ extern "C" void kmain(HeartOSBootInfo* boot)
         Log::info("PS/2 keyboard ready; type to echo input over serial.");
     else
         Log::warn("PS/2 keyboard unavailable; serial echo is disabled.");
+
+    if (Mouse::initialize())
+        Log::info("PS/2 mouse input ready.");
+    else
+        Log::warn("PS/2 mouse unavailable; mouse input is disabled.");
 
     Log::info("Kernel initialization complete.");
 #if defined(HEARTOS_ENABLE_USER_SHELL)

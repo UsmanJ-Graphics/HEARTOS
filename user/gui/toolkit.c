@@ -24,6 +24,17 @@ static uint64_t syscall1(uint64_t number, uint64_t argument1)
     return number;
 }
 
+static uint64_t syscall2(uint64_t number, uint64_t argument1,
+                         uint64_t argument2)
+{
+    __asm__ __volatile__(
+        "int $0x80"
+        : "+a"(number)
+        : "D"(argument1), "S"(argument2)
+        : "memory", "cc", "rcx", "rdx", "r8", "r9", "r10", "r11");
+    return number;
+}
+
 static uint64_t syscall3(uint64_t number, uint64_t argument1,
                          uint64_t argument2, uint64_t argument3)
 {
@@ -109,6 +120,17 @@ int HeartGui_draw_line(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1,
 {
     return syscall3(HEARTOS_SYSCALL_GUI_DRAW_LINE,
                     pack_pair(x0, y0), pack_pair(x1, y1), rgb) == 0;
+}
+
+int HeartGui_set_pointer(uint32_t x, uint32_t y, uint32_t buttons)
+{
+    return syscall2(HEARTOS_SYSCALL_GUI_SET_POINTER, pack_pair(x, y),
+                    buttons) == 0;
+}
+
+uint64_t HeartGui_read_mouse_event(void)
+{
+    return syscall0(HEARTOS_SYSCALL_READ_MOUSE_EVENT);
 }
 
 uint16_t HeartGui_wait_key(void)

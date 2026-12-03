@@ -47,6 +47,8 @@ namespace Syscall
         HEARTOS_SYSCALL_GUI_RESTORE_CONSOLE;
     constexpr uint64_t GUI_SCROLL_CONSOLE = HEARTOS_SYSCALL_GUI_SCROLL_CONSOLE;
     constexpr uint64_t WAIT_KEY_OR_TICK = HEARTOS_SYSCALL_WAIT_KEY_OR_TICK;
+    constexpr uint64_t READ_MOUSE_EVENT = HEARTOS_SYSCALL_READ_MOUSE_EVENT;
+    constexpr uint64_t GUI_SET_POINTER = HEARTOS_SYSCALL_GUI_SET_POINTER;
     constexpr uint64_t TEST_COMPLETE = 0xFFFFFFFFFFFFFFFEULL;
 
     void reset_user_round_trip_test();

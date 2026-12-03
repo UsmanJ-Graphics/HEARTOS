@@ -3,6 +3,7 @@
 #include "../../include/heartos_ipc.h"
 #include "../../include/heartos_syscall.h"
 #include "../../include/heartos_keyboard.h"
+#include "../../include/heartos_mouse.h"
 #include "../../include/heartos_telemetry.h"
 #include "../../include/heartos_heart.h"
 #include "../monitor/monitor.h"
@@ -21,6 +22,8 @@ enum
     SYS_SEEK_FILE = HEARTOS_SYSCALL_SEEK_FILE,
     SYS_CLOSE_FILE = HEARTOS_SYSCALL_CLOSE_FILE,
     SYS_WAIT_CHAR = HEARTOS_SYSCALL_WAIT_CHAR,
+    SYS_WAIT_KEY_OR_TICK = HEARTOS_SYSCALL_WAIT_KEY_OR_TICK,
+    SYS_READ_MOUSE_EVENT = HEARTOS_SYSCALL_READ_MOUSE_EVENT,
     SYS_LIST_FILES = HEARTOS_SYSCALL_LIST_FILES,
     SYS_LIST_DIRECTORY = HEARTOS_SYSCALL_LIST_DIRECTORY,
     SYS_GUARDED_FAT32_OVERWRITE = HEARTOS_SYSCALL_GUARDED_FAT32_OVERWRITE,
@@ -429,6 +432,42 @@ static void display_cpu_activity(
 static void execute_monitor(void)
 {
     heart_monitor_run();
+}
+
+static void execute_mouse_test(void)
+{
+    write_text("Mouse input test: move or click; press Escape to return.\r\n");
+    for (;;)
+    {
+        const uint64_t event = syscall0(SYS_READ_MOUSE_EVENT);
+        if (event & HEARTOS_MOUSE_EVENT_VALID)
+        {
+            const int16_t dx = HEARTOS_MOUSE_EVENT_DX(event);
+            const int16_t dy = HEARTOS_MOUSE_EVENT_DY(event);
+            write_text("Mouse dx=");
+            if (dx < 0)
+            {
+                write_text("-");
+                write_decimal((uint16_t)(-(int32_t)dx));
+            }
+            else
+                write_decimal((uint16_t)dx);
+            write_text(" dy=");
+            if (dy < 0)
+            {
+                write_text("-");
+                write_decimal((uint16_t)(-(int32_t)dy));
+            }
+            else
+                write_decimal((uint16_t)dy);
+            write_text(" buttons=");
+            write_decimal(HEARTOS_MOUSE_EVENT_BUTTONS(event));
+            write_text("\r\n");
+        }
+
+        if (syscall0(SYS_WAIT_KEY_OR_TICK) == HEARTOS_KEY_ESCAPE)
+            break;
+    }
 }
 
 static int heart_records_syscall_self_test(void)
@@ -1166,7 +1205,7 @@ static void execute_command(const char* command, char* current_directory,
 
     if (string_equals(command, "help"))
     {
-        write_text("Commands: help, status, Hmonitor, Hrecords, Hcaps, ticks, mem, echo text, Hwhoami, Hconfig user name, Hpwd, Hcd path, Hls [path], Htree [path], Hrun path [arguments], Htouch name, Hcreate path/name, Hmkdir path/name, Hrmdir path/name, Hrename old => new, Hcopy source => new, Hrm path/name, write name text, Hcat path, Hwrite path text\r\n");
+        write_text("Commands: help, status, Hmonitor, Hmouse, Hrecords, Hcaps, ticks, mem, echo text, Hwhoami, Hconfig user name, Hpwd, Hcd path, Hls [path], Htree [path], Hrun path [arguments], Htouch name, Hcreate path/name, Hmkdir path/name, Hrmdir path/name, Hrename old => new, Hcopy source => new, Hrm path/name, write name text, Hcat path, Hwrite path text\r\n");
         write_text("Console: Page Up/Down scrolls recent output; new output returns to the live prompt.\r\n");
     }
     else if (string_equals(command, "Hcaps"))
@@ -1245,6 +1284,10 @@ static void execute_command(const char* command, char* current_directory,
     else if (string_equals(command, "Hmonitor"))
     {
         execute_monitor();
+    }
+    else if (string_equals(command, "Hmouse"))
+    {
+        execute_mouse_test();
     }
     else if (string_equals(command, "Hrecords"))
     {

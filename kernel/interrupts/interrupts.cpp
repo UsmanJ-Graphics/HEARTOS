@@ -3,6 +3,7 @@
 #include "../drivers/io.hpp"
 #include "../drivers/serial.hpp"
 #include "../drivers/keyboard.hpp"
+#include "../drivers/mouse.hpp"
 #include "../process/scheduler.hpp"
 #include "../process/process.hpp"
 #include "../memory/physical.hpp"
@@ -247,6 +248,8 @@ extern "C" uint64_t __attribute__((sysv_abi))
         }
         else if (irq == 1)
             Keyboard::handle_interrupt();
+        else if (irq == 12)
+            Mouse::handle_interrupt();
 
         if (irq >= 8)
             outb(PIC_SLAVE_COMMAND, 0x20);

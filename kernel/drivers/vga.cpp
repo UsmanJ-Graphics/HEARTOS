@@ -32,6 +32,14 @@ namespace
     bool rendering_history = false;
     uint32_t gui_text_offset_x = 0;
     uint32_t gui_text_offset_y = 0;
+    constexpr uint32_t GUI_POINTER_WIDTH = 10;
+    constexpr uint32_t GUI_POINTER_HEIGHT = 16;
+    uint32_t gui_pointer_x = 0;
+    uint32_t gui_pointer_y = 0;
+    uint32_t gui_pointer_buttons = 0;
+    bool gui_pointer_enabled = false;
+    bool gui_pointer_drawn = false;
+    uint32_t gui_pointer_underlay[GUI_POINTER_HEIGHT][GUI_POINTER_WIDTH];
 
     static uint32_t pack_rgb(uint8_t red, uint8_t green, uint8_t blue)
     {
@@ -58,6 +66,66 @@ namespace
         return channel(red, framebuffer_mask.red) |
                channel(green, framebuffer_mask.green) |
                channel(blue, framebuffer_mask.blue);
+    }
+
+    static void restore_gui_pointer()
+    {
+        if (!gui_pointer_drawn || !framebuffer)
+            return;
+        for (uint32_t y = 0; y < GUI_POINTER_HEIGHT; ++y)
+        {
+            const uint32_t pixel_y = gui_pointer_y + y;
+            if (pixel_y >= fb_height)
+                break;
+            for (uint32_t x = 0; x < GUI_POINTER_WIDTH; ++x)
+            {
+                const uint32_t pixel_x = gui_pointer_x + x;
+                if (pixel_x >= fb_width)
+                    break;
+                framebuffer[static_cast<uint64_t>(pixel_y) * fb_pitch + pixel_x] =
+                    gui_pointer_underlay[y][x];
+            }
+        }
+        gui_pointer_drawn = false;
+    }
+
+    static void draw_gui_pointer()
+    {
+        static const uint16_t outline[GUI_POINTER_HEIGHT] = {
+            0x001, 0x003, 0x007, 0x00F, 0x01F, 0x03F, 0x07F, 0x0FF,
+            0x1FF, 0x0FF, 0x0DF, 0x0CF, 0x187, 0x183, 0x303, 0x300
+        };
+        static const uint16_t interior[GUI_POINTER_HEIGHT] = {
+            0x000, 0x000, 0x002, 0x006, 0x00E, 0x01E, 0x03E, 0x07E,
+            0x0FE, 0x07E, 0x04E, 0x046, 0x086, 0x082, 0x102, 0x100
+        };
+        if (!gui_pointer_enabled || !framebuffer || fb_pitch < fb_width)
+            return;
+
+        const uint32_t edge = pack_rgb(8, 5, 8);
+        const uint32_t face = (gui_pointer_buttons & 0x01u)
+            ? pack_rgb(248, 237, 240) : pack_rgb(255, 23, 68);
+        for (uint32_t y = 0; y < GUI_POINTER_HEIGHT; ++y)
+        {
+            const uint32_t pixel_y = gui_pointer_y + y;
+            if (pixel_y >= fb_height)
+                break;
+            for (uint32_t x = 0; x < GUI_POINTER_WIDTH; ++x)
+            {
+                const uint32_t pixel_x = gui_pointer_x + x;
+                if (pixel_x >= fb_width)
+                    break;
+                const uint64_t offset =
+                    static_cast<uint64_t>(pixel_y) * fb_pitch + pixel_x;
+                gui_pointer_underlay[y][x] = framebuffer[offset];
+                const uint16_t bit = static_cast<uint16_t>(1u << x);
+                if (interior[y] & bit)
+                    framebuffer[offset] = face;
+                else if (outline[y] & bit)
+                    framebuffer[offset] = edge;
+            }
+        }
+        gui_pointer_drawn = true;
     }
 
     static uint16_t text_cell(char c)
@@ -476,6 +544,11 @@ namespace VGA
     {
         row = 0;
         col = 0;
+        gui_pointer_enabled = false;
+        gui_pointer_drawn = false;
+        gui_pointer_x = 0;
+        gui_pointer_y = 0;
+        gui_pointer_buttons = 0;
         framebuffer = nullptr;
         fb_width = 0;
         fb_height = 0;
@@ -553,9 +626,11 @@ namespace VGA
             static_cast<uint64_t>(width) * height >
                 HEARTOS_GUI_MAX_FILL_PIXELS)
             return false;
+        restore_gui_pointer();
         fill_rect(x, y, width, height,
                   pack_rgb((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF,
                            rgb & 0xFF));
+        draw_gui_pointer();
         return true;
     }
 
@@ -566,6 +641,7 @@ namespace VGA
             x >= fb_width || y >= fb_height)
             return false;
 
+        restore_gui_pointer();
         const int saved_row = row;
         const int saved_col = col;
         const uint32_t saved_foreground = foreground_pixel;
@@ -598,6 +674,7 @@ namespace VGA
                 col = saved_col;
                 gui_text_offset_x = saved_offset_x;
                 gui_text_offset_y = saved_offset_y;
+                draw_gui_pointer();
                 return false;
             }
             put_gop(text[index]);
@@ -609,6 +686,7 @@ namespace VGA
         col = saved_col;
         gui_text_offset_x = saved_offset_x;
         gui_text_offset_y = saved_offset_y;
+        draw_gui_pointer();
         return true;
     }
 
@@ -631,6 +709,7 @@ namespace VGA
         if ((delta_x > abs_delta_y ? delta_x : abs_delta_y) >=
             HEARTOS_GUI_MAX_LINE_PIXELS)
             return false;
+        restore_gui_pointer();
         int64_t error = delta_x + delta_y;
         const uint32_t pixel = pack_rgb((rgb >> 16) & 0xFF,
                                         (rgb >> 8) & 0xFF, rgb & 0xFF);
@@ -652,11 +731,28 @@ namespace VGA
                 y += step_y;
             }
         }
+        draw_gui_pointer();
+        return true;
+    }
+
+    bool gui_set_pointer(uint32_t x, uint32_t y, uint32_t buttons)
+    {
+        if (!framebuffer || fb_pitch < fb_width || fb_width == 0 ||
+            fb_height == 0 || x >= fb_width || y >= fb_height)
+            return false;
+        restore_gui_pointer();
+        gui_pointer_x = x;
+        gui_pointer_y = y;
+        gui_pointer_buttons = buttons & 0x07u;
+        gui_pointer_enabled = true;
+        draw_gui_pointer();
         return true;
     }
 
     void restore_console()
     {
+        restore_gui_pointer();
+        gui_pointer_enabled = false;
         gop_scroll_offset = 0;
         render_console();
     }
@@ -665,6 +761,9 @@ namespace VGA
     {
         if (!framebuffer || line_delta == 0)
             return;
+
+        restore_gui_pointer();
+        gui_pointer_enabled = false;
 
         if (line_delta > 0)
         {

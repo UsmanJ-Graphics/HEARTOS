@@ -7,7 +7,9 @@
 #include "../drivers/serial.hpp"
 #include "../drivers/vga.hpp"
 #include "../drivers/keyboard.hpp"
+#include "../drivers/mouse.hpp"
 #include "../../include/heartos_keyboard.h"
+#include "../../include/heartos_mouse.h"
 #include "../../include/heartos_telemetry.h"
 #include "../../include/heartos_heart.h"
 #include "../heart/state_machine.hpp"
@@ -208,6 +210,16 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         return 0;
     }
 
+    if (number == Syscall::READ_MOUSE_EVENT)
+    {
+        uint64_t event = 0;
+        if (Mouse::read_event(&event))
+            number = event;
+        else
+            number = 0;
+        return 0;
+    }
+
     if (number == Syscall::GET_FREE_PAGES)
     {
         number = Memory::Physical::available_pages();
@@ -300,6 +312,16 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         const uint32_t y1 = static_cast<uint32_t>(argument2 >> 32);
         number = VGA::gui_draw_line(
                      x0, y0, x1, y1, static_cast<uint32_t>(argument3))
+            ? 0 : EINVAL_VALUE;
+        return 0;
+    }
+
+    if (number == Syscall::GUI_SET_POINTER)
+    {
+        const uint32_t x = static_cast<uint32_t>(argument1);
+        const uint32_t y = static_cast<uint32_t>(argument1 >> 32);
+        number = VGA::gui_set_pointer(x, y,
+                                      static_cast<uint32_t>(argument2))
             ? 0 : EINVAL_VALUE;
         return 0;
     }
