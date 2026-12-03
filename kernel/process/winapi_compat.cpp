@@ -224,10 +224,10 @@ namespace WinAPI
         };
         /* ReadFile(handle,buffer,size,bytesRead,NULL) -> READ_FILE syscall. */
         static const uint8_t read_file[] = {
+            0x48, 0x83, 0x7C, 0x24, 0x28, 0x00,   // reject OVERLAPPED before pushes
+            0x75, 0x2C,                               // jne .overlapped
             0x57,                                     // preserve Win64 nonvolatile rdi
             0x56,                                     // preserve Win64 nonvolatile rsi
-            0x48, 0x83, 0x7C, 0x24, 0x38, 0x00,   // reject OVERLAPPED
-            0x75, 0x34,                               // jne .overlapped
             0x48, 0x89, 0xCF,                         // mov rdi,rcx (handle)
             0x48, 0x89, 0xD6,                         // mov rsi,rdx (buffer)
             0x4C, 0x89, 0xC2,                         // mov rdx,r8 (length)
@@ -240,18 +240,10 @@ namespace WinAPI
             0x41, 0x89, 0x01,                         // mov [r9],eax
             0xB8, 0x01, 0, 0, 0,                     // .no_count: TRUE
             0x5E, 0x5F, 0xC3,                         // pop rsi; pop rdi; ret
-            0xF7, 0xD8,                               // .syscall_failure: neg eax (errno)
-            0x4D, 0x85, 0xC9,                         // test r9,r9
-            0x74, 0x03,                               // jz .false
-            0x41, 0x89, 0x01,                         // mov [r9],eax
-            0x31, 0xC0,                               // .false: FALSE
+            0x31, 0xC0,                               // .syscall_failure: FALSE
             0x5E, 0x5F, 0xC3,
-            0xB8, 0xFF, 0xFF, 0xFF, 0xFF,           // .overlapped: diagnostic marker
-            0x4D, 0x85, 0xC9,
-            0x74, 0x03,
-            0x41, 0x89, 0x01,
             0x31, 0xC0,
-            0x5E, 0x5F, 0xC3
+            0xC3                                        // .overlapped: FALSE
         };
         /* CloseHandle(handle) -> process-private CLOSE_FILE descriptor. */
         static const uint8_t close_handle[] = {

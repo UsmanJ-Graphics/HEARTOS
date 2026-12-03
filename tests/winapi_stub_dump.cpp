@@ -1,0 +1,24 @@
+// Host tool: builds the real Win64 stub page and dumps it (+ offsets) for tests/test_memtest_fixture.py.
+// Build: g++ -std=c++17 -I<dir with winapi_compat.hpp> tests/winapi_stub_dump.cpp kernel/process/winapi_compat.cpp -o stub_dump
+#include "winapi_compat.hpp"
+#include <cstdio>
+#include <vector>
+int main(int argc, char** argv)
+{
+    using namespace Process::WinAPI;
+    if (argc != 3) { std::fprintf(stderr, "usage: %s stubs.bin offsets.json\n", argv[0]); return 2; }
+    std::vector<uint8_t> page(STUB_PAGE_SIZE);
+    if (!build_stub_page(page.data(), page.size())) return 1;
+    FILE* f = std::fopen(argv[1], "wb"); if (!f) return 1;
+    std::fwrite(page.data(), 1, page.size(), f); std::fclose(f);
+    f = std::fopen(argv[2], "w"); if (!f) return 1;
+    std::fprintf(f, "{\"ExitProcess\":%u,\"GetStdHandle\":%u,\"WriteFile\":%u,\"GetLastError\":%u,"
+        "\"VirtualAlloc\":%u,\"VirtualFree\":%u,\"GetProcessHeap\":%u,\"HeapAlloc\":%u,\"HeapFree\":%u,"
+        "\"CreateFileA\":%u,\"ReadFile\":%u,\"CloseHandle\":%u,\"ReturnToExit\":%u,\"StubPageSize\":%u}\n",
+        (unsigned)EXIT_PROCESS_OFFSET, (unsigned)GET_STD_HANDLE_OFFSET, (unsigned)WRITE_FILE_OFFSET,
+        (unsigned)GET_LAST_ERROR_OFFSET, (unsigned)VIRTUAL_ALLOC_OFFSET, (unsigned)VIRTUAL_FREE_OFFSET,
+        (unsigned)GET_PROCESS_HEAP_OFFSET, (unsigned)HEAP_ALLOC_OFFSET, (unsigned)HEAP_FREE_OFFSET,
+        (unsigned)CREATE_FILE_A_OFFSET, (unsigned)READ_FILE_OFFSET, (unsigned)CLOSE_HANDLE_OFFSET,
+        (unsigned)RETURN_TO_EXIT_OFFSET, (unsigned)STUB_PAGE_SIZE);
+    std::fclose(f); return 0;
+}

@@ -1,0 +1,319 @@
+#!/usr/bin/env python3
+"""Host-side tests for the HeartOS Win64 compatibility stubs and MEMTEST.EXE.
+
+Runs the REAL stub bytes produced by kernel/process/winapi_compat.cpp and the REAL
+fixture produced by scripts/build_memory_api_pe64.py inside a Unicorn x86-64
+emulator. `int 0x80` is answered by a small model of kernel/syscall/syscall.cpp
+(argument registers, length limits, writable-buffer check, error codes).
+
+This is NOT a substitute for booting HeartOS in QEMU; it checks calling-convention
+and stub logic, which is where the "ReadFile -> exit code 5" bug lived.
+
+Requires: pip install unicorn ; g++ ; (optional) HEARTOS_WINAPI_INCLUDE=<dir containing
+the real winapi_compat.hpp>. Without it a stand-in header in tests/standin_include is used.
+
+Run:  python3 tests/test_memtest_fixture.py -v
+"""
+import json
+import os
+import pathlib
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+try:
+    from unicorn import (Uc, UC_ARCH_X86, UC_MODE_64, UC_HOOK_INTR, UC_PROT_ALL,
+                         UC_PROT_READ, UC_PROT_WRITE, UC_PROT_EXEC, UcError)
+    from unicorn.x86_const import (UC_X86_REG_RAX, UC_X86_REG_RCX, UC_X86_REG_RDX,
+                                   UC_X86_REG_RDI, UC_X86_REG_RSI, UC_X86_REG_R8,
+                                   UC_X86_REG_R9, UC_X86_REG_RSP, UC_X86_REG_RIP)
+    HAVE_UNICORN = True
+except ImportError:  # pragma: no cover
+    HAVE_UNICORN = False
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+IMAGE_BASE = 0x140000000
+STUB_PAGE = IMAGE_BASE + 0x3000          # stub page directly after the 0x3000-byte image
+STACK_LOW, STACK_TOP = 0x40006000, 0x40008000
+USER_HEAP_BASE = 0x7000000000            # process.cpp: first allocation has a NON-ZERO upper dword
+FIRST_FD = 3                              # Process::FIRST_FILE_DESCRIPTOR (adjust to your value)
+SENTINEL = 0x800                          # where direct stub calls return to (hlt)
+
+EINVAL, EFAULT, EBADF, ENOSYS = -22, -14, -9, -38
+SYS_WRITE, SYS_EXIT, SYS_OPEN, SYS_READ, SYS_CLOSE, SYS_ALLOC, SYS_FREE = 1, 2, 7, 8, 0x0B, 0x25, 0x26
+MAX_FILE_IO_LENGTH = 256
+
+
+class GuestKernel:
+    """Tiny model of heartos_syscall_dispatch for the syscalls the stubs use."""
+
+    def __init__(self, uc, files):
+        self.uc, self.files = uc, files
+        self.out = bytearray()
+        self.exit_code = None
+        self.syscalls = []              # (number, args) log
+        self.open_fds = {}
+        self.heap = {}                  # base -> size
+        self.next_heap = USER_HEAP_BASE
+
+    def _cstr(self, addr):
+        s = bytearray()
+        while True:
+            c = bytes(self.uc.mem_read(addr + len(s), 1))
+            if c == b"\0":
+                return s.decode()
+            s += c
+
+    def _writable(self, addr, n):
+        # Probe by write-back; mirrors Memory::Virtual::user_range_writable.
+        try:
+            if n:
+                data = bytes(self.uc.mem_read(addr, n))
+                self.uc.mem_write(addr, data)
+            return True
+        except UcError:
+            return False
+
+    def on_int(self, uc, intno, _):
+        if intno != 0x80:
+            raise RuntimeError(f"unexpected interrupt {intno:#x}")
+        rax = uc.reg_read(UC_X86_REG_RAX)
+        a1, a2, a3 = (uc.reg_read(r) for r in (UC_X86_REG_RDI, UC_X86_REG_RSI, UC_X86_REG_RDX))
+        self.syscalls.append((rax, (a1, a2, a3)))
+        ret = ENOSYS & 0xFFFFFFFFFFFFFFFF
+
+        def neg(v):
+            return v & 0xFFFFFFFFFFFFFFFF
+
+        if rax == SYS_WRITE:
+            if a2 > 256:
+                ret = neg(EINVAL)
+            else:
+                try:
+                    self.out += bytes(uc.mem_read(a1, a2)); ret = a2
+                except UcError:
+                    ret = neg(EFAULT)
+        elif rax == SYS_EXIT:
+            self.exit_code = a1 & 0xFFFFFFFF
+            uc.emu_stop(); return
+        elif rax == SYS_ALLOC:
+            size = (a1 + 0xFFF) & ~0xFFF
+            if a1 == 0:
+                ret = 0
+            else:
+                base = self.next_heap
+                uc.mem_map(base, size, UC_PROT_READ | UC_PROT_WRITE)   # zero-filled
+                self.heap[base] = size; self.next_heap += size; ret = base
+        elif rax == SYS_FREE:
+            if a1 in self.heap:
+                uc.mem_unmap(a1, self.heap.pop(a1)); ret = 1
+            else:
+                ret = 0
+        elif rax == SYS_OPEN:
+            try:
+                path = self._cstr(a1).upper()
+            except UcError:
+                path = None
+            if path is None:
+                ret = neg(EFAULT)
+            elif path in self.files and a2 & 1:
+                fd = FIRST_FD + len(self.open_fds)
+                self.open_fds[fd] = [path, 0]; ret = fd
+            else:
+                ret = neg(-2)           # ENOENT
+        elif rax == SYS_READ:           # mirrors Syscall::READ_FILE dispatch
+            if a1 > 0xFFFFFFFF or a3 > MAX_FILE_IO_LENGTH:
+                ret = neg(EINVAL)
+            elif a3 and not self._writable(a2, a3):
+                ret = neg(EFAULT)
+            elif a1 not in self.open_fds:
+                ret = neg(EBADF)
+            else:
+                ent = self.open_fds[a1]; data = self.files[ent[0]][ent[1]:ent[1] + a3]
+                ent[1] += len(data); uc.mem_write(a2, data) if data else None; ret = len(data)
+        elif rax == SYS_CLOSE:
+            ret = 0 if self.open_fds.pop(a1, None) is not None else neg(EBADF)
+        uc.reg_write(UC_X86_REG_RAX, ret)
+
+
+def _build_stub_dump(workdir):
+    include = os.environ.get("HEARTOS_WINAPI_INCLUDE") or str(ROOT / "kernel" / "process")
+    exe = workdir / "stub_dump"
+    subprocess.run(["g++", "-std=c++17", "-I", include, str(ROOT / "tests" / "winapi_stub_dump.cpp"),
+                    str(ROOT / "kernel" / "process" / "winapi_compat.cpp"), "-o", str(exe)], check=True)
+    subprocess.run([str(exe), str(workdir / "stubs.bin"), str(workdir / "offsets.json")], check=True)
+    return (workdir / "stubs.bin").read_bytes(), json.loads((workdir / "offsets.json").read_text())
+
+
+def _build_fixture(workdir, name="MEMTEST.EXE"):
+    out = workdir / name
+    subprocess.run([sys.executable, str(ROOT / "scripts" / "build_memory_api_pe64.py"), str(out)],
+                   check=True, stdout=subprocess.DEVNULL)
+    return bytearray(out.read_bytes())
+
+
+def _imports(pe):
+    """Return [(iat_rva, name)] from the fixture's single KERNEL32 import descriptor."""
+    pe_off = struct.unpack_from("<I", pe, 0x3C)[0]
+    opt = pe_off + 24
+    imp_rva = struct.unpack_from("<I", pe, opt + 112 + 8)[0]
+    ilt, _, _, _, iat = struct.unpack_from("<IIIII", pe, 0x400 + (imp_rva - 0x2000))
+    result, i = [], 0
+    while True:
+        thunk = struct.unpack_from("<Q", pe, 0x400 + (ilt - 0x2000) + i * 8)[0]
+        if not thunk:
+            return result
+        name_off = 0x400 + (thunk - 0x2000) + 2
+        name = pe[name_off:pe.index(b"\0", name_off)].decode()
+        result.append((iat + i * 8, name)); i += 1
+
+
+class Env:
+    """Emulated process: PE image + stub page + user stack, wired like the HeartOS PE loader."""
+
+    def __init__(self, pe, stubs, offsets, files=None):
+        self.uc = Uc(UC_ARCH_X86, UC_MODE_64)
+        self.stubs, self.off = stubs, offsets
+        self.k = GuestKernel(self.uc, files if files is not None else {"/HELLO.TXT": b"Hello, HeartOS\n"})
+        uc = self.uc
+        uc.mem_map(IMAGE_BASE, 0x3000, UC_PROT_ALL)            # image (loader sets finer perms)
+        uc.mem_write(IMAGE_BASE, bytes(pe[:0x200]))
+        uc.mem_write(IMAGE_BASE + 0x1000, bytes(pe[0x200:0x400]))
+        uc.mem_write(IMAGE_BASE + 0x2000, bytes(pe[0x400:0x800]))
+        uc.mem_map(STUB_PAGE, 0x1000, UC_PROT_ALL)
+        uc.mem_write(STUB_PAGE, stubs)
+        uc.mem_map(STACK_LOW, STACK_TOP - STACK_LOW, UC_PROT_READ | UC_PROT_WRITE)
+        uc.mem_map(0, 0x1000, UC_PROT_ALL); uc.mem_write(SENTINEL, b"\xF4")  # hlt sentinel
+        by_name = {"ExitProcess": "ExitProcess", "GetStdHandle": "GetStdHandle", "WriteFile": "WriteFile",
+                   "GetProcessHeap": "GetProcessHeap", "HeapAlloc": "HeapAlloc", "HeapFree": "HeapFree",
+                   "CreateFileA": "CreateFileA", "ReadFile": "ReadFile", "CloseHandle": "CloseHandle"}
+        for iat_rva, name in _imports(pe):
+            uc.mem_write(IMAGE_BASE + iat_rva, struct.pack("<Q", STUB_PAGE + offsets[by_name[name]]))
+        uc.hook_add(UC_HOOK_INTR, self.k.on_int)
+
+    def run_program(self):
+        ret = STUB_PAGE + self.off["ReturnToExit"]
+        rsp = STACK_TOP - 8
+        self.uc.mem_write(rsp, struct.pack("<Q", ret))
+        self.uc.reg_write(UC_X86_REG_RSP, rsp)
+        try:
+            self.uc.emu_start(IMAGE_BASE + 0x1000, 0, count=20000)
+        except UcError as e:
+            return ("fault", str(e), self.uc.reg_read(UC_X86_REG_RIP))
+        return ("exit", self.k.exit_code)
+
+    def call_stub(self, name, rcx=0, rdx=0, r8=0, r9=0, stack_args=(), dirty_slot=None):
+        """Call a stub like a Win64 caller would: 32-byte shadow space, args 5+ at [rsp+0x28]...
+        `dirty_slot`: pre-fill the 5th-arg slot (qword) before the call."""
+        uc = self.uc
+        frame = 0x40007E00
+        uc.mem_write(frame, b"\xCC" * 0x80)
+        uc.mem_write(frame, struct.pack("<Q", SENTINEL))           # return address
+        for i, v in enumerate(stack_args):
+            uc.mem_write(frame + 0x28 + 8 * i, struct.pack("<Q", v))
+        if dirty_slot is not None:
+            uc.mem_write(frame + 0x28, struct.pack("<Q", dirty_slot))
+        for reg, v in ((UC_X86_REG_RCX, rcx), (UC_X86_REG_RDX, rdx), (UC_X86_REG_R8, r8), (UC_X86_REG_R9, r9)):
+            uc.reg_write(reg, v)
+        uc.reg_write(UC_X86_REG_RDI, 0x1111); uc.reg_write(UC_X86_REG_RSI, 0x2222)
+        uc.reg_write(UC_X86_REG_RSP, frame)
+        uc.emu_start(STUB_PAGE + self.off[name], SENTINEL)
+        return (uc.reg_read(UC_X86_REG_RAX), uc.reg_read(UC_X86_REG_RDI), uc.reg_read(UC_X86_REG_RSI),
+                uc.reg_read(UC_X86_REG_RSP))
+
+
+@unittest.skipUnless(HAVE_UNICORN, "pip install unicorn")
+class MemtestAndStubTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = pathlib.Path(tempfile.mkdtemp(prefix="heartos_test_"))
+        cls.stubs, cls.off = _build_stub_dump(cls.tmp)
+        cls.pe = _build_fixture(cls.tmp)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def env(self, pe=None, files=None):
+        return Env(pe if pe is not None else self.pe, self.stubs, self.off, files)
+
+    # ---- end-to-end ---------------------------------------------------------------------
+    def test_memtest_exits_zero_and_prints_success(self):
+        e = self.env()
+        self.assertEqual(e.run_program(), ("exit", 0))
+        self.assertEqual(bytes(e.k.out), b"Win64 memory/file APIs passed.\r\n")
+
+    def test_regression_32bit_store_to_lpOverlapped_slot_gives_exit_5(self):
+        """Re-create the original bug: lpOverlapped cleared with a DWORD store leaves the
+        upper half of the saved heap pointer (0x70) in the 64-bit argument slot."""
+        good = bytes.fromhex("48C74424200000" "0000")       # mov qword [rsp+0x20], 0
+        bad = bytes.fromhex("C744242000000000" "90")        # mov dword [rsp+0x20], 0 ; nop
+        pe = bytearray(self.pe)
+        at = pe.find(good, 0x200)
+        self.assertGreater(at, 0, "fixture no longer stores a QWORD NULL into the lpOverlapped slot")
+        pe[at:at + len(good)] = bad
+        e = self.env(pe)
+        self.assertEqual(e.run_program(), ("exit", 5))       # ReadFile returned FALSE
+
+    def test_fixture_stores_full_qword_null_for_lpOverlapped(self):
+        # Static guard: exactly one 9-byte `mov qword [rsp+0x20], 0` precedes the ReadFile call
+        # (the WriteFile call has the other one).
+        self.assertEqual(bytes(self.pe[0x200:0x400]).count(bytes.fromhex("48C744242000000000")), 2)
+
+    # ---- ReadFile stub contract ---------------------------------------------------------
+    def _open_hello(self, e):
+        path = 0x40007000; e.uc.mem_write(path, b"/HELLO.TXT\0")
+        h, *_ = e.call_stub("CreateFileA", rcx=path, rdx=0x80000000, stack_args=(3,))
+        self.assertEqual(h, FIRST_FD)
+        return h
+
+    def test_readfile_success_returns_true_and_writes_count(self):
+        e = self.env(); h = self._open_hello(e)
+        buf, cnt = 0x40007100, 0x40007200
+        e.uc.mem_write(cnt, b"\xAA" * 4)
+        rax, rdi, rsi, _ = e.call_stub("ReadFile", rcx=h, rdx=buf, r8=5, r9=cnt, stack_args=(0,))
+        self.assertEqual(rax, 1)
+        self.assertEqual(bytes(e.uc.mem_read(buf, 5)), b"Hello")
+        self.assertEqual(struct.unpack("<I", bytes(e.uc.mem_read(cnt, 4)))[0], 5)
+        self.assertEqual((rdi, rsi), (0x1111, 0x2222), "Win64 nonvolatile rdi/rsi must be preserved")
+
+    def test_readfile_with_nonnull_overlapped_fails_without_syscall_or_count_write(self):
+        e = self.env(); h = self._open_hello(e); e.k.syscalls.clear()
+        buf, cnt = 0x40007100, 0x40007200
+        e.uc.mem_write(cnt, b"\xAA" * 4)
+        for overlapped in (1, 0x7000000000, 0xFFFFFFFF00000000):  # incl. nonzero UPPER dword only
+            rax, rdi, rsi, _ = e.call_stub("ReadFile", rcx=h, rdx=buf, r8=5, r9=cnt, stack_args=(overlapped,))
+            self.assertEqual(rax, 0)
+            self.assertEqual((rdi, rsi), (0x1111, 0x2222))
+        self.assertEqual(e.k.syscalls, [])
+        self.assertEqual(bytes(e.uc.mem_read(cnt, 4)), b"\xAA" * 4)
+
+    def test_readfile_failure_cases_return_false_and_keep_count_untouched(self):
+        e = self.env(); h = self._open_hello(e)
+        buf, cnt = 0x40007100, 0x40007200
+        for label, args in (("bad handle", dict(rcx=99, rdx=buf, r8=5)),
+                            ("oversized length", dict(rcx=h, rdx=buf, r8=257)),
+                            ("unmapped buffer", dict(rcx=h, rdx=0x50000000, r8=5))):
+            e.uc.mem_write(cnt, b"\xAA" * 4)
+            rax, *_ = e.call_stub("ReadFile", r9=cnt, stack_args=(0,), **args)
+            self.assertEqual(rax, 0, label)
+            self.assertEqual(bytes(e.uc.mem_read(cnt, 4)), b"\xAA" * 4, label)
+
+    def test_readfile_null_bytes_read_pointer_is_allowed(self):
+        e = self.env(); h = self._open_hello(e)
+        rax, *_ = e.call_stub("ReadFile", rcx=h, rdx=0x40007100, r8=5, r9=0, stack_args=(0,))
+        self.assertEqual(rax, 1)
+
+    def test_readfile_at_eof_is_true_with_zero_bytes(self):
+        e = self.env(files={"/HELLO.TXT": b""}); h = self._open_hello(e)
+        cnt = 0x40007200; e.uc.mem_write(cnt, b"\xAA" * 4)
+        rax, *_ = e.call_stub("ReadFile", rcx=h, rdx=0x40007100, r8=5, r9=cnt, stack_args=(0,))
+        self.assertEqual(rax, 1)
+        self.assertEqual(struct.unpack("<I", bytes(e.uc.mem_read(cnt, 4)))[0], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

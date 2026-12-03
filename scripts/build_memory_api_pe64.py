@@ -90,7 +90,9 @@ def main() -> None:
     emit(b"\x48\x85\xC0")                   # test handle
     branches["open_failed"] = emit(b"\x0F\x88\x00\x00\x00\x00")
     emit(b"\x48\x89\x44\x24\x40")         # save handle
-    emit(b"\xC7\x44\x24\x20\x00\x00\x00\x00") # lpOverlapped = NULL
+    # This slot previously held a 64-bit heap pointer. Clear the whole Win64
+    # stack argument; a dword store leaves its upper half nonzero.
+    emit(b"\x48\xC7\x44\x24\x20\x00\x00\x00\x00") # lpOverlapped = NULL
     emit(b"\x48\x8B\x4C\x24\x40")         # rcx = handle
     emit(b"\x48\x8D\x54\x24\x28")         # rdx = local read buffer
     emit(b"\x41\xB8\x05\x00\x00\x00")   # request five bytes
@@ -135,9 +137,7 @@ def main() -> None:
         call_import("ExitProcess")
         emit(b"\x0F\x0B")
     failure_offsets["read_failed"] = len(code)
-    emit(b"\x8B\x4C\x24\x30")           # read syscall errno / overlap marker
-    emit(b"\x81\xE1\xFF\x00\x00\x00") # keep low errno byte
-    emit(b"\x81\xC9\x00\x01\x00\x00") # mark ReadFile diagnostic
+    emit(b"\xB9\x05\x00\x00\x00")         # ReadFile BOOL was FALSE
     call_import("ExitProcess")
     emit(b"\x0F\x0B")
     message_rva = 0x1000 + len(code)
