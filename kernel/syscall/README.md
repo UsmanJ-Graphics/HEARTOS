@@ -14,6 +14,8 @@ returns its byte value in `RAX`. It is nonblocking and returns `-11`
 `WAIT_CHAR` (number `12`) waits for keyboard input and returns a character byte
 in `RAX`. It also returns `HEARTOS_KEY_UP`, `HEARTOS_KEY_DOWN`,
 `HEARTOS_KEY_LEFT`, or `HEARTOS_KEY_RIGHT` for the corresponding arrow keys.
+It also returns `HEARTOS_KEY_PAGE_UP` and `HEARTOS_KEY_PAGE_DOWN` for GOP
+console scrollback navigation.
 It blocks the calling thread when another thread can run, or halts until an
 interrupt when it cannot; use it for interactive input instead of repeatedly
 polling `READ_CHAR`.
@@ -31,13 +33,22 @@ unsupported files return `-8` (`ENOEXEC`).
 Program launch passes through the ValveManager and asks for a kernel keyboard
 Y/N confirmation. A declined action returns `-13` (`EACCES`). Guarded FAT32
 mutation syscalls use the same confirmation gate before changing the test disk.
+The GUI display calls (`GUI_GET_DISPLAY_SIZE`, `GUI_FILL_RECT`,
+`GUI_DRAW_TEXT`, and `GUI_DRAW_LINE`, numbers `26` through `29`) provide bounded
+framebuffer primitives for user-space applications. Rectangle fills are capped
+at 32,768 pixels per call; lines are capped at 32,768 pixels. `GUI_RESTORE_CONSOLE`
+(number `30`) redraws the retained GOP text history after a full-screen app,
+and `GUI_SCROLL_CONSOLE` (number `31`) scrolls that text history by the signed
+line count in `RDI`.
 `GET_FREE_PAGES` (number `4`) returns the number of free physical pages below
 4 GiB in `RAX`.
 `GET_TELEMETRY` (number `23`) copies a versioned `HeartOSTelemetrySnapshot`
-to the writable user buffer in `RDI`. Version 2 contains PIT ticks, free
-physical pages below 4 GiB, live process count, and the current system state.
-It returns zero on success and `-14` for an invalid output buffer. PIT ticks
-are configured at 100 Hz, so uptime seconds derived from ticks are an estimate.
+to the writable user buffer in `RDI`. Version 5 contains PIT ticks, scheduler
+ticks by idle/kernel/process context, current-process scheduler ticks, free and
+total allocator-managed physical pages below 4 GiB, live process count, and the
+current system state. It returns zero on success and `-14` for an invalid
+output buffer. PIT ticks are configured at 100 Hz, so uptime seconds derived
+from ticks are an estimate.
 The state values are NORMAL (`0`), ALERT (`1`), PROTECT (`2`), and RECOVERY
 (`3`).
 `GET_HEART_RECORDS` (number `24`) copies up to 32 of the newest versioned

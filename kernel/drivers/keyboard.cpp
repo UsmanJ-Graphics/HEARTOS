@@ -183,6 +183,10 @@ namespace Keyboard
                 enqueue_key(HEARTOS_KEY_LEFT);
             else if (scancode == 0x4D)
                 enqueue_key(HEARTOS_KEY_RIGHT);
+            else if (scancode == 0x49)
+                enqueue_key(HEARTOS_KEY_PAGE_UP);
+            else if (scancode == 0x51)
+                enqueue_key(HEARTOS_KEY_PAGE_DOWN);
             return;
         }
 

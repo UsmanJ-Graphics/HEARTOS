@@ -1,5 +1,6 @@
 #include "vga.hpp"
 #include <stdint.h>
+#include "../../include/heartos_syscall.h"
 
 namespace
 {
@@ -17,11 +18,20 @@ namespace
     uint32_t fb_pitch = 0;
     uint32_t foreground_pixel = 0x00FFFFFF;
     uint32_t background_pixel = 0;
+    bool transparent_text = false;
     uint32_t framebuffer_format = HEARTOS_PIXEL_BGR_RESERVED8;
     HeartOSPixelMask framebuffer_mask{};
     constexpr uint32_t GOP_FONT_SCALE = 2;
     constexpr uint32_t GOP_CELL_WIDTH = 6 * GOP_FONT_SCALE;
     constexpr uint32_t GOP_CELL_HEIGHT = 8 * GOP_FONT_SCALE;
+    constexpr uint64_t GOP_HISTORY_LINES = 512;
+    constexpr uint32_t GOP_HISTORY_COLUMNS = 256;
+    char gop_history[GOP_HISTORY_LINES][GOP_HISTORY_COLUMNS];
+    uint64_t gop_history_line_count = 1;
+    uint64_t gop_scroll_offset = 0;
+    bool rendering_history = false;
+    uint32_t gui_text_offset_x = 0;
+    uint32_t gui_text_offset_y = 0;
 
     static uint32_t pack_rgb(uint8_t red, uint8_t green, uint8_t blue)
     {
@@ -134,6 +144,68 @@ namespace
             framebuffer[i] = background_pixel;
     }
 
+    static char* history_line(uint64_t line_number)
+    {
+        return gop_history[line_number % GOP_HISTORY_LINES];
+    }
+
+    static void clear_history_line(uint64_t line_number)
+    {
+        char* line = history_line(line_number);
+        for (uint32_t column = 0; column < GOP_HISTORY_COLUMNS; ++column)
+            line[column] = '\0';
+    }
+
+    static void put_gop(char c);
+
+    static void render_console()
+    {
+        if (!framebuffer || fb_pitch < fb_width)
+            return;
+
+        const int saved_row = row;
+        const int saved_col = col;
+        const uint32_t saved_foreground = foreground_pixel;
+        const bool saved_transparency = transparent_text;
+        const bool saved_rendering = rendering_history;
+        clear_gop();
+        foreground_pixel = pack_rgb(255, 255, 255);
+        transparent_text = false;
+        rendering_history = true;
+
+        const uint64_t rows = fb_height / GOP_CELL_HEIGHT;
+        const uint64_t columns = fb_width / GOP_CELL_WIDTH;
+        uint64_t end_line = gop_history_line_count > gop_scroll_offset
+            ? gop_history_line_count - gop_scroll_offset : 0;
+        const uint64_t oldest_line = gop_history_line_count > GOP_HISTORY_LINES
+            ? gop_history_line_count - GOP_HISTORY_LINES : 0;
+        uint64_t start_line = end_line > rows ? end_line - rows : 0;
+        if (start_line < oldest_line)
+            start_line = oldest_line;
+        uint64_t screen_row = 0;
+        for (uint64_t line_number = start_line;
+             line_number < end_line && screen_row < rows; ++line_number)
+        {
+            row = static_cast<int>(screen_row++);
+            col = 0;
+            char* line = history_line(line_number);
+            const uint64_t visible_columns = columns > 0 ? columns - 1 : 0;
+            for (uint64_t column = 0;
+                 column < visible_columns && column < GOP_HISTORY_COLUMNS &&
+                 line[column] != '\0'; ++column)
+            {
+                col = static_cast<int>(column);
+                put_gop(line[column]);
+            }
+        }
+
+        row = saved_row;
+        col = saved_col;
+        foreground_pixel = saved_foreground;
+        transparent_text = saved_transparency;
+        rendering_history = saved_rendering;
+    }
+
     static void scroll_gop()
     {
         if (!framebuffer || fb_height <= GOP_CELL_HEIGHT)
@@ -161,6 +233,11 @@ namespace
     static void advance_gop_row()
     {
         col = 0;
+        if (!transparent_text && !rendering_history)
+        {
+            ++gop_history_line_count;
+            clear_history_line(gop_history_line_count - 1);
+        }
         const uint32_t rows = fb_height / GOP_CELL_HEIGHT;
         if (rows == 0)
         {
@@ -276,7 +353,12 @@ namespace
         if (c == '\b')
         {
             if (col > 0)
+            {
                 --col;
+                if (!transparent_text && !rendering_history &&
+                    static_cast<uint32_t>(col) < GOP_HISTORY_COLUMNS)
+                    history_line(gop_history_line_count - 1)[col] = '\0';
+            }
             return;
         }
         if (c == '\t')
@@ -323,13 +405,16 @@ namespace
             }
         }
 
-        const uint32_t x0 = (uint32_t)col * GOP_CELL_WIDTH;
-        const uint32_t y0 = (uint32_t)row * GOP_CELL_HEIGHT;
+        const uint32_t x0 = (uint32_t)col * GOP_CELL_WIDTH +
+                            gui_text_offset_x;
+        const uint32_t y0 = (uint32_t)row * GOP_CELL_HEIGHT +
+                            gui_text_offset_y;
 
-        for (uint32_t y = 0; y < GOP_CELL_HEIGHT && y0 + y < fb_height; ++y)
-            for (uint32_t x = 0; x < GOP_CELL_WIDTH && x0 + x < fb_width; ++x)
-                framebuffer[(uint64_t)(y0 + y) * fb_pitch + x0 + x] =
-                    background_pixel;
+        if (!transparent_text)
+            for (uint32_t y = 0; y < GOP_CELL_HEIGHT && y0 + y < fb_height; ++y)
+                for (uint32_t x = 0; x < GOP_CELL_WIDTH && x0 + x < fb_width; ++x)
+                    framebuffer[(uint64_t)(y0 + y) * fb_pitch + x0 + x] =
+                        background_pixel;
 
         for (uint32_t x = 0; x < 5 && x0 + x < fb_width; ++x)
             for (uint32_t y = 0; y < 7 && y0 + y < fb_height; ++y)
@@ -347,6 +432,15 @@ namespace
                                 framebuffer[(uint64_t)pixel_y * fb_pitch + pixel_x] =
                                     foreground_pixel;
                         }
+
+        if (!transparent_text && !rendering_history && col >= 0 &&
+            static_cast<uint32_t>(col) < GOP_HISTORY_COLUMNS)
+        {
+            char* line = history_line(gop_history_line_count - 1);
+            line[col] = c;
+            if (static_cast<uint32_t>(col + 1) < GOP_HISTORY_COLUMNS)
+                line[col + 1] = '\0';
+        }
 
         ++col;
         if ((uint32_t)col >= fb_width / GOP_CELL_WIDTH)
@@ -376,44 +470,6 @@ namespace VGA
             }
         }
 
-        void text_at(uint32_t x, uint32_t y, const char* text,
-                     uint32_t foreground, uint32_t background)
-        {
-            if (!text || x >= fb_width || y >= fb_height)
-                return;
-            row = static_cast<int>(y / GOP_CELL_HEIGHT);
-            col = static_cast<int>(x / GOP_CELL_WIDTH);
-            foreground_pixel = foreground;
-            background_pixel = background;
-            write(text);
-        }
-
-        void number_at(uint32_t x, uint32_t y, uint64_t value,
-                       uint32_t foreground, uint32_t background)
-        {
-            char digits[20];
-            uint32_t length = 0;
-            do
-            {
-                digits[length++] = static_cast<char>('0' + value % 10);
-                value /= 10;
-            } while (value != 0 && length < sizeof(digits));
-            char text[sizeof(digits) + 1];
-            for (uint32_t index = 0; index < length; ++index)
-                text[index] = digits[length - index - 1];
-            text[length] = '\0';
-            text_at(x, y, text, foreground, background);
-        }
-
-        void draw_bar(uint32_t x, uint32_t y, uint32_t width,
-                      uint64_t percent, uint32_t color)
-        {
-            if (percent > 100)
-                percent = 100;
-            fill_rect(x, y, width, 14, pack_rgb(33, 45, 60));
-            fill_rect(x, y, static_cast<uint32_t>(width * percent / 100),
-                      14, color);
-        }
     }
 
     void init(const HeartOSBootInfo* boot)
@@ -426,6 +482,7 @@ namespace VGA
         fb_pitch = 0;
         foreground_pixel = 0x00FFFFFF;
         background_pixel = 0;
+        transparent_text = false;
         framebuffer_format = HEARTOS_PIXEL_BGR_RESERVED8;
         framebuffer_mask = {};
 
@@ -452,6 +509,10 @@ namespace VGA
             fb_pitch = boot->framebuffer.pixels_per_scanline;
             framebuffer_format = boot->framebuffer.format;
             framebuffer_mask = boot->pixel_mask;
+            gop_history_line_count = 1;
+            gop_scroll_offset = 0;
+            for (uint64_t index = 0; index < GOP_HISTORY_LINES; ++index)
+                clear_history_line(index);
             if (boot->framebuffer.format == HEARTOS_PIXEL_BIT_MASK)
             {
                 foreground_pixel = boot->pixel_mask.red |
@@ -474,121 +535,170 @@ namespace VGA
         clear_text();
     }
 
-    bool show_monitor(const HeartOSTelemetrySnapshot& snapshot)
+    bool get_display_size(uint32_t* width, uint32_t* height)
     {
-        if (!framebuffer || fb_width < 640 || fb_height < 400 ||
-            fb_pitch < fb_width)
+        if (!framebuffer || !width || !height || fb_width == 0 ||
+            fb_height == 0 || fb_pitch < fb_width)
+            return false;
+        *width = fb_width;
+        *height = fb_height;
+        return true;
+    }
+
+    bool gui_fill_rect(uint32_t x, uint32_t y, uint32_t width,
+                       uint32_t height, uint32_t rgb)
+    {
+        if (!framebuffer || fb_pitch < fb_width || x >= fb_width ||
+            y >= fb_height || width == 0 || height == 0 ||
+            static_cast<uint64_t>(width) * height >
+                HEARTOS_GUI_MAX_FILL_PIXELS)
+            return false;
+        fill_rect(x, y, width, height,
+                  pack_rgb((rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF,
+                           rgb & 0xFF));
+        return true;
+    }
+
+    bool gui_draw_text(uint32_t x, uint32_t y, const char* text,
+                       uint32_t rgb)
+    {
+        if (!framebuffer || fb_pitch < fb_width || !text ||
+            x >= fb_width || y >= fb_height)
             return false;
 
-        const uint32_t dark = pack_rgb(10, 16, 27);
-        const uint32_t panel = pack_rgb(20, 31, 46);
-        const uint32_t edge = pack_rgb(40, 57, 72);
-        const uint32_t white = pack_rgb(235, 244, 250);
-        const uint32_t muted = pack_rgb(148, 166, 181);
-        const uint32_t teal = pack_rgb(39, 185, 157);
-        const uint32_t amber = pack_rgb(240, 180, 70);
-        const uint32_t red = pack_rgb(235, 83, 91);
-        const uint32_t blue = pack_rgb(84, 156, 232);
+        const int saved_row = row;
+        const int saved_col = col;
+        const uint32_t saved_foreground = foreground_pixel;
+        const bool saved_transparency = transparent_text;
+        const uint32_t saved_offset_x = gui_text_offset_x;
+        const uint32_t saved_offset_y = gui_text_offset_y;
+        row = static_cast<int>(y / GOP_CELL_HEIGHT);
+        col = static_cast<int>(x / GOP_CELL_WIDTH);
+        gui_text_offset_x = x % GOP_CELL_WIDTH;
+        gui_text_offset_y = y % GOP_CELL_HEIGHT;
+        foreground_pixel = pack_rgb((rgb >> 16) & 0xFF,
+                                    (rgb >> 8) & 0xFF, rgb & 0xFF);
+        transparent_text = true;
 
-        background_pixel = dark;
-        clear_gop();
-        const uint32_t margin = fb_width / 32;
-        const uint32_t content_width = fb_width - margin * 2;
-        fill_rect(margin, 24, content_width, 54, teal);
-        text_at(margin + 20, 42, "HEARTOS MONITOR", white, teal);
-        text_at(margin + 20, 102, "SYSTEM STATE", muted, dark);
+        const uint32_t column_count = fb_width / GOP_CELL_WIDTH;
+        const uint32_t available = column_count > static_cast<uint32_t>(col) + 1
+            ? column_count - static_cast<uint32_t>(col) - 1 : 0;
+        const uint32_t pixel_columns = (fb_width - x) / GOP_CELL_WIDTH;
+        const uint32_t drawable = available < pixel_columns
+            ? available : pixel_columns;
+        for (uint32_t index = 0; index < drawable && text[index] != '\0';
+             ++index)
+        {
+            if (static_cast<uint8_t>(text[index]) < 0x20 ||
+                static_cast<uint8_t>(text[index]) > 0x7E)
+            {
+                transparent_text = saved_transparency;
+                foreground_pixel = saved_foreground;
+                row = saved_row;
+                col = saved_col;
+                gui_text_offset_x = saved_offset_x;
+                gui_text_offset_y = saved_offset_y;
+                return false;
+            }
+            put_gop(text[index]);
+        }
 
-        const uint32_t state_color = snapshot.system_state == HEARTOS_STATE_PROTECT
-            ? red : snapshot.system_state == HEARTOS_STATE_ALERT
-                ? amber : snapshot.system_state == HEARTOS_STATE_RECOVERY
-                    ? blue : teal;
-        const char* state_text = snapshot.system_state == HEARTOS_STATE_NORMAL
-            ? "NORMAL" : snapshot.system_state == HEARTOS_STATE_ALERT
-                ? "ALERT" : snapshot.system_state == HEARTOS_STATE_PROTECT
-                    ? "PROTECT" : snapshot.system_state == HEARTOS_STATE_RECOVERY
-                        ? "RECOVERY" : "UNKNOWN";
-        fill_rect(margin, 92, content_width / 3, 140, panel);
-        fill_rect(margin, 92, 5, 140, state_color);
-        text_at(margin + 22, 126, state_text, state_color, panel);
-        text_at(margin + 22, 170, "UPTIME", muted, panel);
-        number_at(margin + 110, 170, snapshot.pit_ticks / 100, white, panel);
-        text_at(margin + 168, 170, "SEC", muted, panel);
+        transparent_text = saved_transparency;
+        foreground_pixel = saved_foreground;
+        row = saved_row;
+        col = saved_col;
+        gui_text_offset_x = saved_offset_x;
+        gui_text_offset_y = saved_offset_y;
+        return true;
+    }
 
-        const uint32_t cpu_x = margin + content_width / 3 + 16;
-        const uint32_t cpu_width = content_width - content_width / 3 - 16;
-        fill_rect(cpu_x, 92, cpu_width, 140, panel);
-        fill_rect(cpu_x, 92, cpu_width, 3, edge);
-        text_at(cpu_x + 18, 102, "CPU TIME SINCE BOOT  /  PIT SAMPLE ESTIMATE",
-               muted, panel);
-        const uint64_t total = snapshot.idle_ticks + snapshot.kernel_ticks +
-                               snapshot.process_ticks;
-        const uint64_t idle = total ? snapshot.idle_ticks * 100 / total : 0;
-        const uint64_t kernel = total ? snapshot.kernel_ticks * 100 / total : 0;
-        const uint64_t process = total ? snapshot.process_ticks * 100 / total : 0;
-        const uint32_t bar_x = cpu_x + 100;
-        const uint32_t bar_width = cpu_width > 200 ? cpu_width - 190 : 40;
-        text_at(cpu_x + 18, 138, "IDLE", white, panel);
-        draw_bar(bar_x, 140, bar_width, idle, teal);
-        number_at(bar_x + bar_width + 12, 138, idle, white, panel);
-        text_at(bar_x + bar_width + 42, 138, "%", muted, panel);
-        text_at(cpu_x + 18, 174, "KERNEL", white, panel);
-        draw_bar(bar_x, 176, bar_width, kernel, amber);
-        number_at(bar_x + bar_width + 12, 174, kernel, white, panel);
-        text_at(bar_x + bar_width + 42, 174, "%", muted, panel);
-        text_at(cpu_x + 18, 210, "PROCESS", white, panel);
-        draw_bar(bar_x, 212, bar_width, process, blue);
-        number_at(bar_x + bar_width + 12, 210, process, white, panel);
-        text_at(bar_x + bar_width + 42, 210, "%", muted, panel);
+    bool gui_draw_line(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1,
+                       uint32_t rgb)
+    {
+        if (!framebuffer || fb_pitch < fb_width || x0 >= fb_width ||
+            x1 >= fb_width || y0 >= fb_height || y1 >= fb_height)
+            return false;
 
-        const uint32_t cards_y = 256;
-        const uint32_t gap = 16;
-        const uint32_t card_width = (content_width - gap * 2) / 3;
-        const uint32_t memory_x = margin;
-        const uint32_t process_x = memory_x + card_width + gap;
-        const uint32_t ticks_x = process_x + card_width + gap;
-        fill_rect(memory_x, cards_y, card_width, 116, panel);
-        fill_rect(memory_x, cards_y, card_width, 3, edge);
-        fill_rect(process_x, cards_y, card_width, 116, panel);
-        fill_rect(process_x, cards_y, card_width, 3, edge);
-        fill_rect(ticks_x, cards_y, card_width, 116, panel);
-        fill_rect(ticks_x, cards_y, card_width, 3, edge);
-        text_at(memory_x + 18, cards_y + 20, "FREE MEMORY", muted, panel);
-        number_at(memory_x + 18, cards_y + 58,
-                  snapshot.free_pages * 4096 / (1024 * 1024), white, panel);
-        text_at(memory_x + 100, cards_y + 58, "MIB", muted, panel);
-        text_at(process_x + 18, cards_y + 20, "ACTIVE PROCESSES", muted, panel);
-        number_at(process_x + 18, cards_y + 58,
-                  snapshot.active_processes, white, panel);
-        text_at(ticks_x + 18, cards_y + 20, "THIS PROCESS TICKS", muted, panel);
-        number_at(ticks_x + 18, cards_y + 58,
-                  snapshot.current_process_ticks, white, panel);
-
-        fill_rect(margin, fb_height - 52, content_width, 2, edge);
-        text_at(margin + 12, fb_height - 40,
-                "PRESS ESC TO RETURN TO HEART SHELL", white, dark);
-
-        foreground_pixel = white;
-        background_pixel = dark;
-        row = static_cast<int>((fb_height - 1) / GOP_CELL_HEIGHT);
-        col = 0;
+        int64_t x = x0;
+        int64_t y = y0;
+        const int64_t target_x = x1;
+        const int64_t target_y = y1;
+        const int64_t delta_x = target_x >= x ? target_x - x : x - target_x;
+        const int64_t step_x = x < target_x ? 1 : -1;
+        const int64_t delta_y = -(target_y >= y ? target_y - y : y - target_y);
+        const int64_t step_y = y < target_y ? 1 : -1;
+        const int64_t abs_delta_y = -delta_y;
+        if ((delta_x > abs_delta_y ? delta_x : abs_delta_y) >=
+            HEARTOS_GUI_MAX_LINE_PIXELS)
+            return false;
+        int64_t error = delta_x + delta_y;
+        const uint32_t pixel = pack_rgb((rgb >> 16) & 0xFF,
+                                        (rgb >> 8) & 0xFF, rgb & 0xFF);
+        for (;;)
+        {
+            framebuffer[static_cast<uint64_t>(y) * fb_pitch +
+                        static_cast<uint64_t>(x)] = pixel;
+            if (x == target_x && y == target_y)
+                break;
+            const int64_t doubled_error = error * 2;
+            if (doubled_error >= delta_y)
+            {
+                error += delta_y;
+                x += step_x;
+            }
+            if (doubled_error <= delta_x)
+            {
+                error += delta_x;
+                y += step_y;
+            }
+        }
         return true;
     }
 
     void restore_console()
     {
-        if (!framebuffer)
+        gop_scroll_offset = 0;
+        render_console();
+    }
+
+    void scroll_console(int32_t line_delta)
+    {
+        if (!framebuffer || line_delta == 0)
             return;
-        background_pixel = 0;
-        foreground_pixel = 0x00FFFFFF;
-        clear_gop();
-        row = 0;
-        col = 0;
+
+        if (line_delta > 0)
+        {
+            const uint64_t amount = static_cast<uint32_t>(line_delta);
+            const uint64_t oldest_line = gop_history_line_count > GOP_HISTORY_LINES
+                ? gop_history_line_count - GOP_HISTORY_LINES : 0;
+            const uint64_t retained_lines = gop_history_line_count - oldest_line;
+            const uint64_t visible_rows = fb_height / GOP_CELL_HEIGHT;
+            const uint64_t maximum = retained_lines > visible_rows
+                ? retained_lines - visible_rows : 0;
+            if (gop_scroll_offset > maximum)
+                gop_scroll_offset = maximum;
+            gop_scroll_offset = amount > maximum - gop_scroll_offset
+                ? maximum : gop_scroll_offset + amount;
+        }
+        else
+        {
+            const uint64_t amount = static_cast<uint64_t>(
+                -static_cast<int64_t>(line_delta));
+            gop_scroll_offset = amount > gop_scroll_offset
+                ? 0 : gop_scroll_offset - amount;
+        }
+        render_console();
     }
 
     void putc(char c)
     {
         if (!enabled)
             return;
+        if (framebuffer && gop_scroll_offset != 0)
+        {
+            gop_scroll_offset = 0;
+            render_console();
+        }
 
         if (framebuffer)
             put_gop(c);

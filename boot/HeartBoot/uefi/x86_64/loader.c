@@ -5,7 +5,7 @@
 #include "heartos_boot.h"
 
 #define HEARTOS_KERNEL_PATH L"\\EFI\\HEARTOS\\kernel.elf"
-#define HEARTOS_KERNEL_LOAD_ADDRESS 0x10000ULL
+#define HEARTOS_KERNEL_LOAD_ADDRESS 0x100000ULL
 #define HEARTOS_STACK_SIZE 0x20000ULL
 #define HEARTOS_STACK_MAX_ADDRESS 0x7FFFFFFFULL
 #define PAGE_SIZE 0x1000ULL
@@ -214,16 +214,6 @@ extern __attribute__((sysv_abi, noreturn)) void handoff_to_kernel(
     UINT64 kernel_entry,
     HeartOSBootInfo* boot);
 
-/* TEMPORARY diagnostic: print 16 bytes at an address (boot services only). */
-static void dump16(const CHAR16* tag, const void* addr)
-{
-    const uint8_t* p = (const uint8_t*)addr;
-    Print(L"%s @0x%lx:", tag, (UINT64)(UINTN)addr);
-    for (int i = 0; i < 16; ++i)
-        Print(L" %02lx", (UINTN)p[i]);
-    Print(L"\r\n");
-}
-
 static EFI_STATUS read_file(
     EFI_HANDLE image,
     EFI_SYSTEM_TABLE* st,
@@ -251,7 +241,10 @@ static EFI_STATUS read_file(
         &loaded_guid,
         (void**)&loaded);
     if (EFI_ERROR(status))
+    {
+        Print(L"HeartBoot: loaded-image protocol lookup failed: %r\r\n", status);
         return status;
+    }
 
     status = uefi_call_wrapper(
         st->BootServices->HandleProtocol,
@@ -260,11 +253,17 @@ static EFI_STATUS read_file(
         &fs_guid,
         (void**)&fs);
     if (EFI_ERROR(status))
+    {
+        Print(L"HeartBoot: boot-volume filesystem lookup failed: %r\r\n", status);
         return status;
+    }
 
     status = uefi_call_wrapper(fs->OpenVolume, 2, fs, &root);
     if (EFI_ERROR(status))
+    {
+        Print(L"HeartBoot: opening boot volume failed: %r\r\n", status);
         return status;
+    }
 
     status = uefi_call_wrapper(
         root->Open,
@@ -274,8 +273,25 @@ static EFI_STATUS read_file(
         (CHAR16*)path,
         EFI_FILE_MODE_READ,
         0);
+    /* Some firmware file implementations reject a leading root separator. */
+    if (EFI_ERROR(status) && path[0] == L'\\')
+    {
+        file = NULL;
+        status = uefi_call_wrapper(
+            root->Open,
+            5,
+            root,
+            &file,
+            (CHAR16*)(path + 1),
+            EFI_FILE_MODE_READ,
+            0);
+    }
     if (EFI_ERROR(status))
+    {
+        Print(L"HeartBoot: opening kernel path on boot volume failed: %r\r\n",
+              status);
         goto done;
+    }
 
     status = uefi_call_wrapper(
         file->GetInfo,
@@ -285,7 +301,10 @@ static EFI_STATUS read_file(
         &info_size,
         NULL);
     if (status != EFI_BUFFER_TOO_SMALL)
+    {
+        Print(L"HeartBoot: querying kernel file size failed: %r\r\n", status);
         goto done;
+    }
 
     status = uefi_call_wrapper(
         st->BootServices->AllocatePool,
@@ -294,7 +313,11 @@ static EFI_STATUS read_file(
         info_size,
         (void**)&info);
     if (EFI_ERROR(status))
+    {
+        Print(L"HeartBoot: allocating kernel file metadata failed: %r\r\n",
+              status);
         goto done;
+    }
 
     status = uefi_call_wrapper(
         file->GetInfo,
@@ -304,7 +327,11 @@ static EFI_STATUS read_file(
         &info_size,
         info);
     if (EFI_ERROR(status))
+    {
+        Print(L"HeartBoot: reading kernel file metadata failed: %r\r\n",
+              status);
         goto done;
+    }
 
     if (info->FileSize == 0 || info->FileSize > 64 * 1024 * 1024ULL)
     {
@@ -321,12 +348,24 @@ static EFI_STATUS read_file(
         *size,
         buffer);
     if (EFI_ERROR(status))
+    {
+        Print(L"HeartBoot: allocating kernel file buffer failed: %r\r\n",
+              status);
         goto done;
+    }
 
+    const UINTN expected_size = *size;
     status = uefi_call_wrapper(file->Read, 3, file, size, *buffer);
+    if (!EFI_ERROR(status) && *size != expected_size)
+    {
+        Print(L"HeartBoot: short kernel read (%lu of %lu bytes)\r\n",
+              (UINT64)*size, (UINT64)expected_size);
+        status = EFI_LOAD_ERROR;
+    }
 
     if (EFI_ERROR(status))
     {
+        Print(L"HeartBoot: reading kernel image failed: %r\r\n", status);
         uefi_call_wrapper(st->BootServices->FreePool, 1, *buffer);
         *buffer = NULL;
         *size = 0;
@@ -361,10 +400,17 @@ static EFI_STATUS load_kernel(
         &file_buffer,
         &file_size);
     if (EFI_ERROR(status))
+    {
+        Print(L"HeartBoot: kernel file read failed before ELF validation: %r\r\n",
+              status);
         return status;
+    }
+
+    Print(L"HeartBoot: kernel file read (%lu bytes)\r\n", (UINT64)file_size);
 
     if (file_size < sizeof(struct Elf64_Ehdr))
     {
+        Print(L"HeartBoot: kernel file is smaller than an ELF64 header\r\n");
         status = EFI_LOAD_ERROR;
         goto out;
     }
@@ -384,6 +430,7 @@ static EFI_STATUS load_kernel(
         eh->e_phnum == 0 ||
         eh->e_phentsize != sizeof(struct Elf64_Phdr))
     {
+        Print(L"HeartBoot: kernel ELF64 header is invalid or unsupported\r\n");
         status = EFI_LOAD_ERROR;
         goto out;
     }
@@ -391,6 +438,7 @@ static EFI_STATUS load_kernel(
     if (eh->e_phoff > file_size ||
         (uint64_t)eh->e_phnum * eh->e_phentsize > file_size - eh->e_phoff)
     {
+        Print(L"HeartBoot: kernel ELF program-header table is out of bounds\r\n");
         status = EFI_LOAD_ERROR;
         goto out;
     }
@@ -413,6 +461,7 @@ static EFI_STATUS load_kernel(
             ph->p_filesz > file_size - ph->p_offset ||
             ph->p_paddr > UINT64_MAX - ph->p_memsz)
         {
+            Print(L"HeartBoot: kernel ELF has an invalid PT_LOAD segment\r\n");
             status = EFI_LOAD_ERROR;
             goto out;
         }
@@ -436,6 +485,8 @@ static EFI_STATUS load_kernel(
         !entry_in_executable_segment ||
         min_paddr != HEARTOS_KERNEL_LOAD_ADDRESS)
     {
+        Print(L"HeartBoot: kernel ELF has no supported load image at 0x%lx\r\n",
+              (UINT64)HEARTOS_KERNEL_LOAD_ADDRESS);
         status = EFI_LOAD_ERROR;
         goto out;
     }
@@ -443,6 +494,7 @@ static EFI_STATUS load_kernel(
     UINT64 span = max_paddr - min_paddr;
     if (span > HEARTOS_MAX_KERNEL_SPAN)
     {
+        Print(L"HeartBoot: kernel image span exceeds the loader limit\r\n");
         status = EFI_LOAD_ERROR;
         goto out;
     }
@@ -458,7 +510,11 @@ static EFI_STATUS load_kernel(
         pages,
         &load_address);
     if (EFI_ERROR(status))
+    {
+        Print(L"HeartBoot: reserving kernel pages at 0x%lx (%lu pages) failed: %r\r\n",
+              (UINT64)load_address, (UINT64)pages, status);
         goto out;
+    }
 
     hb_memset((void*)(UINTN)load_address, 0, pages * PAGE_SIZE);
 
@@ -830,7 +886,6 @@ EFI_STATUS EFIAPI efi_main(EFI_HANDLE image, EFI_SYSTEM_TABLE* st)
           stack_base,
           stack_size,
           kernel_pml4);
-    dump16(L"entry", (void*)(UINTN)kernel_entry);
     const UINT64 entry_probe = *(volatile UINT64*)(UINTN)kernel_entry;
     if (entry_probe == 0)
     {

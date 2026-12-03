@@ -21,6 +21,7 @@ ifeq ($(FAT32_WRITE_SELF_TEST),1)
 CXXFLAGS += -DHEARTOS_FAT32_WRITE_SELF_TEST -DHEARTOS_AHCI_WRITE_SELF_TEST
 endif
 LDFLAGS:=-nostdlib -z max-page-size=0x1000 -T kernel/linker.ld
+UEFI_KERNEL_LDFLAGS:=-nostdlib -z max-page-size=0x1000 -T kernel/uefi_linker.ld
 
 OVMF_CODE?=/usr/share/OVMF/OVMF_CODE_4M.fd
 OVMF_VARS?=/usr/share/OVMF/OVMF_VARS_4M.fd
@@ -37,7 +38,15 @@ all: bios uefi
 
 bios: $(IMAGE)
 
-uefi: $(UEFI_APP) $(UEFI_KERNEL)
+uefi: $(BUILD)/uefi/BOOTX64.EFI $(BUILD)/kernel.elf
+	mkdir -p $(UEFI_DIR)/EFI/BOOT $(UEFI_DIR)/EFI/HEARTOS
+	cp $(BUILD)/uefi/BOOTX64.EFI $(UEFI_APP)
+	cp $(BUILD)/kernel.elf $(UEFI_KERNEL)
+	@test -s $(UEFI_APP) || { echo "Staged UEFI application is empty: $(UEFI_APP)"; exit 1; }
+	@test -s $(BUILD)/kernel.elf || { echo "Kernel ELF is missing or empty: $(BUILD)/kernel.elf"; exit 1; }
+	@test -s $(UEFI_KERNEL) || { echo "Staged UEFI kernel is empty: $(UEFI_KERNEL)"; exit 1; }
+	@cmp -s $(BUILD)/uefi/BOOTX64.EFI $(UEFI_APP) || { echo "Staged UEFI application differs from build output: $(UEFI_APP)"; exit 1; }
+	@cmp -s $(BUILD)/kernel.elf $(UEFI_KERNEL) || { echo "Staged UEFI kernel differs from build output: $(UEFI_KERNEL)"; exit 1; }
 
 usb-image: uefi
 	bash scripts/create-uefi-image.sh $(UEFI_USB_IMAGE) $(UEFI_DIR)
@@ -61,11 +70,17 @@ $(BUILD)/kernel_main.o: kernel/core/kernel_main.cpp kernel/core/logger.hpp kerne
 $(BUILD)/kernel_main_uefi.o: kernel/core/kernel_main.cpp kernel/core/logger.hpp kernel/core/shell.hpp kernel/cpu/segments.hpp kernel/cpu/user_mode.hpp kernel/interrupts/interrupts.hpp kernel/drivers/keyboard.hpp kernel/drivers/pci.hpp kernel/drivers/ahci.hpp kernel/memory/physical.hpp kernel/memory/heap.hpp kernel/memory/virtual.hpp kernel/process/scheduler.hpp kernel/process/process.hpp kernel/process/user_shell.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp kernel/filesystem/partition_table.hpp kernel/filesystem/fat32.hpp kernel/security/valve_manager.hpp kernel/heart/state_machine.hpp kernel/heart/instincts.hpp kernel/telemetry/cpu_accounting.hpp include/heartos_ipc.h include/heartos_boot.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -DHEARTOS_ENABLE_USER_SHELL -c $< -o $@
 
-$(BUILD)/user_shell.o: user/shell/main.c include/heartos_syscall.h include/heartos_keyboard.h include/heartos_ipc.h include/heartos_telemetry.h include/heartos_heart.h | $(BUILD)
+$(BUILD)/user_shell.o: user/shell/main.c user/monitor/monitor.h include/heartos_syscall.h include/heartos_keyboard.h include/heartos_ipc.h include/heartos_telemetry.h include/heartos_heart.h | $(BUILD)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
-$(BUILD)/user_shell.elf: $(BUILD)/user_shell.o user/shell/linker.ld
-	$(LD) -nostdlib -z max-page-size=0x1000 -T user/shell/linker.ld -o $@ $(BUILD)/user_shell.o
+$(BUILD)/gui_toolkit.o: user/gui/toolkit.c user/gui/toolkit.h include/heartos_syscall.h include/heartos_keyboard.h include/heartos_telemetry.h | $(BUILD)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(BUILD)/monitor_app.o: user/monitor/monitor.c user/monitor/monitor.h user/gui/toolkit.h include/heartos_keyboard.h include/heartos_telemetry.h | $(BUILD)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(BUILD)/user_shell.elf: $(BUILD)/user_shell.o $(BUILD)/gui_toolkit.o $(BUILD)/monitor_app.o user/shell/linker.ld
+	$(LD) -nostdlib -z max-page-size=0x1000 -T user/shell/linker.ld -o $@ $(BUILD)/user_shell.o $(BUILD)/gui_toolkit.o $(BUILD)/monitor_app.o
 
 $(BUILD)/user_shell.bin: $(BUILD)/user_shell.elf
 	$(OBJCOPY) -O binary $< $@
@@ -209,8 +224,8 @@ $(BUILD)/cpu_accounting.o: kernel/telemetry/cpu_accounting.cpp kernel/telemetry/
 
 KERNEL_COMMON_OBJECTS := $(BUILD)/kernel_entry.o $(BUILD)/segments.o $(BUILD)/user_mode.o $(BUILD)/user_mode_entry.o $(BUILD)/syscall.o $(BUILD)/shell.o $(BUILD)/interrupts.o $(BUILD)/isr.o $(BUILD)/physical.o $(BUILD)/heap.o $(BUILD)/virtual.o $(BUILD)/scheduler.o $(BUILD)/process.o $(BUILD)/elf64.o $(BUILD)/elf_loader.o $(BUILD)/valve_manager.o $(BUILD)/authorization.o $(BUILD)/heart_state_machine.o $(BUILD)/heart_instincts.o $(BUILD)/cpu_accounting.o $(BUILD)/message_queue.o $(BUILD)/vfs.o $(BUILD)/partition_table.o $(BUILD)/fat32.o $(BUILD)/context_switch.o $(BUILD)/logger.o $(BUILD)/vga.o $(BUILD)/serial.o $(BUILD)/keyboard.o $(BUILD)/pci.o $(BUILD)/ahci.o
 
-$(BUILD)/kernel.elf: $(BUILD)/kernel_main_uefi.o $(KERNEL_COMMON_OBJECTS) $(BUILD)/user_shell_blob.o $(BUILD)/user_shell_loader.o kernel/linker.ld | $(BUILD)
-	$(LD) $(LDFLAGS) -o $@ $(BUILD)/kernel_main_uefi.o $(KERNEL_COMMON_OBJECTS) $(BUILD)/user_shell_blob.o $(BUILD)/user_shell_loader.o
+$(BUILD)/kernel.elf: $(BUILD)/kernel_main_uefi.o $(KERNEL_COMMON_OBJECTS) $(BUILD)/user_shell_blob.o $(BUILD)/user_shell_loader.o kernel/uefi_linker.ld | $(BUILD)
+	$(LD) $(UEFI_KERNEL_LDFLAGS) -o $@ $(BUILD)/kernel_main_uefi.o $(KERNEL_COMMON_OBJECTS) $(BUILD)/user_shell_blob.o $(BUILD)/user_shell_loader.o
 
 $(BUILD)/kernel_bios.elf: $(BUILD)/kernel_main.o $(KERNEL_COMMON_OBJECTS) kernel/linker.ld | $(BUILD)
 	$(LD) $(LDFLAGS) -o $@ $(BUILD)/kernel_main.o $(KERNEL_COMMON_OBJECTS)
@@ -300,14 +315,6 @@ test:
 
 test-filesystem: $(BUILD)/fat32_path_host_test prepare-ahci-test-disk
 	$(BUILD)/fat32_path_host_test $(AHCI_TEST_DISK)
-
-$(UEFI_APP): $(BUILD)/uefi/BOOTX64.EFI
-	mkdir -p $(@D)
-	cp $< $@
-
-$(UEFI_KERNEL): $(BUILD)/kernel.elf
-	mkdir -p $(@D)
-	cp $< $@
 
 check: $(IMAGE)
 	echo "Stage1=$$(stat -c%s $(BUILD)/stage1.bin) Stage2=$$(stat -c%s $(BUILD)/stage2.bin) Kernel=$$(stat -c%s $(BUILD)/kernel.bin) Image=$$(stat -c%s $(IMAGE))"

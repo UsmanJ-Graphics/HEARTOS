@@ -1,0 +1,22 @@
+#pragma once
+
+#include <stdint.h>
+#include "../../include/heartos_telemetry.h"
+
+typedef struct
+{
+    uint32_t width;
+    uint32_t height;
+} HeartGuiDisplayInfo;
+
+uint64_t HeartGui_get_telemetry(HeartOSTelemetrySnapshot* snapshot);
+int HeartGui_get_display_info(HeartGuiDisplayInfo* info);
+int HeartGui_fill_rect(uint32_t x, uint32_t y, uint32_t width,
+                       uint32_t height, uint32_t rgb);
+int HeartGui_draw_text(uint32_t x, uint32_t y, const char* text,
+                       uint32_t rgb);
+int HeartGui_draw_line(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1,
+                       uint32_t rgb);
+uint16_t HeartGui_wait_key(void);
+void HeartGui_clear(uint32_t rgb);
+void HeartGui_restore_console(void);

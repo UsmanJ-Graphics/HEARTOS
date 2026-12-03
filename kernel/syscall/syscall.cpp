@@ -24,7 +24,7 @@ namespace
 {
     static_assert(sizeof(HeartOSHeartRecord) == 32,
                   "Heart record syscall ABI size changed");
-    static_assert(sizeof(HeartOSTelemetrySnapshot) == 72,
+    static_assert(sizeof(HeartOSTelemetrySnapshot) == 80,
                   "Telemetry snapshot ABI size changed");
 
     constexpr uint64_t ENOSYS_VALUE = static_cast<uint64_t>(-38);
@@ -33,6 +33,7 @@ namespace
     constexpr uint64_t EAGAIN_VALUE = static_cast<uint64_t>(-11);
     constexpr uint64_t ENOEXEC_VALUE = static_cast<uint64_t>(-8);
     constexpr size_t MAX_PROGRAM_ARGUMENT_TEXT = 256;
+    constexpr size_t MAX_GUI_TEXT_LENGTH = 128;
 
     bool keyboard_queue_empty()
     {
@@ -223,6 +224,7 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
             cpu_ticks.process,
             Process::current_cpu_ticks(),
             Memory::Physical::available_pages(),
+            Memory::Physical::total_pages(),
             Process::active_count(),
             static_cast<uint32_t>(Heart::current_state()),
             0
@@ -233,34 +235,70 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         return 0;
     }
 
-    if (number == Syscall::SHOW_MONITOR)
+    if (number == Syscall::GUI_GET_DISPLAY_SIZE)
     {
-        HeartOSTelemetrySnapshot snapshot{};
-        if (!argument1 || !Memory::Virtual::copy_from_user(
-                              &snapshot, argument1, sizeof(snapshot)) ||
-            snapshot.version != HEARTOS_TELEMETRY_VERSION ||
-            snapshot.size != sizeof(snapshot))
-        {
-            number = EFAULT_VALUE;
-            return 0;
-        }
-        if (!VGA::show_monitor(snapshot))
+        uint32_t width = 0;
+        uint32_t height = 0;
+        if (!VGA::get_display_size(&width, &height))
         {
             number = static_cast<uint64_t>(-19);
             return 0;
         }
+        number = static_cast<uint64_t>(width) |
+                 (static_cast<uint64_t>(height) << 32);
+        return 0;
+    }
 
-        uint16_t key = 0;
-        while (key != HEARTOS_KEY_ESCAPE)
+    if (number == Syscall::GUI_FILL_RECT)
+    {
+        const uint32_t x = static_cast<uint32_t>(argument1);
+        const uint32_t y = static_cast<uint32_t>(argument1 >> 32);
+        const uint32_t width = static_cast<uint32_t>(argument2);
+        const uint32_t height = static_cast<uint32_t>(argument2 >> 32);
+        number = VGA::gui_fill_rect(x, y, width, height,
+                                    static_cast<uint32_t>(argument3))
+            ? 0 : EINVAL_VALUE;
+        return 0;
+    }
+
+    if (number == Syscall::GUI_DRAW_TEXT)
+    {
+        const uint32_t x = static_cast<uint32_t>(argument1);
+        const uint32_t y = static_cast<uint32_t>(argument1 >> 32);
+        char text[MAX_GUI_TEXT_LENGTH + 1];
+        if (!copy_user_text(text, argument2, sizeof(text), true))
         {
-            while (!Keyboard::read_key(&key))
-            {
-                if (Scheduler::block_current_if(keyboard_queue_empty))
-                    continue;
-                __asm__ __volatile__("sti; hlt; cli" ::: "memory");
-            }
+            number = EFAULT_VALUE;
+            return 0;
         }
+        number = VGA::gui_draw_text(
+                     x, y, text, static_cast<uint32_t>(argument3))
+            ? 0 : EINVAL_VALUE;
+        return 0;
+    }
+
+    if (number == Syscall::GUI_DRAW_LINE)
+    {
+        const uint32_t x0 = static_cast<uint32_t>(argument1);
+        const uint32_t y0 = static_cast<uint32_t>(argument1 >> 32);
+        const uint32_t x1 = static_cast<uint32_t>(argument2);
+        const uint32_t y1 = static_cast<uint32_t>(argument2 >> 32);
+        number = VGA::gui_draw_line(
+                     x0, y0, x1, y1, static_cast<uint32_t>(argument3))
+            ? 0 : EINVAL_VALUE;
+        return 0;
+    }
+
+    if (number == Syscall::GUI_RESTORE_CONSOLE)
+    {
         VGA::restore_console();
+        number = 0;
+        return 0;
+    }
+
+    if (number == Syscall::GUI_SCROLL_CONSOLE)
+    {
+        VGA::scroll_console(static_cast<int32_t>(argument1));
         number = 0;
         return 0;
     }

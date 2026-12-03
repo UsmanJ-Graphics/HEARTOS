@@ -1,12 +1,18 @@
 #pragma once
 #include "../../include/heartos_boot.h"
-#include "../../include/heartos_telemetry.h"
 namespace VGA
 {
     void init(const HeartOSBootInfo* boot = nullptr);
     void putc(char character);
     void write(const char* text);
     void write_hex(unsigned long long value);
-    bool show_monitor(const HeartOSTelemetrySnapshot& snapshot);
+    bool get_display_size(uint32_t* width, uint32_t* height);
+    bool gui_fill_rect(uint32_t x, uint32_t y, uint32_t width,
+                       uint32_t height, uint32_t rgb);
+    bool gui_draw_text(uint32_t x, uint32_t y, const char* text,
+                       uint32_t rgb);
+    bool gui_draw_line(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1,
+                       uint32_t rgb);
     void restore_console();
+    void scroll_console(int32_t line_delta);
 }

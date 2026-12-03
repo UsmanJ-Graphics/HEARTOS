@@ -1,0 +1,332 @@
+#include "monitor.h"
+
+#include "../gui/toolkit.h"
+#include "../../include/heartos_keyboard.h"
+#include "../../include/heartos_telemetry.h"
+
+enum
+{
+    COLOR_BACKGROUND = 0x090509,
+    COLOR_PANEL = 0x170D12,
+    COLOR_PANEL_TOP = 0x261017,
+    COLOR_BORDER = 0x8D1734,
+    COLOR_RED = 0xFF1744,
+    COLOR_CRIMSON = 0xB31235,
+    COLOR_PINK = 0xFF8FA3,
+    COLOR_GREEN = 0x00E676,
+    COLOR_AMBER = 0xFFC857,
+    COLOR_WHITE = 0xF8EDF0,
+    COLOR_MUTED = 0xB99AA4,
+    COLOR_TRACK = 0x35151F,
+    TEXT_HEIGHT = 16
+};
+
+static void text(uint32_t x, uint32_t y, const char* value, uint32_t color)
+{
+    (void)HeartGui_draw_text(x, y, value, color);
+}
+
+static void rectangle(uint32_t x, uint32_t y, uint32_t width,
+                      uint32_t height, uint32_t color)
+{
+    (void)HeartGui_fill_rect(x, y, width, height, color);
+}
+
+static void line(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1,
+                 uint32_t color)
+{
+    (void)HeartGui_draw_line(x0, y0, x1, y1, color);
+}
+
+static void number_to_text(uint64_t value, char buffer[21])
+{
+    char reversed[20];
+    uint32_t length = 0;
+    do
+    {
+        reversed[length++] = (char)('0' + value % 10);
+        value /= 10;
+    } while (value != 0 && length < sizeof(reversed));
+    for (uint32_t index = 0; index < length; ++index)
+        buffer[index] = reversed[length - index - 1];
+    buffer[length] = '\0';
+}
+
+static void number(uint32_t x, uint32_t y, uint64_t value, uint32_t color)
+{
+    char buffer[21];
+    number_to_text(value, buffer);
+    text(x, y, buffer, color);
+}
+
+static void panel(uint32_t x, uint32_t y, uint32_t width, uint32_t height,
+                  const char* title)
+{
+    rectangle(x, y, width, height, COLOR_BORDER);
+    rectangle(x + 2, y + 2, width - 4, height - 4, COLOR_PANEL);
+    rectangle(x + 2, y + 2, width - 4, 42, COLOR_PANEL_TOP);
+    rectangle(x + 16, y + 18, 4, 16, COLOR_RED);
+    text(x + 30, y + 16, title, COLOR_WHITE);
+}
+
+static void bar(uint32_t x, uint32_t y, uint32_t width, uint64_t percent,
+                const char* label, uint32_t color)
+{
+    if (percent > 100)
+        percent = 100;
+    text(x, y, label, COLOR_WHITE);
+    const uint32_t bar_x = x + 94;
+    const uint32_t bar_width = width > 150 ? width - 150 : 40;
+    rectangle(bar_x, y + 2, bar_width, 12, COLOR_TRACK);
+    rectangle(bar_x, y + 2,
+              (uint32_t)((uint64_t)bar_width * percent / 100), 12, color);
+    number(bar_x + bar_width + 10, y, percent, COLOR_WHITE);
+    text(bar_x + bar_width + 48, y, "PCT", COLOR_MUTED);
+}
+
+static void heart_mark(uint32_t x, uint32_t y, uint32_t scale)
+{
+    const uint32_t red = COLOR_RED;
+    line(x + scale, y + scale, x + 3 * scale, y + 3 * scale, red);
+    line(x + 3 * scale, y + 3 * scale, x + 5 * scale, y + scale, red);
+    line(x + 5 * scale, y + scale, x + 7 * scale, y + scale, red);
+    line(x + 7 * scale, y + scale, x + 9 * scale, y + 3 * scale, red);
+    line(x + 9 * scale, y + 3 * scale, x + 9 * scale, y + 5 * scale, red);
+    line(x + 9 * scale, y + 5 * scale, x + 5 * scale, y + 9 * scale, red);
+    line(x + 5 * scale, y + 9 * scale, x + scale, y + 5 * scale, red);
+    line(x + scale, y + 5 * scale, x + scale, y + scale, red);
+    line(x + 2 * scale, y + 5 * scale, x + 4 * scale, y + 5 * scale, red);
+    line(x + 4 * scale, y + 5 * scale, x + 5 * scale, y + 3 * scale, red);
+    line(x + 5 * scale, y + 3 * scale, x + 6 * scale, y + 7 * scale, red);
+    line(x + 6 * scale, y + 7 * scale, x + 7 * scale, y + 5 * scale, red);
+    line(x + 7 * scale, y + 5 * scale, x + 8 * scale, y + 5 * scale, red);
+}
+
+static uint64_t percent(uint64_t part, uint64_t total)
+{
+    if (total == 0)
+        return 0;
+    // These telemetry counters advance at the PIT rate, so they remain well
+    // inside the multiplication range during practical system uptimes.
+    return part * 100 / total;
+}
+
+static void draw_header(uint32_t width, uint32_t main_x,
+                        uint32_t main_width,
+                        const HeartOSTelemetrySnapshot* snapshot)
+{
+    rectangle(0, 0, width, 42, 0x0D080B);
+    rectangle(0, 40, width, 2, COLOR_CRIMSON);
+    heart_mark(18, 7, 3);
+    text(62, 14, "HEARTOS MONITOR", COLOR_WHITE);
+
+    rectangle(0, 44, width, 34, 0x10090D);
+    text(18, 54, "FILE   MACHINE   VIEW   INPUT   DEVICES   HELP", COLOR_PINK);
+    const char* state = snapshot->system_state == HEARTOS_STATE_NORMAL
+        ? "NORMAL" : snapshot->system_state == HEARTOS_STATE_ALERT
+            ? "ALERT" : snapshot->system_state == HEARTOS_STATE_PROTECT
+                ? "PROTECT" : "RECOVERY";
+    const uint32_t state_color = snapshot->system_state == HEARTOS_STATE_NORMAL
+        ? COLOR_GREEN : snapshot->system_state == HEARTOS_STATE_ALERT
+            ? COLOR_AMBER : COLOR_RED;
+    text(main_x + main_width - 206, 54, "HEARTOS", COLOR_PINK);
+    text(main_x + main_width - 92, 54, state, state_color);
+}
+
+static void draw_sidebar(uint32_t height, uint32_t sidebar_width)
+{
+    rectangle(0, 80, sidebar_width, height - 122, 0x10090D);
+    rectangle(0, 98, sidebar_width - 2, 72, COLOR_CRIMSON);
+    rectangle(2, 100, sidebar_width - 6, 68, COLOR_PANEL_TOP);
+    heart_mark(42, 108, 3);
+    text(26, 148, "MONITOR", COLOR_WHITE);
+    text(27, 214, "MACHINE", COLOR_MUTED);
+    text(35, 278, "DEVICES", COLOR_MUTED);
+    text(33, 342, "SETTINGS", COLOR_MUTED);
+    text(43, 406, "ABOUT", COLOR_MUTED);
+}
+
+static void draw_hero(uint32_t x, uint32_t y, uint32_t width,
+                      uint32_t height)
+{
+    rectangle(x, y, width, height, COLOR_RED);
+    rectangle(x + 2, y + 2, width - 4, height - 4, 0x210A12);
+    rectangle(x + 2, y + height - 6, width - 4, 4, COLOR_CRIMSON);
+    heart_mark(x + 34, y + 24, 8);
+    text(x + 146, y + 38, "HEARTOS", COLOR_WHITE);
+    text(x + 148, y + 72, "MONITOR  OPTIMIZE  HEAL", COLOR_PINK);
+    text(x + width - 240, y + 44, "BUILT WITH PASSION", COLOR_WHITE);
+    text(x + width - 206, y + 70, "POWERED BY YOU", COLOR_PINK);
+
+    const uint32_t ecg_x = x + 430;
+    const uint32_t ecg_y = y + height / 2 + 4;
+    const uint32_t ecg_width = width > 700 ? width - 700 : 160;
+    const uint32_t step = ecg_width / 12;
+    uint32_t px = ecg_x;
+    uint32_t py = ecg_y;
+    const int32_t offsets[] = {0, 0, -8, 0, 0, -30, 28, -8, 4, 0, 0, 0};
+    for (uint32_t index = 0; index < sizeof(offsets) / sizeof(offsets[0]); ++index)
+    {
+        const uint32_t nx = ecg_x + step * (index + 1);
+        const int32_t next_y_signed = (int32_t)ecg_y + offsets[index];
+        const uint32_t ny = next_y_signed < 0 ? 0 : (uint32_t)next_y_signed;
+        line(px, py, nx, py, COLOR_RED);
+        line(nx, py, nx, ny, COLOR_RED);
+        px = nx;
+        py = ny;
+    }
+    line(px, py, ecg_x + ecg_width, py, COLOR_RED);
+}
+
+static void draw_status(uint32_t x, uint32_t y, uint32_t width,
+                        uint32_t height,
+                        const HeartOSTelemetrySnapshot* snapshot)
+{
+    panel(x, y, width, height, "SYSTEM STATUS");
+    const uint32_t state_color = snapshot->system_state == HEARTOS_STATE_NORMAL
+        ? COLOR_GREEN : snapshot->system_state == HEARTOS_STATE_ALERT
+            ? COLOR_AMBER : COLOR_RED;
+    const char* state_name = snapshot->system_state == HEARTOS_STATE_NORMAL
+        ? "NORMAL" : snapshot->system_state == HEARTOS_STATE_ALERT
+            ? "ALERT" : snapshot->system_state == HEARTOS_STATE_PROTECT
+                ? "PROTECT" : snapshot->system_state == HEARTOS_STATE_RECOVERY
+                    ? "RECOVERY" : "UNKNOWN";
+    heart_mark(x + 46, y + 66, 5);
+    text(x + 128, y + 76, state_name, state_color);
+    const char* health = snapshot->system_state == HEARTOS_STATE_NORMAL
+        ? "ALL CLEAR" : snapshot->system_state == HEARTOS_STATE_ALERT
+            ? "CHECK STATUS" : snapshot->system_state == HEARTOS_STATE_RECOVERY
+                ? "RECOVERY" : "PROTECT MODE";
+    text(x + 128, y + 102, health, COLOR_WHITE);
+    rectangle(x + 24, y + 136, width - 48, 1, COLOR_BORDER);
+    text(x + 28, y + 152, "UPTIME", COLOR_MUTED);
+    const uint64_t seconds = snapshot->pit_ticks / 100;
+    number(x + 124, y + 152, seconds / 60, COLOR_WHITE);
+    text(x + 146, y + 152, "MIN", COLOR_MUTED);
+    number(x + 190, y + 152, seconds % 60, COLOR_WHITE);
+    text(x + 212, y + 152, "SEC", COLOR_MUTED);
+}
+
+static void draw_cpu(uint32_t x, uint32_t y, uint32_t width,
+                     uint32_t height,
+                     const HeartOSTelemetrySnapshot* snapshot)
+{
+    panel(x, y, width, height, "CPU AND KERNEL ACTIVITY");
+    const uint64_t total = snapshot->idle_ticks + snapshot->kernel_ticks +
+                           snapshot->process_ticks;
+    const uint64_t idle = percent(snapshot->idle_ticks, total);
+    const uint64_t kernel = percent(snapshot->kernel_ticks, total);
+    const uint64_t process = percent(snapshot->process_ticks, total);
+    const uint32_t left = x + 24;
+    const uint32_t top = y + 62;
+    const uint32_t bar_width = width > 470 ? width - 160 : width - 120;
+    text(left, top, "SCHEDULER SHARE SINCE BOOT", COLOR_MUTED);
+    bar(left, top + 32, bar_width, idle, "IDLE", COLOR_RED);
+    bar(left, top + 68, bar_width, kernel, "KERNEL", COLOR_CRIMSON);
+    bar(left, top + 104, bar_width, process, "PROCESS", COLOR_PINK);
+    if (total == 0)
+        text(left, top + 142, "WAITING FOR SCHEDULER SAMPLES", COLOR_AMBER);
+}
+
+static void draw_memory(uint32_t x, uint32_t y, uint32_t width,
+                        uint32_t height, uint64_t free_pages,
+                        uint64_t total_pages)
+{
+    panel(x, y, width, height, "MEMORY USAGE");
+    const uint64_t free_mib = free_pages / 256;
+    const uint64_t total_mib = total_pages / 256;
+    const uint64_t used_pages = total_pages > free_pages
+        ? total_pages - free_pages : 0;
+    const uint64_t used_percent = percent(used_pages, total_pages);
+    text(x + 26, y + 66, "FREE MANAGED", COLOR_MUTED);
+    number(x + 26, y + 94, free_mib, COLOR_PINK);
+    text(x + 88, y + 94, "MIB", COLOR_PINK);
+    text(x + 26, y + 130, "TOTAL MANAGED", COLOR_MUTED);
+    number(x + 112, y + 130, total_mib, COLOR_WHITE);
+    text(x + 170, y + 130, "MIB", COLOR_MUTED);
+    const uint32_t track_width = width - 52;
+    rectangle(x + 26, y + 168, track_width, 12, COLOR_TRACK);
+    rectangle(x + 26, y + 168,
+              (uint32_t)((uint64_t)track_width * used_percent / 100), 12,
+              COLOR_RED);
+    text(x + 26, y + 198, "USED", COLOR_MUTED);
+    number(x + 76, y + 198, used_percent, COLOR_WHITE);
+    text(x + 122, y + 198, "PCT", COLOR_MUTED);
+}
+
+static void draw_processes(uint32_t x, uint32_t y, uint32_t width,
+                           uint32_t height, uint64_t active_processes)
+{
+    panel(x, y, width, height, "PROCESSES");
+    number(x + width / 2 - 18, y + 82, active_processes, COLOR_WHITE);
+    text(x + width / 2 - 72, y + 122, "ACTIVE PROCESSES", COLOR_MUTED);
+    (void)height;
+}
+
+static void draw_current_process(uint32_t x, uint32_t y, uint32_t width,
+                                 uint32_t height, uint64_t ticks)
+{
+    panel(x, y, width, height, "THIS PROCESS");
+    heart_mark(x + 28, y + 84, 4);
+    number(x + 112, y + 82, ticks, COLOR_WHITE);
+    text(x + 112, y + 122, "SCHEDULER TICKS", COLOR_MUTED);
+    (void)height;
+}
+
+void heart_monitor_run(void)
+{
+    HeartGuiDisplayInfo display;
+    HeartOSTelemetrySnapshot snapshot = {0};
+    if (!HeartGui_get_display_info(&display) || display.width < 1024 ||
+        display.height < 740 ||
+        HeartGui_get_telemetry(&snapshot) != 0 ||
+        snapshot.version != HEARTOS_TELEMETRY_VERSION ||
+        snapshot.size != sizeof(snapshot))
+        return;
+
+    const uint32_t width = display.width;
+    const uint32_t height = display.height;
+    const uint32_t sidebar_width = 118;
+    const uint32_t main_x = sidebar_width + 18;
+    const uint32_t main_width = width - main_x - 24;
+    HeartGui_clear(COLOR_BACKGROUND);
+    draw_header(width, main_x, main_width, &snapshot);
+    draw_sidebar(height, sidebar_width);
+
+    const uint32_t hero_y = 94;
+    const uint32_t hero_height = 132;
+    draw_hero(main_x, hero_y, main_width, hero_height);
+
+    const uint32_t top_y = 244;
+    const uint32_t top_height = 210;
+    const uint32_t gap = 14;
+    const uint32_t status_width = main_width * 34 / 100;
+    const uint32_t cpu_x = main_x + status_width + gap;
+    const uint32_t cpu_width = main_width - status_width - gap;
+    draw_status(main_x, top_y, status_width, top_height, &snapshot);
+    draw_cpu(cpu_x, top_y, cpu_width, top_height, &snapshot);
+
+    const uint32_t cards_y = 472;
+    const uint32_t cards_height = height - cards_y - 62;
+    const uint32_t card_gap = 14;
+    const uint32_t card_width = (main_width - card_gap * 2) / 3;
+    draw_memory(main_x, cards_y, card_width, cards_height,
+                snapshot.free_pages, snapshot.total_pages);
+    draw_processes(main_x + card_width + card_gap, cards_y, card_width,
+                   cards_height, snapshot.active_processes);
+    draw_current_process(main_x + (card_width + card_gap) * 2, cards_y,
+                         card_width, cards_height,
+                         snapshot.current_process_ticks);
+
+    rectangle(0, height - 40, width, 40, 0x10090D);
+    rectangle(0, height - 40, width, 2, COLOR_CRIMSON);
+    text(18, height - 26, "HEARTOS MONITOR IS READY", COLOR_PINK);
+    text(width - 276, height - 26, "ESC  BACK TO SHELL", COLOR_WHITE);
+
+    for (;;)
+    {
+        if (HeartGui_wait_key() == HEARTOS_KEY_ESCAPE)
+            break;
+    }
+    HeartGui_restore_console();
+}

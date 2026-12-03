@@ -15,5 +15,6 @@ namespace Memory
         uint64_t allocate_page();
         bool free_page(uint64_t physical_address);
         uint64_t available_pages();
+        uint64_t total_pages();
     }
 }

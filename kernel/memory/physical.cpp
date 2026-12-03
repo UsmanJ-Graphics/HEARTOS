@@ -22,6 +22,7 @@ namespace
     uint64_t frame_bitmap[BITMAP_WORD_COUNT];
     const HeartOSBootInfo* active_boot_info = nullptr;
     uint64_t free_page_count = 0;
+    uint64_t managed_page_count = 0;
     uint32_t next_search_frame = static_cast<uint32_t>(
         FIRST_MANAGED_ADDRESS / Memory::Physical::PAGE_SIZE);
     bool allocator_initialized = false;
@@ -150,6 +151,7 @@ namespace Memory
             allocator_initialized = false;
             active_boot_info = nullptr;
             free_page_count = 0;
+            managed_page_count = 0;
             next_search_frame = static_cast<uint32_t>(
                 FIRST_MANAGED_ADDRESS / PAGE_SIZE);
 
@@ -229,6 +231,7 @@ namespace Memory
                     {
                         mark_frame_free(frame);
                         ++free_page_count;
+                        ++managed_page_count;
                     }
                 }
             }
@@ -302,6 +305,11 @@ namespace Memory
         uint64_t available_pages()
         {
             return allocator_initialized ? free_page_count : 0;
+        }
+
+        uint64_t total_pages()
+        {
+            return allocator_initialized ? managed_page_count : 0;
         }
     }
 }
