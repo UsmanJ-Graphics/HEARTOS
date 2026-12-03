@@ -56,7 +56,7 @@ def main() -> None:
         code.extend(data)
         return at
 
-    emit(b"\x48\x83\xEC\x38")                 # Win64 shadow space
+    emit(b"\x48\x83\xEC\x58")                 # shadow space plus local buffer
 
     def call_import(name: str) -> None:
         iat_calls.setdefault(name, []).append(
@@ -89,19 +89,20 @@ def main() -> None:
     call_import("CreateFileA")
     emit(b"\x48\x85\xC0")                   # test handle
     branches["open_failed"] = emit(b"\x0F\x88\x00\x00\x00\x00")
-    emit(b"\x48\x89\x44\x24\x30")         # save handle
-    emit(b"\x48\x8B\x4C\x24\x30")         # rcx = handle
-    emit(b"\x48\x8D\x54\x24\x20")         # rdx = local read buffer
+    emit(b"\x48\x89\x44\x24\x40")         # save handle
+    emit(b"\xC7\x44\x24\x20\x00\x00\x00\x00") # lpOverlapped = NULL
+    emit(b"\x48\x8B\x4C\x24\x40")         # rcx = handle
+    emit(b"\x48\x8D\x54\x24\x28")         # rdx = local read buffer
     emit(b"\x41\xB8\x05\x00\x00\x00")   # request five bytes
-    emit(b"\x4C\x8D\x4C\x24\x28")         # r9 = bytes-read output
+    emit(b"\x4C\x8D\x4C\x24\x30")         # r9 = bytes-read output
     call_import("ReadFile")
     emit(b"\x84\xC0")                       # test BOOL
     branches["read_failed"] = emit(b"\x0F\x84\x00\x00\x00\x00")
-    emit(b"\x83\x7C\x24\x28\x05")         # got five bytes?
+    emit(b"\x83\x7C\x24\x30\x05")         # got five bytes?
     branches["short_read"] = emit(b"\x0F\x85\x00\x00\x00\x00")
-    emit(b"\x80\x7C\x24\x20\x48")         # first byte is H?
+    emit(b"\x80\x7C\x24\x28\x48")         # first byte is H?
     branches["wrong_data"] = emit(b"\x0F\x85\x00\x00\x00\x00")
-    emit(b"\x48\x8B\x4C\x24\x30")         # rcx = handle
+    emit(b"\x48\x8B\x4C\x24\x40")         # rcx = handle
     call_import("CloseHandle")
     emit(b"\x84\xC0")                       # test BOOL
     branches["close_failed"] = emit(b"\x0F\x84\x00\x00\x00\x00")
