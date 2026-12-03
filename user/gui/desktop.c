@@ -47,6 +47,7 @@ typedef struct
 } TerminalState;
 
 static TerminalState desktop_terminal;
+static int desktop_motion_enabled = 1;
 
 static uint64_t call1(uint64_t number, uint64_t a1)
 {
@@ -178,6 +179,161 @@ static void draw_app_tile(uint32_t x, uint32_t y, const char* icon,
     text(x - 6, y + 65, label, COLOR_TEXT);
 }
 
+static void desktop_tile_position(const HeartGuiDisplayInfo* display,
+                                 int tile, uint32_t* x, uint32_t* y)
+{
+    if (display->height >= 740)
+    {
+        *x = 72;
+        *y = 158 + (uint32_t)tile * 122;
+    }
+    else
+    {
+        *x = 72 + (uint32_t)(tile % 2) * 180;
+        *y = 158 + (uint32_t)(tile / 2) * 150;
+    }
+}
+
+static int desktop_tile_at(const HeartGuiDisplayInfo* display,
+                           uint32_t x, uint32_t y)
+{
+    for (int tile = 0; tile < 4; ++tile)
+    {
+        uint32_t tile_x = 0;
+        uint32_t tile_y = 0;
+        desktop_tile_position(display, tile, &tile_x, &tile_y);
+        if (x >= tile_x - 12 && x < tile_x + 148 &&
+            y >= tile_y - 10 && y < tile_y + 86)
+            return tile;
+    }
+    return -1;
+}
+
+static size_t append_number(char* output, size_t capacity, size_t length,
+                            uint32_t number)
+{
+    char digits[10];
+    size_t digit_count = 0;
+    do
+    {
+        digits[digit_count++] = (char)('0' + number % 10);
+        number /= 10;
+    } while (number != 0 && digit_count < sizeof(digits));
+    while (digit_count != 0 && length + 1 < capacity)
+        output[length++] = digits[--digit_count];
+    return length;
+}
+
+static void draw_settings_page(const HeartGuiDisplayInfo* display)
+{
+    draw_shell_frame(display, "SETTINGS");
+    text(44, 70, "HEARTOS SETTINGS", COLOR_TEXT);
+    text(44, 98, "Changes apply to this session and reset on reboot.",
+         COLOR_MUTED);
+
+    const uint32_t panel_x = 44;
+    const uint32_t panel_y = 144;
+    const uint32_t panel_width = display->width - 88;
+    rect(panel_x, panel_y, panel_width, 184, COLOR_PANEL);
+    rect(panel_x, panel_y, 3, 184, COLOR_RED);
+    rect(panel_x + 3, panel_y, panel_width - 3, 34, COLOR_PANEL_LIGHT);
+    text(panel_x + 20, panel_y + 10, "INTERFACE MOTION", COLOR_TEXT);
+    text(panel_x + 24, panel_y + 58, "Dock focus pulse", COLOR_MUTED);
+    text(panel_x + 24, panel_y + 94,
+         desktop_motion_enabled ? "ENABLED" : "DISABLED",
+         desktop_motion_enabled ? COLOR_GREEN : COLOR_PINK);
+    rect(panel_x + panel_width - 188, panel_y + 54, 148, 54,
+         desktop_motion_enabled ? COLOR_CRIMSON : COLOR_PANEL_LIGHT);
+    text(panel_x + panel_width - 164, panel_y + 72,
+         desktop_motion_enabled ? "ON" : "OFF", COLOR_TEXT);
+    text(panel_x + 24, panel_y + 142,
+         "Press ENTER or SPACE to toggle.", COLOR_TEXT);
+
+    text(panel_x, panel_y + 222, "DISPLAY", COLOR_PINK);
+    text(panel_x, panel_y + 252, "Resolution", COLOR_MUTED);
+    text(panel_x + 170, panel_y + 252, "GOP", COLOR_TEXT);
+    char dimensions[32];
+    size_t length = append_number(dimensions, sizeof(dimensions), 0,
+                                  display->width);
+    if (length + 1 < sizeof(dimensions))
+        dimensions[length++] = 'x';
+    length = append_number(dimensions, sizeof(dimensions), length,
+                           display->height);
+    dimensions[length] = '\0';
+    text(panel_x + 230, panel_y + 252, dimensions, COLOR_TEXT);
+    text(panel_x, panel_y + 286, "Text cell", COLOR_MUTED);
+    char cell_size[32];
+    length = append_number(cell_size, sizeof(cell_size), 0,
+                           HEARTOS_GUI_CELL_WIDTH);
+    if (length + 1 < sizeof(cell_size))
+        cell_size[length++] = 'x';
+    length = append_number(cell_size, sizeof(cell_size), length,
+                           HEARTOS_GUI_CELL_HEIGHT);
+    static const char suffix[] = " pixels";
+    for (size_t index = 0; index < sizeof(suffix); ++index)
+        if (length + 1 < sizeof(cell_size))
+            cell_size[length++] = suffix[index];
+    text(panel_x + 170, panel_y + 286, cell_size, COLOR_TEXT);
+
+    rect(0, display->height - 54, display->width, 54, COLOR_PANEL);
+    rect(0, display->height - 56, display->width, 2, COLOR_CRIMSON);
+    text(24, display->height - 34,
+         "SETTINGS  |  ENTER/SPACE: TOGGLE MOTION  |  ESC: BACK",
+         COLOR_MUTED);
+}
+
+static void run_settings_page(const HeartGuiDisplayInfo* display,
+                              uint32_t* pointer_x, uint32_t* pointer_y,
+                              uint32_t* pointer_buttons)
+{
+    int redraw = 1;
+    for (;;)
+    {
+        if (redraw)
+        {
+            draw_settings_page(display);
+            (void)HeartGui_set_pointer(*pointer_x, *pointer_y,
+                                       *pointer_buttons);
+            redraw = 0;
+        }
+
+        const uint16_t key = HeartGui_wait_key_or_tick();
+        if (key == HEARTOS_KEY_ESCAPE)
+            return;
+        if (key == '\r' || key == '\n' || key == ' ')
+        {
+            desktop_motion_enabled = !desktop_motion_enabled;
+            redraw = 1;
+        }
+
+        uint64_t event = HeartGui_read_mouse_event();
+        while (event & HEARTOS_MOUSE_EVENT_VALID)
+        {
+            int64_t x = (int64_t)*pointer_x + HEARTOS_MOUSE_EVENT_DX(event);
+            int64_t y = (int64_t)*pointer_y - HEARTOS_MOUSE_EVENT_DY(event);
+            if (x < 0) x = 0;
+            if (y < 0) y = 0;
+            if (x >= display->width) x = display->width - 1;
+            if (y >= display->height) y = display->height - 1;
+            *pointer_x = (uint32_t)x;
+            *pointer_y = (uint32_t)y;
+            const uint32_t buttons =
+                (uint32_t)HEARTOS_MOUSE_EVENT_BUTTONS(event);
+            (void)HeartGui_set_pointer(*pointer_x, *pointer_y, buttons);
+            if ((buttons & HEARTOS_MOUSE_BUTTON_LEFT) &&
+                !(*pointer_buttons & HEARTOS_MOUSE_BUTTON_LEFT) &&
+                *pointer_y >= 198 && *pointer_y < 252 &&
+                *pointer_x >= 64 && *pointer_x < display->width - 64)
+            {
+                desktop_motion_enabled = !desktop_motion_enabled;
+                redraw = 1;
+            }
+            *pointer_buttons = buttons;
+            event = HeartGui_read_mouse_event();
+        }
+    }
+}
+
 static void draw_desktop_dock(const HeartGuiDisplayInfo* display, int focus,
                               uint8_t pulse_phase, int pulse_active)
 {
@@ -222,9 +378,16 @@ static void draw_desktop(const HeartGuiDisplayInfo* display, int selection)
     draw_shell_frame(display, "DESKTOP");
     text(44, 70, "WELCOME TO HEARTOS", COLOR_TEXT);
     text(44, 98, "Choose an app. Your files remain in the VFS.", COLOR_MUTED);
-    draw_app_tile(72, 158, "[F]", "FILES", selection == 0);
-    draw_app_tile(72, 280, "[H]", "HEART MONITOR", selection == 1);
-    draw_app_tile(72, 402, "[>]", "TERMINAL", selection == 2);
+    static const char* icons[] = {"[F]", "[H]", "[>]", "[S]"};
+    static const char* labels[] = {"FILES", "HEART MONITOR", "TERMINAL",
+                                   "SETTINGS"};
+    for (int tile = 0; tile < 4; ++tile)
+    {
+        uint32_t x = 0;
+        uint32_t y = 0;
+        desktop_tile_position(display, tile, &x, &y);
+        draw_app_tile(x, y, icons[tile], labels[tile], selection == tile);
+    }
 }
 
 typedef struct
@@ -956,7 +1119,8 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
             if (monitor_window.visible && focus == 2)
                 draw_monitor_window(&monitor_window, monitor_tab, 1);
             draw_desktop_dock(display, focus, dock_pulse_phase,
-                              dock_pulse_remaining != 0);
+                              desktop_motion_enabled &&
+                                  dock_pulse_remaining != 0);
             (void)HeartGui_set_pointer(*pointer_x, *pointer_y,
                                        *pointer_buttons);
             redraw = 0;
@@ -970,7 +1134,8 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
             draw_terminal_window(&desktop_terminal, &terminal_window,
                                 focus == 3);
             draw_desktop_dock(display, focus, dock_pulse_phase,
-                              dock_pulse_remaining != 0);
+                              desktop_motion_enabled &&
+                                  dock_pulse_remaining != 0);
             (void)HeartGui_set_pointer(*pointer_x, *pointer_y,
                                        *pointer_buttons);
             redraw_terminal_only = 0;
@@ -985,7 +1150,8 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
             redraw_terminal_input_only = 0;
         }
         const uint16_t key = HeartGui_wait_key_or_tick();
-        if (key == 0 && dock_pulse_remaining != 0)
+        if (key == 0 && desktop_motion_enabled &&
+            dock_pulse_remaining != 0)
         {
             --dock_pulse_remaining;
             if (dock_pulse_remaining % DOCK_PULSE_PHASE_TICKS == 0)
@@ -995,7 +1161,8 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                 dock_pulse_phase = (uint8_t)(elapsed /
                     DOCK_PULSE_PHASE_TICKS);
                 draw_desktop_dock(display, focus, dock_pulse_phase,
-                                  dock_pulse_remaining != 0);
+                                  desktop_motion_enabled &&
+                                      dock_pulse_remaining != 0);
                 (void)HeartGui_set_pointer(*pointer_x, *pointer_y,
                                            *pointer_buttons);
             }
@@ -1069,7 +1236,7 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
         else if (focus == 0 &&
                  (key == HEARTOS_KEY_UP || key == HEARTOS_KEY_DOWN))
         {
-            desktop_selection = (desktop_selection + 1) % 3;
+            desktop_selection = (desktop_selection + 1) % 4;
             redraw = 1;
         }
         else if (focus == 0 && (key == '\r' || key == '\n'))
@@ -1084,6 +1251,12 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                 terminal_initialize_if_empty(&desktop_terminal);
                 terminal_window.visible = 1;
                 focus = 3;
+            }
+            else if (desktop_selection == 3)
+            {
+                run_settings_page(display, pointer_x, pointer_y,
+                                  pointer_buttons);
+                redraw = 1;
             }
             else
             {
@@ -1429,54 +1602,69 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                         monitor_tab = (uint32_t)clicked_tab;
                     redraw = 1;
                 }
-                else if (*pointer_y >= 270 && *pointer_y < 378 &&
-                         *pointer_x < 220)
+                else if (*pointer_y >= display->height - 116 &&
+                         *pointer_y < display->height - 74 &&
+                         *pointer_x >= 160 && *pointer_x < 520)
                 {
-                    if (monitor_supports_desktop_window(display))
+                    if (*pointer_x < 270)
+                    {
+                        window.visible = 1;
+                        desktop_selection = 0;
+                        focus = 1;
+                    }
+                    else if (*pointer_x < 390)
                     {
                         monitor_window.visible = 1;
+                        desktop_selection = 1;
                         focus = 2;
                     }
                     else
                     {
-                        heart_monitor_run();
-                        focus = 0;
+                        terminal_initialize_if_empty(&desktop_terminal);
+                        terminal_window.visible = 1;
+                        desktop_selection = 2;
+                        focus = 3;
                     }
                     redraw = 1;
                 }
-                else if ((*pointer_y >= 392 && *pointer_y < 500 &&
-                          *pointer_x < 220) ||
-                         (*pointer_y > display->height - 140 &&
-                          *pointer_x >= 390 && *pointer_x < 520))
+                else
                 {
-                    terminal_initialize_if_empty(&desktop_terminal);
-                    terminal_window.visible = 1;
-                    focus = 3;
-                    redraw = 1;
-                }
-                else if ((*pointer_y >= 148 && *pointer_y < 250 &&
-                          *pointer_x < 210) ||
-                         (*pointer_y > display->height - 140 &&
-                          *pointer_x < 270))
-                {
-                    window.visible = 1;
-                    focus = 1;
-                    redraw = 1;
-                }
-                else if (*pointer_y > display->height - 140 &&
-                         *pointer_x >= 270 && *pointer_x < 390)
-                {
-                    if (monitor_supports_desktop_window(display))
+                    const int tile = desktop_tile_at(display,
+                        *pointer_x, *pointer_y);
+                    if (tile >= 0)
                     {
-                        monitor_window.visible = 1;
-                        focus = 2;
+                        desktop_selection = tile;
+                        if (tile == 0)
+                        {
+                            window.visible = 1;
+                            focus = 1;
+                        }
+                        else if (tile == 1)
+                        {
+                            if (monitor_supports_desktop_window(display))
+                            {
+                                monitor_window.visible = 1;
+                                focus = 2;
+                            }
+                            else
+                            {
+                                heart_monitor_run();
+                                focus = 0;
+                            }
+                        }
+                        else if (tile == 2)
+                        {
+                            terminal_initialize_if_empty(&desktop_terminal);
+                            terminal_window.visible = 1;
+                            focus = 3;
+                        }
+                        else
+                        {
+                            run_settings_page(display, pointer_x, pointer_y,
+                                              pointer_buttons);
+                        }
+                        redraw = 1;
                     }
-                    else
-                    {
-                        heart_monitor_run();
-                        focus = 0;
-                    }
-                    redraw = 1;
                 }
             }
             *pointer_buttons = buttons;
@@ -1487,7 +1675,8 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
         {
             last_dock_focus = focus;
             dock_pulse_phase = 0;
-            dock_pulse_remaining = DOCK_PULSE_DURATION_TICKS;
+            dock_pulse_remaining = desktop_motion_enabled
+                ? DOCK_PULSE_DURATION_TICKS : 0;
             redraw = 1;
         }
     }
@@ -1519,7 +1708,7 @@ void heart_desktop_run(void)
             break;
         if (key == HEARTOS_KEY_UP || key == HEARTOS_KEY_DOWN)
         {
-            selection = (selection + 1) % 3;
+            selection = (selection + 1) % 4;
             redraw = 1;
         }
         else if (key == '\r' || key == '\n')
@@ -1530,9 +1719,12 @@ void heart_desktop_run(void)
             else if (selection == 1)
                 run_file_browser(&display, &pointer_x, &pointer_y,
                                  &pointer_buttons, 1);
-            else
+            else if (selection == 2)
                 run_file_browser(&display, &pointer_x, &pointer_y,
                                  &pointer_buttons, 2);
+            else
+                run_settings_page(&display, &pointer_x, &pointer_y,
+                                  &pointer_buttons);
             redraw = 1;
         }
 
@@ -1553,43 +1745,57 @@ void heart_desktop_run(void)
             if ((buttons & HEARTOS_MOUSE_BUTTON_LEFT) &&
                 !(pointer_buttons & HEARTOS_MOUSE_BUTTON_LEFT))
             {
-                if (pointer_y >= 148 && pointer_y < 250 && pointer_x < 210)
+                const int tile = desktop_tile_at(&display,
+                                                  pointer_x, pointer_y);
+                if (tile == 0)
                 {
-                    selection = 0;
+                    selection = tile;
                     run_file_browser(&display, &pointer_x, &pointer_y,
                                      &pointer_buttons, 0);
                     redraw = 1;
                 }
-                else if (pointer_y >= 270 && pointer_y < 378 && pointer_x < 220)
+                else if (tile == 1)
                 {
-                    selection = 1;
+                    selection = tile;
                     run_file_browser(&display, &pointer_x, &pointer_y,
                                      &pointer_buttons, 1);
                     redraw = 1;
                 }
-                else if (pointer_y >= 392 && pointer_y < 500 &&
-                         pointer_x < 220)
+                else if (tile == 2)
                 {
-                    selection = 2;
+                    selection = tile;
                     run_file_browser(&display, &pointer_x, &pointer_y,
                                      &pointer_buttons, 2);
                     redraw = 1;
                 }
-                else if (pointer_y > display.height - 140 && pointer_x < 270)
+                else if (tile == 3)
+                {
+                    selection = tile;
+                    run_settings_page(&display, &pointer_x, &pointer_y,
+                                      &pointer_buttons);
+                    redraw = 1;
+                }
+                else if (pointer_y >= display.height - 116 &&
+                         pointer_y < display.height - 74 &&
+                         pointer_x >= 160 && pointer_x < 270)
                 {
                     selection = 0;
                     run_file_browser(&display, &pointer_x, &pointer_y,
                                      &pointer_buttons, 0);
                     redraw = 1;
                 }
-                else if (pointer_y > display.height - 140 && pointer_x < 380)
+                else if (pointer_y >= display.height - 116 &&
+                         pointer_y < display.height - 74 &&
+                         pointer_x >= 270 && pointer_x < 390)
                 {
                     selection = 1;
                     run_file_browser(&display, &pointer_x, &pointer_y,
                                      &pointer_buttons, 1);
                     redraw = 1;
                 }
-                else if (pointer_y > display.height - 140 && pointer_x < 520)
+                else if (pointer_y >= display.height - 116 &&
+                         pointer_y < display.height - 74 &&
+                         pointer_x >= 390 && pointer_x < 520)
                 {
                     selection = 2;
                     run_file_browser(&display, &pointer_x, &pointer_y,

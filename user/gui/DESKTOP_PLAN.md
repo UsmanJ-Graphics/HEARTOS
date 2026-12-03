@@ -59,9 +59,11 @@ those limits clear.
    redraws only the dock band, and the event loop continues to accept input
    while it runs. Terminal edits redraw only the input row, while submitted
    commands and output scrolling redraw only the Terminal window. The live
-   prompt has a separated, shaded input row and aligned caret. Broader window
-   transitions, settings, and visual refinement remain after further QEMU
-   cost and responsiveness checks.
+   prompt has a separated, shaded input row and uses the renderer's actual
+   12-pixel cell width. The desktop now has a Settings page with a session-only
+   dock-motion toggle and live display metrics. Lightweight open/close
+   transitions and broader visual refinement remain after further QEMU cost
+   and responsiveness checks.
 
 ## First desktop acceptance checks
 
