@@ -119,10 +119,22 @@ def main() -> None:
     call_import("ExitProcess")
     emit(b"\x0F\x0B")
 
-    failure = len(code)
-    emit(b"\xB9\x01\x00\x00\x00")           # exit code = 1
-    call_import("ExitProcess")
-    emit(b"\x0F\x0B")
+    failure_codes = {
+        "alloc_failed": 1,
+        "not_zeroed": 2,
+        "free_failed": 3,
+        "open_failed": 4,
+        "read_failed": 5,
+        "short_read": 6,
+        "wrong_data": 7,
+        "close_failed": 8,
+    }
+    failure_offsets = {}
+    for label, exit_code in failure_codes.items():
+        failure_offsets[label] = len(code)
+        emit(b"\xB9" + struct.pack("<I", exit_code))
+        call_import("ExitProcess")
+        emit(b"\x0F\x0B")
     message_rva = 0x1000 + len(code)
     code.extend(message)
     path_rva = 0x1000 + len(code)
@@ -136,9 +148,8 @@ def main() -> None:
         struct.pack_into("<i", code, instruction + displacement_offset,
                          displacement)
 
-    for label in ("alloc_failed", "not_zeroed", "free_failed", "open_failed",
-                  "read_failed", "short_read", "wrong_data", "close_failed"):
-        patch_rel32(branches[label], 2, 6, 0x1000 + failure)
+    for label, target in failure_offsets.items():
+        patch_rel32(branches[label], 2, 6, 0x1000 + target)
     patch_rel32(lea_message, 3, 7, message_rva)
     patch_rel32(lea_path, 3, 7, path_rva)
 
