@@ -29,6 +29,47 @@ int main()
         return 1;
     }
 
+    std::memcpy(import.name, "VirtualAlloc", 13);
+    if (!Process::WinAPI::resolve_import(module, import, 0x50000000,
+                                         &address) ||
+        address != 0x50000000 + Process::WinAPI::VIRTUAL_ALLOC_OFFSET)
+    {
+        std::fputs("FAIL: resolve bounded VirtualAlloc import\n", stderr);
+        return 1;
+    }
+    std::memcpy(import.name, "VirtualFree", 12);
+    if (!Process::WinAPI::resolve_import(module, import, 0x50000000,
+                                         &address) ||
+        address != 0x50000000 + Process::WinAPI::VIRTUAL_FREE_OFFSET)
+    {
+        std::fputs("FAIL: resolve bounded VirtualFree import\n", stderr);
+        return 1;
+    }
+    std::memcpy(import.name, "GetProcessHeap", 15);
+    if (!Process::WinAPI::resolve_import(module, import, 0x50000000,
+                                         &address) ||
+        address != 0x50000000 + Process::WinAPI::GET_PROCESS_HEAP_OFFSET)
+    {
+        std::fputs("FAIL: resolve bounded GetProcessHeap import\n", stderr);
+        return 1;
+    }
+    std::memcpy(import.name, "HeapAlloc", 10);
+    if (!Process::WinAPI::resolve_import(module, import, 0x50000000,
+                                         &address) ||
+        address != 0x50000000 + Process::WinAPI::HEAP_ALLOC_OFFSET)
+    {
+        std::fputs("FAIL: resolve bounded HeapAlloc import\n", stderr);
+        return 1;
+    }
+    std::memcpy(import.name, "HeapFree", 9);
+    if (!Process::WinAPI::resolve_import(module, import, 0x50000000,
+                                         &address) ||
+        address != 0x50000000 + Process::WinAPI::HEAP_FREE_OFFSET)
+    {
+        std::fputs("FAIL: resolve bounded HeapFree import\n", stderr);
+        return 1;
+    }
+
     std::memcpy(import.name, "CreateFileW", 12);
     if (Process::WinAPI::resolve_import(module, import, 0x50000000,
                                         &address, &error) ||
@@ -66,6 +107,23 @@ int main()
         page[Process::WinAPI::WRITE_FILE_OFFSET + 15] != 0xCD ||
         page[Process::WinAPI::WRITE_FILE_OFFSET + 16] != 0x80 ||
         page[Process::WinAPI::GET_LAST_ERROR_OFFSET] != 0x31 ||
+        page[Process::WinAPI::VIRTUAL_ALLOC_OFFSET] != 0x48 ||
+        page[Process::WinAPI::VIRTUAL_ALLOC_OFFSET + 23] != 0x48 ||
+        page[Process::WinAPI::VIRTUAL_ALLOC_OFFSET + 30] != 0xCD ||
+        page[Process::WinAPI::VIRTUAL_ALLOC_OFFSET + 31] != 0x80 ||
+        page[Process::WinAPI::VIRTUAL_FREE_OFFSET] != 0x48 ||
+        page[Process::WinAPI::VIRTUAL_FREE_OFFSET + 4] != 0x1A ||
+        page[Process::WinAPI::VIRTUAL_FREE_OFFSET + 13] != 0x11 ||
+        page[Process::WinAPI::VIRTUAL_FREE_OFFSET + 22] != 0xCD ||
+        page[Process::WinAPI::VIRTUAL_FREE_OFFSET + 23] != 0x80 ||
+        page[Process::WinAPI::GET_PROCESS_HEAP_OFFSET] != 0xB8 ||
+        page[Process::WinAPI::HEAP_ALLOC_OFFSET] != 0x83 ||
+        page[Process::WinAPI::HEAP_ALLOC_OFFSET + 17] != 0xB8 ||
+        page[Process::WinAPI::HEAP_ALLOC_OFFSET + 22] != 0xCD ||
+        page[Process::WinAPI::HEAP_ALLOC_OFFSET + 23] != 0x80 ||
+        page[Process::WinAPI::HEAP_FREE_OFFSET] != 0x83 ||
+        page[Process::WinAPI::HEAP_FREE_OFFSET + 12] != 0xB8 ||
+        page[Process::WinAPI::HEAP_FREE_OFFSET + 17] != 0xCD ||
         page[Process::WinAPI::RETURN_TO_EXIT_OFFSET] != 0x89 ||
         page[Process::WinAPI::RETURN_TO_EXIT_OFFSET + 2] != 0xE9 ||
         page[Process::WinAPI::RETURN_TO_EXIT_OFFSET + 3] != 0xA9 ||
@@ -75,6 +133,6 @@ int main()
         return 1;
     }
 
-    std::puts("PASS: bounded KERNEL32 console and process-exit import shim");
+    std::puts("PASS: bounded KERNEL32 console, process, and memory API stubs");
     return 0;
 }

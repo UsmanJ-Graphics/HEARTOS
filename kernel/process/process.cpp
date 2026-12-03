@@ -13,6 +13,9 @@
 namespace
 {
     constexpr size_t MAX_PROCESS_FILE_DESCRIPTORS = 8;
+    constexpr size_t MAX_USER_ALLOCATIONS = 64;
+    constexpr size_t USER_HEAP_MAX_PAGES = 4096;
+    constexpr uint64_t USER_HEAP_BASE = 0x7000000000ULL;
     constexpr int32_t EBADF_VALUE = -9;
     constexpr int32_t ESRCH_VALUE = -3;
 
@@ -20,6 +23,13 @@ namespace
     {
         bool used;
         VFS::Handle handle;
+    };
+
+    struct UserAllocation
+    {
+        uint64_t base;
+        uint32_t page_count;
+        bool used;
     };
 
     struct ProcessControlBlock
@@ -42,6 +52,7 @@ namespace
         IPC::MessageQueue mailbox;
         ProcessFileDescriptor file_descriptors[
             MAX_PROCESS_FILE_DESCRIPTORS];
+        UserAllocation user_allocations[MAX_USER_ALLOCATIONS];
     };
 
     constexpr uint64_t USER_CODE_ADDRESS = 0x4000000000ULL;
@@ -171,6 +182,56 @@ namespace
         restore_interrupts(flags);
     }
 
+    static bool release_user_allocation(Memory::Virtual::AddressSpace* space,
+                                        UserAllocation* allocation)
+    {
+        if (!space || !allocation || !allocation->used ||
+            allocation->page_count == 0)
+            return false;
+
+        for (uint32_t page = 0; page < allocation->page_count; ++page)
+        {
+            uint64_t ignored_physical = 0;
+            if (!Memory::Virtual::translate_user_in_address_space(
+                    space, allocation->base +
+                        static_cast<uint64_t>(page) *
+                            Memory::Virtual::PAGE_SIZE,
+                    &ignored_physical, true))
+                return false;
+        }
+        for (uint32_t page = 0; page < allocation->page_count; ++page)
+        {
+            const uint64_t address = allocation->base +
+                static_cast<uint64_t>(page) * Memory::Virtual::PAGE_SIZE;
+            uint64_t physical = 0;
+            if (!Memory::Virtual::translate_user_in_address_space(
+                    space, address, &physical, true) ||
+                !Memory::Virtual::unmap_user_page(space, address) ||
+                !Memory::Physical::free_page(physical &
+                    ~(Memory::Virtual::PAGE_SIZE - 1)))
+                return false;
+        }
+        *allocation = {};
+        return true;
+    }
+
+    static bool release_process_user_allocations(ProcessControlBlock* process)
+    {
+        if (!process || !process->address_space_root)
+            return false;
+        Memory::Virtual::AddressSpace space = {
+            process->address_space_root
+        };
+        for (size_t index = 0; index < MAX_USER_ALLOCATIONS; ++index)
+        {
+            UserAllocation& allocation = process->user_allocations[index];
+            if (allocation.used && !release_user_allocation(&space,
+                                                            &allocation))
+                return false;
+        }
+        return true;
+    }
+
     static void clear_process(ProcessControlBlock* process)
     {
         close_process_files(process);
@@ -190,6 +251,8 @@ namespace
         process->user_stack_top = 0;
         process->wait_claimed = false;
         process->mailbox.reset();
+        for (size_t index = 0; index < MAX_USER_ALLOCATIONS; ++index)
+            process->user_allocations[index] = {};
     }
 
     static ProcessControlBlock* find_process(uint64_t process_id)
@@ -895,6 +958,142 @@ namespace Process
         return ticks;
     }
 
+    uint64_t allocate_user_memory(size_t size)
+    {
+        constexpr size_t PAGE_SIZE = Memory::Virtual::PAGE_SIZE;
+        if (!process_table_initialized || size == 0 ||
+            size > USER_HEAP_MAX_PAGES * PAGE_SIZE ||
+            size > SIZE_MAX - (PAGE_SIZE - 1))
+            return 0;
+        const size_t page_count = (size + PAGE_SIZE - 1) / PAGE_SIZE;
+        const uint64_t flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(
+            Scheduler::current_process_id());
+        if (!process || !process->user_mode ||
+            !process->untrusted_application ||
+            process->state == State::Exited ||
+            Memory::Virtual::active_root() !=
+                process->address_space_root ||
+            page_count > USER_HEAP_MAX_PAGES)
+        {
+            restore_interrupts(flags);
+            return 0;
+        }
+
+        UserAllocation* allocation = nullptr;
+        for (size_t index = 0; index < MAX_USER_ALLOCATIONS; ++index)
+        {
+            if (!process->user_allocations[index].used)
+            {
+                allocation = &process->user_allocations[index];
+                break;
+            }
+        }
+        if (!allocation)
+        {
+            restore_interrupts(flags);
+            return 0;
+        }
+
+        Memory::Virtual::AddressSpace space = {
+            process->address_space_root
+        };
+        size_t first_page = USER_HEAP_MAX_PAGES;
+        for (size_t candidate = 0;
+             candidate + page_count <= USER_HEAP_MAX_PAGES; ++candidate)
+        {
+            size_t page = 0;
+            while (page < page_count)
+            {
+                uint64_t ignored_physical = 0;
+                const uint64_t address = USER_HEAP_BASE +
+                    (candidate + page) * PAGE_SIZE;
+                if (Memory::Virtual::translate_user_in_address_space(
+                        &space, address, &ignored_physical, false))
+                    break;
+                ++page;
+            }
+            if (page == page_count)
+            {
+                first_page = candidate;
+                break;
+            }
+            candidate += page;
+        }
+        if (first_page == USER_HEAP_MAX_PAGES)
+        {
+            restore_interrupts(flags);
+            return 0;
+        }
+
+        const uint64_t base = USER_HEAP_BASE + first_page * PAGE_SIZE;
+        size_t mapped = 0;
+        for (; mapped < page_count; ++mapped)
+        {
+            const uint64_t physical = Memory::Physical::allocate_page();
+            if (!physical || !Memory::Virtual::map_user_page(
+                    &space, base + mapped * PAGE_SIZE, physical, true))
+            {
+                if (physical)
+                    Memory::Physical::free_page(physical);
+                break;
+            }
+        }
+        if (mapped != page_count)
+        {
+            while (mapped != 0)
+            {
+                --mapped;
+                const uint64_t address = base + mapped * PAGE_SIZE;
+                uint64_t physical = 0;
+                if (Memory::Virtual::translate_user_in_address_space(
+                        &space, address, &physical, true) &&
+                    Memory::Virtual::unmap_user_page(&space, address))
+                    Memory::Physical::free_page(
+                        physical & ~(PAGE_SIZE - 1));
+            }
+            restore_interrupts(flags);
+            return 0;
+        }
+
+        *allocation = {base, static_cast<uint32_t>(page_count), true};
+        restore_interrupts(flags);
+        return base;
+    }
+
+    bool free_user_memory(uint64_t base)
+    {
+        if (!process_table_initialized || base == 0)
+            return false;
+        const uint64_t flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(
+            Scheduler::current_process_id());
+        if (!process || !process->user_mode ||
+            !process->untrusted_application ||
+            process->state == State::Exited ||
+            Memory::Virtual::active_root() != process->address_space_root)
+        {
+            restore_interrupts(flags);
+            return false;
+        }
+        Memory::Virtual::AddressSpace space = {
+            process->address_space_root
+        };
+        for (size_t index = 0; index < MAX_USER_ALLOCATIONS; ++index)
+        {
+            UserAllocation& allocation = process->user_allocations[index];
+            if (allocation.used && allocation.base == base)
+            {
+                const bool released = release_user_allocation(&space,
+                                                               &allocation);
+                restore_interrupts(flags);
+                return released;
+            }
+        }
+        restore_interrupts(flags);
+        return false;
+    }
+
     bool get_info(uint64_t process_id, ProcessInfo* info)
     {
         if (!process_table_initialized || !process_id || !info)
@@ -982,6 +1181,16 @@ namespace Process
 
         if (thread_id == 0)
             status = process->exit_code;
+
+        if (!release_process_user_allocations(process))
+        {
+            process->main_thread_id = 0;
+            process->exit_code = status;
+            process->state = State::Exited;
+            process->wait_claimed = false;
+            restore_interrupts(finish_flags);
+            return false;
+        }
 
         if (address_space_root)
         {

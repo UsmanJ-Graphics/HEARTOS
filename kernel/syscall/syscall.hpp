@@ -51,6 +51,9 @@ namespace Syscall
     constexpr uint64_t GUI_SET_POINTER = HEARTOS_SYSCALL_GUI_SET_POINTER;
     constexpr uint64_t GUI_BLIT_ROW = HEARTOS_SYSCALL_GUI_BLIT_ROW;
     constexpr uint64_t GUI_SET_VIEWPORT = HEARTOS_SYSCALL_GUI_SET_VIEWPORT;
+    constexpr uint64_t USER_MEMORY_ALLOCATE =
+        HEARTOS_SYSCALL_USER_MEMORY_ALLOCATE;
+    constexpr uint64_t USER_MEMORY_FREE = HEARTOS_SYSCALL_USER_MEMORY_FREE;
     constexpr uint64_t TEST_COMPLETE = 0xFFFFFFFFFFFFFFFEULL;
 
     void reset_user_round_trip_test();

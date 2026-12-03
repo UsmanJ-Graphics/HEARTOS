@@ -76,5 +76,8 @@ namespace Process
     void record_current_cpu_tick();
     uint64_t current_cpu_ticks();
     Security::CapabilitySet current_capabilities();
+    /* Bounded private RW pages for untrusted applications; free by base. */
+    uint64_t allocate_user_memory(size_t size);
+    bool free_user_memory(uint64_t base);
     bool self_test();
 }

@@ -15,6 +15,11 @@ namespace WinAPI
     constexpr uint32_t GET_LAST_ERROR_OFFSET = 0x160;
     constexpr uint32_t WRITE_FILE_OFFSET = 0x180;
     constexpr uint32_t WRITE_CONSOLE_A_OFFSET = 0x180;
+    constexpr uint32_t VIRTUAL_ALLOC_OFFSET = 0x1C0;
+    constexpr uint32_t VIRTUAL_FREE_OFFSET = 0x200;
+    constexpr uint32_t GET_PROCESS_HEAP_OFFSET = 0x240;
+    constexpr uint32_t HEAP_ALLOC_OFFSET = 0x260;
+    constexpr uint32_t HEAP_FREE_OFFSET = 0x2C0;
     constexpr uint32_t RETURN_TO_EXIT_OFFSET = 0x150;
 
     enum class Error : uint8_t

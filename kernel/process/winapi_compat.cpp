@@ -68,6 +68,16 @@ namespace WinAPI
             offset = WRITE_CONSOLE_A_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetLastError"))
             offset = GET_LAST_ERROR_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "VirtualAlloc"))
+            offset = VIRTUAL_ALLOC_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "VirtualFree"))
+            offset = VIRTUAL_FREE_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "GetProcessHeap"))
+            offset = GET_PROCESS_HEAP_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "HeapAlloc"))
+            offset = HEAP_ALLOC_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "HeapFree"))
+            offset = HEAP_FREE_OFFSET;
         else
         {
             if (error)
@@ -125,6 +135,65 @@ namespace WinAPI
         static const uint8_t get_last_error[] = {
             0x31, 0xC0, 0xC3                          // xor eax,eax; ret
         };
+        /* VirtualAlloc(NULL, size, MEM_RESERVE|MEM_COMMIT, PAGE_READWRITE). */
+        static const uint8_t virtual_alloc[] = {
+            0x48, 0x85, 0xC9,                         // test rcx,rcx
+            0x75, 0x1C,                               // jne .failure
+            0x41, 0x81, 0xF8, 0x00, 0x30, 0x00, 0x00,// cmp r8d,0x3000
+            0x75, 0x13,                               // jne .failure
+            0x41, 0x83, 0xF9, 0x04,                   // cmp r9d,4
+            0x75, 0x0D,                               // jne .failure
+            0x48, 0x89, 0xD7,                         // mov rdi,rdx
+            0x48, 0xC7, 0xC0, 0x25, 0x00, 0x00, 0x00,// mov rax,ALLOC
+            0xCD, 0x80,                               // int 0x80
+            0xC3,                                     // ret
+            0x31, 0xC0, 0xC3                         // .failure
+        };
+        /* VirtualFree(base, 0, MEM_RELEASE). */
+        static const uint8_t virtual_free[] = {
+            0x48, 0x85, 0xD2,                         // test rdx,rdx
+            0x75, 0x1A,                               // jne .failure
+            0x41, 0x81, 0xF8, 0x00, 0x80, 0x00, 0x00,// cmp r8d,0x8000
+            0x75, 0x11,                               // jne .failure
+            0x48, 0x89, 0xCF,                         // mov rdi,rcx
+            0xB8, 0x26, 0x00, 0x00, 0x00,             // mov eax,FREE
+            0xCD, 0x80,                               // int 0x80
+            0x48, 0x85, 0xC0,                         // test rax,rax
+            0x0F, 0x95, 0xC0,                         // setne al
+            0xC3,                                     // ret
+            0x31, 0xC0, 0xC3                         // .failure
+        };
+        /* A single process-private heap handle; all returned pages are zeroed. */
+        static const uint8_t get_process_heap[] = {
+            0xB8, 0x01, 0x00, 0x00, 0x00,             // mov eax,1
+            0xC3                                      // ret
+        };
+        /* HeapAlloc(handle=1, flags=0|HEAP_ZERO_MEMORY, size). */
+        static const uint8_t heap_alloc[] = {
+            0x83, 0xF9, 0x01,                         // cmp ecx,1
+            0x75, 0x14,                               // jne .failure
+            0x85, 0xD2,                               // test edx,edx
+            0x74, 0x05,                               // jz .allocate
+            0x83, 0xFA, 0x08,                         // cmp edx,8
+            0x75, 0x0B,                               // jne .failure
+            0x4C, 0x89, 0xC7,                         // .allocate: mov rdi,r8
+            0xB8, 0x25, 0x00, 0x00, 0x00,             // mov eax,ALLOC
+            0xCD, 0x80,                               // int 0x80
+            0xC3,                                     // ret
+            0x31, 0xC0, 0xC3                         // .failure
+        };
+        /* HeapFree(handle=1, flags=0, allocation). */
+        static const uint8_t heap_free[] = {
+            0x83, 0xF9, 0x01,                         // cmp ecx,1
+            0x75, 0x0F,                               // jne .failure
+            0x85, 0xD2,                               // test edx,edx
+            0x75, 0x0B,                               // jne .failure
+            0x4C, 0x89, 0xC7,                         // mov rdi,r8
+            0xB8, 0x26, 0x00, 0x00, 0x00,             // mov eax,FREE
+            0xCD, 0x80,                               // int 0x80
+            0xC3,                                     // ret
+            0x31, 0xC0, 0xC3                         // .failure
+        };
         /* PE entrypoint return trampoline forwards EAX to ExitProcess. */
         static const uint8_t return_to_exit[] = {
             0x89, 0xC1,                               // mov ecx, eax
@@ -139,6 +208,16 @@ namespace WinAPI
                   sizeof(write_console));
         copy_code(page, GET_LAST_ERROR_OFFSET, get_last_error,
                   sizeof(get_last_error));
+        copy_code(page, VIRTUAL_ALLOC_OFFSET, virtual_alloc,
+                  sizeof(virtual_alloc));
+        copy_code(page, VIRTUAL_FREE_OFFSET, virtual_free,
+                  sizeof(virtual_free));
+        copy_code(page, GET_PROCESS_HEAP_OFFSET, get_process_heap,
+                  sizeof(get_process_heap));
+        copy_code(page, HEAP_ALLOC_OFFSET, heap_alloc,
+                  sizeof(heap_alloc));
+        copy_code(page, HEAP_FREE_OFFSET, heap_free,
+                  sizeof(heap_free));
         copy_code(page, RETURN_TO_EXIT_OFFSET, return_to_exit,
                   sizeof(return_to_exit));
         return true;

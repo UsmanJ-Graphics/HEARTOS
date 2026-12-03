@@ -73,18 +73,17 @@ address space through `wait_for_process`; the built-in HeartShell is not marked
 as an application and remains available for status, records, and recovery.
 `Hrun` reports `Program stopped by Heart protection.` for this exit status.
 
-The PE32+ loader foundation validates bounded AMD64 executable headers and
-section layouts, including entry-point placement, image bounds, overlap, and
-writable/executable section rejection. It reads bounded DLL import names,
-function names or ordinals, and IAT locations. It can materialize the file into
-an RVA-layout image buffer and apply validated DIR64 base relocations. These
-helpers do not create a HeartOS process. HeartOS does not yet resolve DLL
-imports, provide the Windows x64 startup contract, or implement Win32 APIs;
-those pieces are required before Windows application execution is claimed.
+The PE32+ loader validates bounded AMD64 executable headers, sections, imports,
+and DIR64 relocations; it maps supported images into a ring-3 process, builds a
+Windows-style entry stack, and waits for process exit. Relocatable images can
+use a bounded search for a free 64 KiB-aligned image base.
 
-The Win64 import shim currently defines `KERNEL32.dll` stubs for
-`ExitProcess`, `GetStdHandle`, `WriteFile`, `WriteConsoleA`, and `GetLastError`.
-The console-output stubs call the existing HeartOS `WRITE` syscall, and the
-process-exit stub calls `EXIT`. PE image materialization can patch supported
-IAT entries to the stub page, but the PE process launcher does not yet map the
-image or stub page into a child process. CRT or GUI imports are unsupported.
+The current `KERNEL32.dll` shim supports `ExitProcess`, `GetStdHandle`,
+`WriteFile`, `WriteConsoleA`, `GetLastError`, `VirtualAlloc`, `VirtualFree`,
+`GetProcessHeap`, `HeapAlloc`, and `HeapFree`. The memory bridge supports only
+read/write committed allocations, a single process heap handle, up to 16 MiB
+per allocation, page-granularity heap blocks, and release of whole allocations
+by their original base address. Allocation pages are zeroed and reclaimed on
+process exit. This is a narrow compatibility slice: DLL loading, CRT imports,
+threads, file APIs, GUI APIs, graphics, and most Win32 behavior remain
+unsupported, so this does not imply broad Windows application compatibility.
