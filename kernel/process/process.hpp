@@ -73,6 +73,8 @@ namespace Process
     int32_t seek_file(uint32_t descriptor, size_t offset);
     int32_t close_file(uint32_t descriptor);
     uint64_t current_id();
+    void record_current_cpu_tick();
+    uint64_t current_cpu_ticks();
     Security::CapabilitySet current_capabilities();
     bool self_test();
 }

@@ -48,6 +48,13 @@ returns the number copied, zero when history is empty, `-22` for an invalid
 capacity, or a negative errno-style error for a failed read/copy. The `Hrecords`
 shell command displays this read-only history. Entries exist only in memory,
 the oldest are overwritten after 32 events, and they reset at boot.
+`GET_CAPABILITIES` (number `25`) returns the calling process's kernel-assigned
+capability bitmask in `RAX`. `HEARTOS_CAPABILITY_LAUNCH_PROGRAM` and
+`HEARTOS_CAPABILITY_MUTATE_TEST_DISK` identify the launch and guarded-disk
+permissions. The read-only `Hcaps` shell command displays these bits. The
+interactive shell receives both; ELF-launched applications receive neither.
+`Hconfig user` changes only the shell's displayed session name and does not
+authenticate a user or change capabilities.
 `OPEN_FILE` (number `7`) takes a NUL-terminated absolute path in `RDI` and open
 flags in `RSI`, returning a process-local descriptor in `RAX`. The flags are
 `HEARTOS_FILE_OPEN_READ`, `HEARTOS_FILE_OPEN_WRITE`,

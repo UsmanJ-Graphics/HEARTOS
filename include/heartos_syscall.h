@@ -25,6 +25,11 @@
 #define HEARTOS_SYSCALL_RUN_PROGRAM 22
 #define HEARTOS_SYSCALL_GET_TELEMETRY 23
 #define HEARTOS_SYSCALL_GET_HEART_RECORDS 24
+#define HEARTOS_SYSCALL_GET_CAPABILITIES 25
+
+/* Kernel-assigned capability bits returned by GET_CAPABILITIES. */
+#define HEARTOS_CAPABILITY_LAUNCH_PROGRAM (1u << 0)
+#define HEARTOS_CAPABILITY_MUTATE_TEST_DISK (1u << 1)
 
 /* Program exit status returned when Heart protection stops an app. */
 #define HEARTOS_EXIT_PROTECT_TERMINATED (-125)

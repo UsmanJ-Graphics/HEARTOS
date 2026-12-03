@@ -35,6 +35,7 @@ namespace
         bool user_mode;
         bool untrusted_application;
         Security::CapabilitySet capabilities;
+        uint64_t cpu_ticks;
         uint64_t user_entry;
         uint64_t user_stack_top;
         bool wait_claimed;
@@ -184,6 +185,7 @@ namespace
         process->user_mode = false;
         process->untrusted_application = false;
         process->capabilities = Security::NO_CAPABILITIES;
+        process->cpu_ticks = 0;
         process->user_entry = 0;
         process->user_stack_top = 0;
         process->wait_claimed = false;
@@ -857,6 +859,32 @@ namespace Process
             ? process->capabilities : Security::NO_CAPABILITIES;
         restore_interrupts(flags);
         return capabilities;
+    }
+
+    void record_current_cpu_tick()
+    {
+        const uint64_t process_id = Scheduler::current_process_id();
+        if (!process_table_initialized || !process_id)
+            return;
+
+        ProcessControlBlock* const process = find_process(process_id);
+        if (process && process->user_mode && process->state != State::Exited)
+            ++process->cpu_ticks;
+    }
+
+    uint64_t current_cpu_ticks()
+    {
+        const uint64_t process_id = Scheduler::current_process_id();
+        if (!process_table_initialized || !process_id)
+            return 0;
+
+        const uint64_t flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(process_id);
+        const uint64_t ticks = process && process->user_mode &&
+                               process->state != State::Exited
+            ? process->cpu_ticks : 0;
+        restore_interrupts(flags);
+        return ticks;
     }
 
     bool get_info(uint64_t process_id, ProcessInfo* info)

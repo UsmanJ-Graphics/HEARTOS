@@ -24,6 +24,8 @@ namespace
 {
     static_assert(sizeof(HeartOSHeartRecord) == 32,
                   "Heart record syscall ABI size changed");
+    static_assert(sizeof(HeartOSTelemetrySnapshot) == 72,
+                  "Telemetry snapshot ABI size changed");
 
     constexpr uint64_t ENOSYS_VALUE = static_cast<uint64_t>(-38);
     constexpr uint64_t EFAULT_VALUE = static_cast<uint64_t>(-14);
@@ -196,6 +198,12 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         return 0;
     }
 
+    if (number == Syscall::GET_CAPABILITIES)
+    {
+        number = Process::current_capabilities();
+        return 0;
+    }
+
     if (number == Syscall::GET_TELEMETRY)
     {
         if (!argument1 || !Memory::Virtual::user_range_writable(
@@ -213,6 +221,7 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
             cpu_ticks.idle,
             cpu_ticks.kernel,
             cpu_ticks.process,
+            Process::current_cpu_ticks(),
             Memory::Physical::available_pages(),
             Process::active_count(),
             static_cast<uint32_t>(Heart::current_state()),
@@ -723,6 +732,10 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
             failures |= 1ULL << 9;
         if (interrupt_frame[-10] != ESRCH_VALUE)
             failures |= 1ULL << 10;
+        if (interrupt_frame[-5] != EFAULT_VALUE)
+            failures |= 1ULL << 11;
+        if (interrupt_frame[-11] != EFAULT_VALUE)
+            failures |= 1ULL << 12;
         user_test_failure_mask = failures;
         user_test_valid = failures == 0;
         /* Always leave ring 3 cleanly; report failed assertions to the caller. */

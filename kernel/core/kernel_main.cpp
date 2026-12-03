@@ -70,6 +70,19 @@ namespace
     {
         Shell::run();
     }
+
+    static void log_boot_diagnostic_summary()
+    {
+        const unsigned long long boot_errors = Log::error_count();
+        const unsigned long long boot_warnings = Log::warning_count();
+        Log::info("Boot diagnostic summary:");
+        Log::hex("Boot errors", boot_errors);
+        Log::hex("Boot warnings", boot_warnings);
+        if (boot_errors == 0)
+            Log::info("Boot completed without recorded errors.");
+        else
+            Log::info("Boot completed with recorded errors; review earlier diagnostics.");
+    }
 }
 
 extern "C" void kmain(HeartOSBootInfo* boot)
@@ -402,9 +415,9 @@ extern "C" void kmain(HeartOSBootInfo* boot)
         const bool ring3_test_passed = user_mapping_test_passed &&
             Cpu::scheduled_ring3_syscall_self_test();
         if (ring3_test_passed)
-            Log::info("Scheduled ring-3 syscall/IPC validation self-test passed.");
+            Log::info("Scheduled ring-3 syscall/IPC fault-injection self-test passed.");
         else
-            Log::error("Scheduled ring-3 syscall/IPC validation self-test failed.");
+            Log::error("Scheduled ring-3 syscall/IPC fault-injection self-test failed.");
 
         const uint64_t pages_before_context_test =
             Memory::Physical::available_pages();
@@ -981,6 +994,7 @@ extern "C" void kmain(HeartOSBootInfo* boot)
         if (UserShell::launch())
         {
             Log::info("Starting HeartOS user shell in ring 3.");
+            log_boot_diagnostic_summary();
             Scheduler::run_forever();
         }
 
@@ -992,6 +1006,7 @@ extern "C" void kmain(HeartOSBootInfo* boot)
         if (Scheduler::create_kernel_thread(shell_thread_entry, nullptr))
         {
             Log::info("Starting HeartOS shell under round-robin scheduling.");
+            log_boot_diagnostic_summary();
             Scheduler::run_forever();
         }
         else
@@ -1001,5 +1016,6 @@ extern "C" void kmain(HeartOSBootInfo* boot)
     }
 
     Log::info("Entering HeartOS command shell.");
+    log_boot_diagnostic_summary();
     Shell::run();
 }

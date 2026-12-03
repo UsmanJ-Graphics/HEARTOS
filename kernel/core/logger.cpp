@@ -4,6 +4,9 @@
 
 namespace
 {
+    volatile unsigned long long warning_total = 0;
+    volatile unsigned long long error_total = 0;
+
     static void both(const char* s)
     {
         VGA::write(s);
@@ -15,6 +18,8 @@ namespace Log
 {
     void init(const HeartOSBootInfo* boot)
     {
+        __atomic_store_n(&warning_total, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&error_total, 0, __ATOMIC_RELAXED);
         Serial::write("[BOOT] HeartKernel reached logger init.\n");
         VGA::init(boot);
         both("[INFO] HeartKernel logging initialized.\n");
@@ -29,6 +34,7 @@ namespace Log
 
     void warn(const char* s)
     {
+        __atomic_add_fetch(&warning_total, 1, __ATOMIC_RELAXED);
         both("[WARN] ");
         both(s);
         both("\n");
@@ -36,9 +42,20 @@ namespace Log
 
     void error(const char* s)
     {
+        __atomic_add_fetch(&error_total, 1, __ATOMIC_RELAXED);
         both("[ERROR] ");
         both(s);
         both("\n");
+    }
+
+    unsigned long long warning_count()
+    {
+        return __atomic_load_n(&warning_total, __ATOMIC_RELAXED);
+    }
+
+    unsigned long long error_count()
+    {
+        return __atomic_load_n(&error_total, __ATOMIC_RELAXED);
     }
 
     void hex(const char* label, unsigned long long value)

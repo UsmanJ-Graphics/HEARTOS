@@ -233,8 +233,10 @@ extern "C" uint64_t __attribute__((sysv_abi))
         if (irq == 0)
         {
             pit_tick_count = pit_tick_count + 1;
-            Telemetry::record_cpu_tick(
-                Scheduler::is_idle(), Scheduler::current_process_id() != 0);
+            const uint64_t process_id = Scheduler::current_process_id();
+            Telemetry::record_cpu_tick(Scheduler::is_idle(), process_id != 0);
+            if (process_id != 0)
+                Process::record_current_cpu_tick();
             if (pit_tick_count % 100 == 0)
             {
                 Heart::Instincts::observe_free_pages(

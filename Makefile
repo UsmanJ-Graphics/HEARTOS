@@ -31,7 +31,7 @@ UEFI_USB_IMAGE:=$(BUILD)/heartos-uefi-usb.img
 AHCI_TEST_DISK:=$(BUILD)/heartos-ahci-test.img
 AHCI_LAUNCHER_DISK:=$(BUILD)/heartos-launcher-test.img
 
-.PHONY: all bios uefi usb-image run run-vga run-uefi clean check prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-shell-path test-elf64-disk test-valve-manager test-heart-state-machine test-heart-instincts test-heart-ai test-heart-ai-training train-heart-ai test-cpu-accounting
+.PHONY: all bios uefi usb-image run run-vga run-uefi clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-shell-path test-elf64-disk test-valve-manager test-heart-state-machine test-heart-instincts test-heart-ai test-heart-ai-training train-heart-ai test-cpu-accounting test-reproducible-fixtures
 
 all: bios uefi
 
@@ -278,6 +278,25 @@ $(BUILD)/cpu_accounting_host_test: tests/cpu_accounting_host_test.cpp kernel/tel
 
 test-cpu-accounting: $(BUILD)/cpu_accounting_host_test
 	$(BUILD)/cpu_accounting_host_test
+
+test-reproducible-fixtures:
+	$(PYTHON) tests/reproducible_fixture_test.py
+
+# Run the existing host regression checks serially. Several filesystem checks
+# use disposable disk images under build/, so keep their execution ordered.
+test:
+	$(MAKE) test-filesystem
+	$(MAKE) test-fat32-copy
+	$(MAKE) test-elf64
+	$(MAKE) test-shell-path
+	$(MAKE) test-elf64-disk
+	$(MAKE) test-valve-manager
+	$(MAKE) test-heart-state-machine
+	$(MAKE) test-heart-instincts
+	$(MAKE) test-heart-ai
+	$(MAKE) test-heart-ai-training
+	$(MAKE) test-cpu-accounting
+	$(MAKE) test-reproducible-fixtures
 
 test-filesystem: $(BUILD)/fat32_path_host_test prepare-ahci-test-disk
 	$(BUILD)/fat32_path_host_test $(AHCI_TEST_DISK)

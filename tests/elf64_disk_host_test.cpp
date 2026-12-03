@@ -51,7 +51,7 @@ int main(int argc, char** argv)
 
     char root_names[64]{};
     constexpr char expected_root_names[] =
-        "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0";
+        "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0";
     const int64_t root_bytes = VFS::list_root(root_names, sizeof(root_names));
     if (root_bytes != static_cast<int64_t>(sizeof(expected_root_names) - 1))
     {
@@ -101,6 +101,6 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    std::cout << "PASS: FAT32 VFS loads both runnable static ELF64 fixtures\n";
+    std::cout << "PASS: FAT32 VFS lists launcher fixtures and loads both runnable static ELF64 fixtures\n";
     return 0;
 }

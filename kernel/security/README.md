@@ -16,6 +16,10 @@ interactive shell receives launch and test-disk mutation capabilities, while
 ELF-launched applications receive neither. ValveManager checks capabilities
 before the Heart state and confirmation flow, so keyboard approval cannot grant
 a missing capability. Read-only telemetry and file access remain available.
+The `GET_CAPABILITIES` syscall exposes only the calling process's bitmask, and
+the shell's `Hcaps` command displays it. This reports assigned permissions;
+ValveManager can still require confirmation or block an action based on the
+current Heart state. `Hconfig user` only changes the displayed session name.
 For `Confirm`, the kernel prints the action and reads Y/N directly from the
 keyboard queue; approval is for that one action only. `Block` is denied. The
 state machine starts in NORMAL and its current state is checked again after a

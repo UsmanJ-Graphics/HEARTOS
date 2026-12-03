@@ -32,6 +32,7 @@ enum
     SYS_RUN_PROGRAM = HEARTOS_SYSCALL_RUN_PROGRAM,
     SYS_GET_TELEMETRY = HEARTOS_SYSCALL_GET_TELEMETRY,
     SYS_GET_HEART_RECORDS = HEARTOS_SYSCALL_GET_HEART_RECORDS,
+    SYS_GET_CAPABILITIES = HEARTOS_SYSCALL_GET_CAPABILITIES,
     FILE_OPEN_READ = HEARTOS_FILE_OPEN_READ,
     FILE_OPEN_WRITE = HEARTOS_FILE_OPEN_WRITE,
     FILE_OPEN_CREATE = HEARTOS_FILE_OPEN_CREATE,
@@ -357,6 +358,71 @@ static void execute_heart_records(void)
         write_telemetry_state(record->next_state);
         write_text("\r\n");
     }
+}
+
+static void write_decimal(uint64_t value)
+{
+    char digits[20];
+    size_t length = 0;
+    do
+    {
+        digits[length++] = (char)('0' + value % 10);
+        value /= 10;
+    } while (value != 0 && length < sizeof(digits));
+
+    for (size_t left = 0, right = length - 1; left < right;
+         ++left, --right)
+    {
+        const char temporary = digits[left];
+        digits[left] = digits[right];
+        digits[right] = temporary;
+    }
+    write_bytes(digits, length);
+}
+
+static void display_cpu_activity(
+    const HeartOSTelemetrySnapshot* snapshot,
+    HeartOSTelemetrySnapshot* previous, int* have_previous)
+{
+    if (!*have_previous)
+    {
+        write_text("CPU activity: baseline captured; run status again after a short interval.\r\n");
+    }
+    else if (snapshot->pit_ticks >= previous->pit_ticks &&
+             snapshot->idle_ticks >= previous->idle_ticks &&
+             snapshot->kernel_ticks >= previous->kernel_ticks &&
+             snapshot->process_ticks >= previous->process_ticks)
+    {
+        const uint64_t elapsed = snapshot->pit_ticks - previous->pit_ticks;
+        const uint64_t idle = snapshot->idle_ticks - previous->idle_ticks;
+        const uint64_t kernel = snapshot->kernel_ticks - previous->kernel_ticks;
+        const uint64_t process = snapshot->process_ticks - previous->process_ticks;
+        const uint64_t sampled = idle + kernel + process;
+
+        if (elapsed != 0 && sampled != 0)
+        {
+            write_text("CPU activity since previous status (PIT sample estimate): idle=");
+            write_decimal(idle * 100 / sampled);
+            write_text("% kernel=");
+            write_decimal(kernel * 100 / sampled);
+            write_text("% process=");
+            write_decimal(process * 100 / sampled);
+            write_text("% over ");
+            write_decimal(elapsed);
+            write_text(" ticks\r\n");
+        }
+        else
+        {
+            write_text("CPU activity: no new PIT samples since previous status.\r\n");
+        }
+    }
+    else
+    {
+        write_text("CPU activity: counters reset; collecting a new baseline.\r\n");
+    }
+
+    *previous = *snapshot;
+    *have_previous = 1;
 }
 
 static int heart_records_syscall_self_test(void)
@@ -1085,14 +1151,28 @@ static int file_syscall_self_test(void)
 }
 
 static void execute_command(const char* command, char* current_directory,
-                            char* shell_username)
+                            char* shell_username,
+                            HeartOSTelemetrySnapshot* cpu_baseline,
+                            int* have_cpu_baseline)
 {
     if (command[0] == '\0')
         return;
 
     if (string_equals(command, "help"))
     {
-        write_text("Commands: help, status, Hrecords, ticks, mem, echo text, Hwhoami, Hconfig user name, Hpwd, Hcd path, Hls [path], Htree [path], Hrun path [arguments], Htouch name, Hcreate path/name, Hmkdir path/name, Hrmdir path/name, Hrename old => new, Hcopy source => new, Hrm path/name, write name text, Hcat path, Hwrite path text\r\n");
+        write_text("Commands: help, status, Hrecords, Hcaps, ticks, mem, echo text, Hwhoami, Hconfig user name, Hpwd, Hcd path, Hls [path], Htree [path], Hrun path [arguments], Htouch name, Hcreate path/name, Hmkdir path/name, Hrmdir path/name, Hrename old => new, Hcopy source => new, Hrm path/name, write name text, Hcat path, Hwrite path text\r\n");
+    }
+    else if (string_equals(command, "Hcaps"))
+    {
+        const uint64_t capabilities = syscall0(SYS_GET_CAPABILITIES);
+        write_text("Kernel-assigned capabilities\r\nLaunch programs: ");
+        write_text((capabilities & HEARTOS_CAPABILITY_LAUNCH_PROGRAM)
+                       ? "yes\r\n" : "no\r\n");
+        write_text("Mutate guarded test disk: ");
+        write_text((capabilities & HEARTOS_CAPABILITY_MUTATE_TEST_DISK)
+                       ? "yes\r\n" : "no\r\n");
+        write_text("ValveManager may still require confirmation or block an action based on system state.\r\n");
+        write_text("Hconfig user changes the displayed session name only; it does not authenticate an account.\r\n");
     }
     else if (string_equals(command, "Hwhoami"))
     {
@@ -1139,6 +1219,11 @@ static void execute_command(const char* command, char* current_directory,
             write_hex(snapshot.kernel_ticks);
             write_text(" process=");
             write_hex(snapshot.process_ticks);
+            write_text("\r\n");
+            display_cpu_activity(&snapshot, cpu_baseline,
+                                 have_cpu_baseline);
+            write_text("CPU ticks for this process: ");
+            write_hex(snapshot.current_process_ticks);
             write_text("\r\nFree pages below 4 GiB: ");
             write_hex(snapshot.free_pages);
             write_text(" (bytes: ");
@@ -1240,6 +1325,8 @@ __attribute__((noreturn, section(".text.entry"), used)) void _start(void)
     char history[HISTORY_COUNT][HISTORY_LINE_CAPACITY] = {};
     char current_directory[PATH_CAPACITY] = "/";
     char shell_username[USERNAME_CAPACITY] = "guest";
+    HeartOSTelemetrySnapshot cpu_baseline = {0};
+    int have_cpu_baseline = 0;
     size_t length = 0;
     size_t cursor = 0;
     size_t displayed_length = 0;
@@ -1342,7 +1429,8 @@ __attribute__((noreturn, section(".text.entry"), used)) void _start(void)
                         history[history_count][index] = line[index];
                     ++history_count;
                 }
-                execute_command(line, current_directory, shell_username);
+                execute_command(line, current_directory, shell_username,
+                                &cpu_baseline, &have_cpu_baseline);
                 length = 0;
                 cursor = 0;
                 displayed_length = 0;

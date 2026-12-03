@@ -16,6 +16,9 @@ namespace
     uint32_t fb_height = 0;
     uint32_t fb_pitch = 0;
     uint32_t foreground_pixel = 0x00FFFFFF;
+    constexpr uint32_t GOP_FONT_SCALE = 2;
+    constexpr uint32_t GOP_CELL_WIDTH = 6 * GOP_FONT_SCALE;
+    constexpr uint32_t GOP_CELL_HEIGHT = 8 * GOP_FONT_SCALE;
 
     static uint16_t text_cell(char c)
     {
@@ -101,9 +104,49 @@ namespace
             framebuffer[i] = 0;
     }
 
+    static void scroll_gop()
+    {
+        if (!framebuffer || fb_height <= GOP_CELL_HEIGHT)
+            return;
+
+        const uint32_t rows = fb_height / GOP_CELL_HEIGHT;
+        const uint32_t last_row_y = (rows - 1) * GOP_CELL_HEIGHT;
+        const uint32_t scroll_height = fb_height - GOP_CELL_HEIGHT;
+        for (uint32_t y = 0; y < scroll_height; ++y)
+        {
+            const uint64_t destination = (uint64_t)y * fb_pitch;
+            const uint64_t source = (uint64_t)(y + GOP_CELL_HEIGHT) * fb_pitch;
+            for (uint32_t x = 0; x < fb_pitch; ++x)
+                framebuffer[destination + x] = framebuffer[source + x];
+        }
+
+        for (uint32_t y = last_row_y; y < fb_height; ++y)
+        {
+            const uint64_t offset = (uint64_t)y * fb_pitch;
+            for (uint32_t x = 0; x < fb_pitch; ++x)
+                framebuffer[offset + x] = 0;
+        }
+    }
+
+    static void advance_gop_row()
+    {
+        col = 0;
+        const uint32_t rows = fb_height / GOP_CELL_HEIGHT;
+        if (rows == 0)
+        {
+            row = 0;
+            return;
+        }
+        if ((uint32_t)(row + 1) >= rows)
+            scroll_gop();
+        else
+            ++row;
+    }
+
     static void put_gop(char c)
     {
-        // Built-in console font (5x7) for UEFI GOP mode.
+        // Built-in 5x7 font is doubled so the UEFI console remains readable
+        // when QEMU scales the 1280x800 GOP framebuffer into a smaller window.
         static const uint8_t glyphs[][5] = {
             {0x7E,0x11,0x11,0x11,0x7E}, // A
             {0x7F,0x49,0x49,0x49,0x36}, // B
@@ -197,9 +240,7 @@ namespace
         }
         if (c == '\n')
         {
-            col = 0;
-            ++row;
-            if ((uint32_t)(row * 8) >= fb_height) row = 0;
+            advance_gop_row();
             return;
         }
         if (c == '\b')
@@ -211,6 +252,8 @@ namespace
         if (c == '\t')
         {
             col = (col + 4) & ~3;
+            if ((uint32_t)col >= fb_width / GOP_CELL_WIDTH)
+                advance_gop_row();
             return;
         }
 
@@ -250,27 +293,33 @@ namespace
             }
         }
 
-        const uint32_t x0 = (uint32_t)col * 6;
-        const uint32_t y0 = (uint32_t)row * 8;
+        const uint32_t x0 = (uint32_t)col * GOP_CELL_WIDTH;
+        const uint32_t y0 = (uint32_t)row * GOP_CELL_HEIGHT;
 
-        for (uint32_t y = 0; y < 8 && y0 + y < fb_height; ++y)
-            for (uint32_t x = 0; x < 6 && x0 + x < fb_width; ++x)
+        for (uint32_t y = 0; y < GOP_CELL_HEIGHT && y0 + y < fb_height; ++y)
+            for (uint32_t x = 0; x < GOP_CELL_WIDTH && x0 + x < fb_width; ++x)
                 framebuffer[(uint64_t)(y0 + y) * fb_pitch + x0 + x] = 0;
 
         for (uint32_t x = 0; x < 5 && x0 + x < fb_width; ++x)
             for (uint32_t y = 0; y < 7 && y0 + y < fb_height; ++y)
                 if (glyphs[index][x] & (1u << y))
-                    framebuffer[(uint64_t)(y0 + y) * fb_pitch + x0 + x] =
-                        foreground_pixel;
+                    for (uint32_t scale_y = 0; scale_y < GOP_FONT_SCALE;
+                         ++scale_y)
+                        for (uint32_t scale_x = 0; scale_x < GOP_FONT_SCALE;
+                             ++scale_x)
+                        {
+                            const uint32_t pixel_x =
+                                x0 + x * GOP_FONT_SCALE + scale_x;
+                            const uint32_t pixel_y =
+                                y0 + y * GOP_FONT_SCALE + scale_y;
+                            if (pixel_x < fb_width && pixel_y < fb_height)
+                                framebuffer[(uint64_t)pixel_y * fb_pitch + pixel_x] =
+                                    foreground_pixel;
+                        }
 
         ++col;
-        if ((uint32_t)((col + 1) * 6) >= fb_width)
-        {
-            col = 0;
-            ++row;
-            if ((uint32_t)((row + 1) * 8) >= fb_height)
-                row = 0;
-        }
+        if ((uint32_t)col >= fb_width / GOP_CELL_WIDTH)
+            advance_gop_row();
     }
 }
 

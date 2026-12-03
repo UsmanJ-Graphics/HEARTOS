@@ -1,14 +1,15 @@
 #pragma once
 
 #include <stdint.h>
+#include "../../include/heartos_syscall.h"
 
 namespace Security
 {
     enum class Capability : uint32_t
     {
         None = 0,
-        LaunchProgram = 1u << 0,
-        MutateTestDisk = 1u << 1
+        LaunchProgram = HEARTOS_CAPABILITY_LAUNCH_PROGRAM,
+        MutateTestDisk = HEARTOS_CAPABILITY_MUTATE_TEST_DISK
     };
 
     using CapabilitySet = uint32_t;
