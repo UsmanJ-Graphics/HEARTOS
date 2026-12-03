@@ -98,5 +98,7 @@ namespace PE64
                      size_t mapped_capacity);
     bool apply_relocations(uint8_t* mapped_image, size_t mapped_size,
                            const ImagePlan* plan, uint64_t load_base);
+    bool bind_imports(uint8_t* mapped_image, size_t mapped_size,
+                      const ImagePlan* plan, uint64_t stub_page);
 }
 }

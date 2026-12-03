@@ -1,4 +1,5 @@
 #include "kernel/process/pe64.hpp"
+#include "kernel/process/winapi_compat.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -153,6 +154,44 @@ int main()
         std::fprintf(stderr, "FAIL: inspect named DLL import and IAT location (error=%u modules=%zu imports=%zu)\n",
                      static_cast<unsigned>(error), plan.import_module_count,
                      plan.import_count);
+        return 1;
+    }
+
+    make_import_image();
+    if (!Process::PE64::inspect(image, sizeof(image), &plan, &error) ||
+        !Process::PE64::materialize(image, sizeof(image), &plan,
+                                    mapped_image, sizeof(mapped_image)))
+    {
+        std::fputs("FAIL: prepare PE image for import binding\n", stderr);
+        return 1;
+    }
+    uint8_t stub_page[Process::WinAPI::STUB_PAGE_SIZE]{};
+    if (!Process::WinAPI::build_stub_page(stub_page, sizeof(stub_page)) ||
+        !Process::PE64::bind_imports(mapped_image, sizeof(mapped_image),
+                                     &plan, 0x50000000) ||
+        (static_cast<uint64_t>(mapped_image[0x2050]) |
+         static_cast<uint64_t>(mapped_image[0x2051]) << 8 |
+         static_cast<uint64_t>(mapped_image[0x2052]) << 16 |
+         static_cast<uint64_t>(mapped_image[0x2053]) << 24 |
+         static_cast<uint64_t>(mapped_image[0x2054]) << 32 |
+         static_cast<uint64_t>(mapped_image[0x2055]) << 40 |
+         static_cast<uint64_t>(mapped_image[0x2056]) << 48 |
+         static_cast<uint64_t>(mapped_image[0x2057]) << 56) !=
+            0x50000000ULL + Process::WinAPI::EXIT_PROCESS_OFFSET)
+    {
+        std::fputs("FAIL: resolve KERNEL32 import and patch PE IAT\n", stderr);
+        return 1;
+    }
+
+    make_import_image();
+    std::memcpy(image + 0x462, "CreateFileW", 12);
+    if (!Process::PE64::inspect(image, sizeof(image), &plan, &error) ||
+        !Process::PE64::materialize(image, sizeof(image), &plan,
+                                    mapped_image, sizeof(mapped_image)) ||
+        Process::PE64::bind_imports(mapped_image, sizeof(mapped_image),
+                                    &plan, 0x50000000))
+    {
+        std::fputs("FAIL: reject unsupported import while binding IAT\n", stderr);
         return 1;
     }
 

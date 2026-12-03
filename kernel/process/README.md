@@ -85,6 +85,6 @@ those pieces are required before Windows application execution is claimed.
 The Win64 import shim currently defines `KERNEL32.dll` stubs for
 `ExitProcess`, `GetStdHandle`, `WriteFile`, `WriteConsoleA`, and `GetLastError`.
 The console-output stubs call the existing HeartOS `WRITE` syscall, and the
-process-exit stub calls `EXIT`. Import resolution is a bounded host/kernel
-component today; the PE process launcher does not yet map the stub page or
-patch the image IAT, and CRT or GUI imports are unsupported.
+process-exit stub calls `EXIT`. PE image materialization can patch supported
+IAT entries to the stub page, but the PE process launcher does not yet map the
+image or stub page into a child process. CRT or GUI imports are unsupported.

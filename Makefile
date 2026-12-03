@@ -154,7 +154,7 @@ $(BUILD)/process.o: kernel/process/process.cpp kernel/process/process.hpp kernel
 $(BUILD)/elf64.o: kernel/process/elf64.cpp kernel/process/elf64.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/pe64.o: kernel/process/pe64.cpp kernel/process/pe64.hpp | $(BUILD)
+$(BUILD)/pe64.o: kernel/process/pe64.cpp kernel/process/pe64.hpp kernel/process/winapi_compat.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/winapi_compat.o: kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/pe64.hpp | $(BUILD)
@@ -288,8 +288,8 @@ $(BUILD)/elf64_host_test: tests/elf64_host_test.cpp kernel/process/elf64.cpp ker
 test-elf64: $(BUILD)/elf64_host_test
 	$(BUILD)/elf64_host_test
 
-$(BUILD)/pe64_host_test: tests/pe64_host_test.cpp kernel/process/pe64.cpp kernel/process/pe64.hpp | $(BUILD)
-	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. $< kernel/process/pe64.cpp -o $@
+$(BUILD)/pe64_host_test: tests/pe64_host_test.cpp kernel/process/pe64.cpp kernel/process/pe64.hpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp | $(BUILD)
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. $< kernel/process/pe64.cpp kernel/process/winapi_compat.cpp -o $@
 
 test-pe64: $(BUILD)/pe64_host_test
 	$(BUILD)/pe64_host_test

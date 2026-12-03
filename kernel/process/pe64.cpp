@@ -1,4 +1,5 @@
 #include "pe64.hpp"
+#include "winapi_compat.hpp"
 
 namespace
 {
@@ -504,6 +505,50 @@ namespace PE64
             for (size_t byte = 0; byte < 8; ++byte)
                 mapped_image[relocation.target_rva + byte] =
                     static_cast<uint8_t>(value >> (byte * 8));
+        }
+        return true;
+    }
+
+    bool bind_imports(uint8_t* mapped_image, size_t mapped_size,
+                      const ImagePlan* plan, uint64_t stub_page)
+    {
+        if (!mapped_image || !plan || mapped_size < plan->image_size)
+            return false;
+        for (size_t i = 0; i < plan->import_count; ++i)
+        {
+            const Import& import = plan->imports[i];
+            if (import.module_index >= plan->import_module_count ||
+                import.iat_rva > mapped_size ||
+                sizeof(uint64_t) > mapped_size - import.iat_rva)
+                return false;
+
+            bool iat_is_writable = false;
+            for (size_t section_index = 0;
+                 section_index < plan->section_count; ++section_index)
+            {
+                const Section& section = plan->sections[section_index];
+                const uint32_t section_size = section.virtual_size > section.raw_size
+                    ? section.virtual_size : section.raw_size;
+                if (import.iat_rva >= section.virtual_address &&
+                    import.iat_rva - section.virtual_address <= section_size &&
+                    sizeof(uint64_t) <= section_size -
+                        (import.iat_rva - section.virtual_address) &&
+                    (section.characteristics & IMAGE_SCN_MEM_WRITE) != 0)
+                {
+                    iat_is_writable = true;
+                    break;
+                }
+            }
+            if (!iat_is_writable)
+                return false;
+
+            uint64_t address = 0;
+            if (!WinAPI::resolve_import(plan->import_modules[import.module_index],
+                                        import, stub_page, &address))
+                return false;
+            for (size_t byte = 0; byte < sizeof(address); ++byte)
+                mapped_image[import.iat_rva + byte] =
+                    static_cast<uint8_t>(address >> (byte * 8));
         }
         return true;
     }
