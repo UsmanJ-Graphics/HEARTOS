@@ -209,6 +209,65 @@ namespace
         }
         return terminated;
     }
+
+    bool parse_relocations(const uint8_t* image, size_t image_size,
+                           Process::PE64::ImagePlan* plan,
+                           Process::PE64::Error* error)
+    {
+        if (plan->relocation_rva == 0)
+            return true;
+        size_t consumed = 0;
+        while (consumed < plan->relocation_size)
+        {
+            if (plan->relocation_size - consumed < 8 ||
+                static_cast<uint64_t>(plan->relocation_rva) + consumed > UINT32_MAX)
+                return fail(Process::PE64::Error::InvalidRelocations, error);
+            size_t block_offset = 0;
+            if (!rva_to_file_offset(image_size, *plan,
+                    plan->relocation_rva + static_cast<uint32_t>(consumed),
+                    8, &block_offset))
+                return fail(Process::PE64::Error::InvalidRelocations, error);
+            const uint8_t* block = image + block_offset;
+            const uint32_t page_rva = read_u32(block);
+            const uint32_t block_size = read_u32(block + 4);
+            if ((page_rva & 0xFFF) != 0 || page_rva >= plan->image_size ||
+                block_size < 8 || (block_size & 1) != 0 ||
+                block_size > plan->relocation_size - consumed)
+                return fail(Process::PE64::Error::InvalidRelocations, error);
+
+            const size_t entry_count = (block_size - 8) / 2;
+            for (size_t i = 0; i < entry_count; ++i)
+            {
+                const uint64_t entry_rva64 = static_cast<uint64_t>(
+                    plan->relocation_rva) + consumed + 8 + i * 2;
+                if (entry_rva64 > UINT32_MAX)
+                    return fail(Process::PE64::Error::InvalidRelocations, error);
+                size_t entry_offset = 0;
+                if (!rva_to_file_offset(image_size, *plan,
+                        static_cast<uint32_t>(entry_rva64), 2, &entry_offset))
+                    return fail(Process::PE64::Error::InvalidRelocations, error);
+                const uint16_t item = read_u16(image + entry_offset);
+                const uint8_t type = static_cast<uint8_t>(item >> 12);
+                if (type == 0) /* IMAGE_REL_BASED_ABSOLUTE padding */
+                    continue;
+                if (type != 10) /* IMAGE_REL_BASED_DIR64 */
+                    return fail(Process::PE64::Error::UnsupportedRelocation, error);
+                if (plan->relocation_count >= Process::PE64::MAX_RELOCATIONS)
+                    return fail(Process::PE64::Error::TooManyRelocations, error);
+                const uint32_t target = page_rva + (item & 0x0FFF);
+                if (target >= plan->image_size || 8 > plan->image_size - target)
+                    return fail(Process::PE64::Error::InvalidRelocations, error);
+                for (size_t prior = 0; prior < plan->relocation_count; ++prior)
+                {
+                    if (plan->relocations[prior].target_rva == target)
+                        return fail(Process::PE64::Error::InvalidRelocations, error);
+                }
+                plan->relocations[plan->relocation_count++] = {target, type};
+            }
+            consumed += block_size;
+        }
+        return consumed == plan->relocation_size;
+    }
 }
 
 namespace Process
@@ -273,6 +332,7 @@ namespace PE64
             image_size_field == 0 || image_size_field > MAX_IMAGE_SIZE ||
             image_size_field % section_alignment != 0 ||
             (preferred_base & 0xFFFF) != 0 ||
+            image_size_field > USER_CANONICAL_LIMIT - preferred_base ||
             headers_size == 0 || headers_size > image_size ||
             headers_size > image_size_field ||
             directory_count > (optional_size - PE32_PLUS_FIXED_SIZE) / 8)
@@ -371,6 +431,80 @@ namespace PE64
             return fail(Error::InvalidEntryPoint, error);
         if (!parse_imports(image, image_size, plan))
             return fail(Error::InvalidHeader, error);
+        if (!parse_relocations(image, image_size, plan, error))
+            return false;
+        return true;
+    }
+
+    bool materialize(const uint8_t* file, size_t file_size,
+                     const ImagePlan* plan, uint8_t* mapped_image,
+                     size_t mapped_capacity)
+    {
+        if (!file || !plan || !mapped_image ||
+            mapped_capacity < plan->image_size ||
+            plan->image_size > MAX_IMAGE_SIZE ||
+            plan->headers_size > file_size)
+            return false;
+        for (size_t i = 0; i < plan->image_size; ++i)
+            mapped_image[i] = 0;
+        for (size_t i = 0; i < plan->headers_size; ++i)
+            mapped_image[i] = file[i];
+        for (size_t section_index = 0;
+             section_index < plan->section_count; ++section_index)
+        {
+            const Section& section = plan->sections[section_index];
+            if (section.raw_size == 0)
+                continue;
+            if (section.raw_offset > file_size ||
+                section.raw_size > file_size - section.raw_offset ||
+                section.virtual_address > plan->image_size ||
+                section.raw_size > plan->image_size - section.virtual_address)
+                return false;
+            for (size_t i = 0; i < section.raw_size; ++i)
+                mapped_image[section.virtual_address + i] =
+                    file[section.raw_offset + i];
+        }
+        return true;
+    }
+
+    bool apply_relocations(uint8_t* mapped_image, size_t mapped_size,
+                           const ImagePlan* plan, uint64_t load_base)
+    {
+        if (!mapped_image || !plan || mapped_size < plan->image_size ||
+            load_base < 0x100000000ULL ||
+            load_base >= USER_CANONICAL_LIMIT || (load_base & 0xFFFF) != 0 ||
+            plan->image_size > USER_CANONICAL_LIMIT - load_base)
+            return false;
+        if (load_base == plan->preferred_base)
+            return true;
+        if (plan->relocation_size == 0)
+            return false;
+
+        for (size_t i = 0; i < plan->relocation_count; ++i)
+        {
+            const Relocation& relocation = plan->relocations[i];
+            if (relocation.type != 10 || relocation.target_rva > mapped_size ||
+                8 > mapped_size - relocation.target_rva)
+                return false;
+            uint64_t value = read_u64(mapped_image + relocation.target_rva);
+            if (load_base > plan->preferred_base)
+            {
+                const uint64_t delta = load_base - plan->preferred_base;
+                if (value > UINT64_MAX - delta)
+                    return false;
+                value += delta;
+            }
+            else
+            {
+                const uint64_t delta = plan->preferred_base - load_base;
+                if (value < delta)
+                    return false;
+                value -= delta;
+            }
+            for (size_t byte = 0; byte < 8; ++byte)
+                mapped_image[relocation.target_rva + byte] =
+                    static_cast<uint8_t>(value >> (byte * 8));
+        }
         return true;
     }
 }

@@ -11,6 +11,7 @@ namespace
     constexpr size_t OPTIONAL_SIZE = 0xF0;
     constexpr size_t SECTION_TABLE = OPTIONAL_OFFSET + OPTIONAL_SIZE;
     uint8_t image[IMAGE_SIZE];
+    uint8_t mapped_image[0x3000];
     void valid_image();
 
     void put16(size_t offset, uint16_t value)
@@ -43,6 +44,17 @@ namespace
         put64(0x450, 0x2060);
         put16(0x460, 0); // Hint
         std::memcpy(image + 0x462, "ExitProcess", 12);
+    }
+
+    void make_relocated_image()
+    {
+        valid_image();
+        put32(OPTIONAL_OFFSET + 112 + 5 * 8, 0x2080);
+        put32(OPTIONAL_OFFSET + 112 + 5 * 8 + 4, 10);
+        put64(0x420, 0x140001000ULL);
+        put32(0x480, 0x2000); // relocation page RVA
+        put32(0x484, 10);     // block header plus one entry
+        put16(0x488, 0xA020); // DIR64 at RVA 0x2020
     }
 
     void valid_image()
@@ -110,6 +122,27 @@ int main()
         return 1;
     }
 
+    make_relocated_image();
+    if (!Process::PE64::inspect(image, sizeof(image), &plan, &error) ||
+        plan.relocation_count != 1 ||
+        plan.relocations[0].target_rva != 0x2020 ||
+        !Process::PE64::materialize(image, sizeof(image), &plan,
+                                    mapped_image, sizeof(mapped_image)) ||
+        !Process::PE64::apply_relocations(mapped_image, sizeof(mapped_image),
+                                          &plan, 0x180000000ULL) ||
+        (static_cast<uint64_t>(mapped_image[0x2020]) |
+         static_cast<uint64_t>(mapped_image[0x2021]) << 8 |
+         static_cast<uint64_t>(mapped_image[0x2022]) << 16 |
+         static_cast<uint64_t>(mapped_image[0x2023]) << 24 |
+         static_cast<uint64_t>(mapped_image[0x2024]) << 32 |
+         static_cast<uint64_t>(mapped_image[0x2025]) << 40 |
+         static_cast<uint64_t>(mapped_image[0x2026]) << 48 |
+         static_cast<uint64_t>(mapped_image[0x2027]) << 56) != 0x180001000ULL)
+    {
+        std::fputs("FAIL: materialize PE image and apply DIR64 relocation\n", stderr);
+        return 1;
+    }
+
     make_import_image();
     if (!Process::PE64::inspect(image, sizeof(image), &plan, &error) ||
         plan.import_module_count != 1 || plan.import_count != 1 ||
@@ -145,7 +178,11 @@ int main()
     if (!rejected("reject import DLL name outside mapped file data", Error::InvalidHeader)) return 1;
     make_import_image(); put32(OPTIONAL_OFFSET + 112 + 12, 20);
     if (!rejected("reject import thunk table without a terminator", Error::InvalidHeader)) return 1;
+    make_relocated_image(); put16(0x488, 0x3020);
+    if (!rejected("reject unsupported base relocation type", Error::UnsupportedRelocation)) return 1;
+    make_relocated_image(); put32(0x484, 9);
+    if (!rejected("reject malformed relocation block size", Error::InvalidRelocations)) return 1;
 
-    std::puts("PASS: PE32+ x86-64 image and bounded import metadata validation");
+    std::puts("PASS: PE32+ x86-64 imports, image materialization, and DIR64 relocations");
     return 0;
 }

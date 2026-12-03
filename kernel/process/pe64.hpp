@@ -10,6 +10,7 @@ namespace PE64
     constexpr size_t MAX_SECTIONS = 16;
     constexpr size_t MAX_IMPORT_MODULES = 8;
     constexpr size_t MAX_IMPORTS = 64;
+    constexpr size_t MAX_RELOCATIONS = 256;
     constexpr size_t IMPORT_MODULE_NAME_LENGTH = 32;
     constexpr size_t IMPORT_NAME_LENGTH = 64;
     constexpr uint64_t MAX_IMAGE_SIZE = 32ULL * 1024 * 1024;
@@ -30,7 +31,10 @@ namespace PE64
         InvalidSectionTable,
         InvalidSection,
         OverlappingSections,
-        InvalidEntryPoint
+        InvalidEntryPoint,
+        InvalidRelocations,
+        UnsupportedRelocation,
+        TooManyRelocations
     };
 
     struct Section
@@ -58,6 +62,12 @@ namespace PE64
         uint64_t iat_rva;
     };
 
+    struct Relocation
+    {
+        uint32_t target_rva;
+        uint8_t type;
+    };
+
     struct ImagePlan
     {
         uint64_t preferred_base;
@@ -74,10 +84,19 @@ namespace PE64
         ImportModule import_modules[MAX_IMPORT_MODULES];
         size_t import_count;
         Import imports[MAX_IMPORTS];
+        size_t relocation_count;
+        Relocation relocations[MAX_RELOCATIONS];
     };
 
-    /* Safely inspects PE32+ x86-64 layout and bounded import metadata. */
+    /* Safely inspects PE32+ x86-64 layout, imports, and DIR64 relocations. */
     bool inspect(const uint8_t* image, size_t image_size, ImagePlan* plan,
                  Error* error = nullptr);
+
+    /* Builds an in-memory RVA-layout image and applies DIR64 base relocations. */
+    bool materialize(const uint8_t* file, size_t file_size,
+                     const ImagePlan* plan, uint8_t* mapped_image,
+                     size_t mapped_capacity);
+    bool apply_relocations(uint8_t* mapped_image, size_t mapped_size,
+                           const ImagePlan* plan, uint64_t load_base);
 }
 }
