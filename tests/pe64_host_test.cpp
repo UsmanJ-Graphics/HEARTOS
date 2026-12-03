@@ -11,6 +11,7 @@ namespace
     constexpr size_t OPTIONAL_SIZE = 0xF0;
     constexpr size_t SECTION_TABLE = OPTIONAL_OFFSET + OPTIONAL_SIZE;
     uint8_t image[IMAGE_SIZE];
+    void valid_image();
 
     void put16(size_t offset, uint16_t value)
     {
@@ -26,6 +27,22 @@ namespace
     {
         put32(offset, static_cast<uint32_t>(value));
         put32(offset + 4, static_cast<uint32_t>(value >> 32));
+    }
+
+    void make_import_image()
+    {
+        valid_image();
+        put32(OPTIONAL_OFFSET + 112 + 8, 0x2100);
+        put32(OPTIONAL_OFFSET + 112 + 12, 40);
+        const size_t descriptor = 0x500;
+        put32(descriptor, 0x2040);       // OriginalFirstThunk
+        put32(descriptor + 12, 0x2020);  // DLL name
+        put32(descriptor + 16, 0x2050); // FirstThunk / IAT
+        std::memcpy(image + 0x420, "KERNEL32.dll", 13);
+        put64(0x440, 0x2060);
+        put64(0x450, 0x2060);
+        put16(0x460, 0); // Hint
+        std::memcpy(image + 0x462, "ExitProcess", 12);
     }
 
     void valid_image()
@@ -93,6 +110,19 @@ int main()
         return 1;
     }
 
+    make_import_image();
+    if (!Process::PE64::inspect(image, sizeof(image), &plan, &error) ||
+        plan.import_module_count != 1 || plan.import_count != 1 ||
+        std::strcmp(plan.import_modules[0].name, "KERNEL32.dll") != 0 ||
+        std::strcmp(plan.imports[0].name, "ExitProcess") != 0 ||
+        plan.imports[0].by_ordinal || plan.imports[0].iat_rva != 0x2050)
+    {
+        std::fprintf(stderr, "FAIL: inspect named DLL import and IAT location (error=%u modules=%zu imports=%zu)\n",
+                     static_cast<unsigned>(error), plan.import_module_count,
+                     plan.import_count);
+        return 1;
+    }
+
     valid_image(); image[0] = 0;
     if (!rejected("bad DOS signature", Error::InvalidDosSignature)) return 1;
     valid_image(); put16(PE_OFFSET + 4, 0x14C);
@@ -111,7 +141,11 @@ int main()
     if (!rejected("reject overlapping virtual sections", Error::OverlappingSections)) return 1;
     valid_image(); put32(SECTION_TABLE + 20, IMAGE_SIZE - 0x100);
     if (!rejected("reject raw section extending past file", Error::InvalidSection)) return 1;
+    make_import_image(); put32(0x500 + 12, 0x2FFF);
+    if (!rejected("reject import DLL name outside mapped file data", Error::InvalidHeader)) return 1;
+    make_import_image(); put32(OPTIONAL_OFFSET + 112 + 12, 20);
+    if (!rejected("reject import thunk table without a terminator", Error::InvalidHeader)) return 1;
 
-    std::puts("PASS: PE32+ x86-64 header and section validation");
+    std::puts("PASS: PE32+ x86-64 image and bounded import metadata validation");
     return 0;
 }

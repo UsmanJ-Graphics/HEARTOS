@@ -75,8 +75,8 @@ as an application and remains available for status, records, and recovery.
 
 The PE32+ inspector validates bounded AMD64 executable headers and section
 layouts, including entry-point placement, image bounds, overlap, and
-writable/executable section rejection. It is a format-validation foundation
-only: HeartOS does not yet map or execute PE files, resolve imports, apply base
+writable/executable section rejection. It also reads bounded DLL import names,
+function names or ordinals, and IAT locations. This is metadata validation only:
+HeartOS does not yet map or execute PE files, resolve imports, apply base
 relocations, provide the Windows x64 startup contract, or implement Win32 APIs.
-The next compatibility work must add these pieces before Windows application
-execution is claimed.
+These pieces are required before Windows application execution is claimed.

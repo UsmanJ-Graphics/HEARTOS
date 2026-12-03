@@ -47,6 +47,168 @@ namespace
     {
         return a_start < b_start + b_size && b_start < a_start + a_size;
     }
+
+    bool rva_to_file_offset(size_t image_size,
+                            const Process::PE64::ImagePlan& plan,
+                            uint32_t rva, size_t length, size_t* offset)
+    {
+        if (!offset)
+            return false;
+        if (rva < plan.headers_size && length <= plan.headers_size - rva &&
+            rva <= image_size && length <= image_size - rva)
+        {
+            *offset = rva;
+            return true;
+        }
+        for (size_t i = 0; i < plan.section_count; ++i)
+        {
+            const Process::PE64::Section& section = plan.sections[i];
+            if (rva < section.virtual_address)
+                continue;
+            const uint32_t delta = rva - section.virtual_address;
+            if (delta > section.raw_size || length > section.raw_size - delta ||
+                section.raw_offset > image_size ||
+                delta > image_size - section.raw_offset ||
+                length > image_size - section.raw_offset - delta)
+                continue;
+            *offset = static_cast<size_t>(section.raw_offset) + delta;
+            return true;
+        }
+        return false;
+    }
+
+    bool read_c_string(const uint8_t* image, size_t image_size,
+                       const Process::PE64::ImagePlan& plan, uint32_t rva,
+                       char* output, size_t capacity)
+    {
+        if (!output || capacity == 0)
+            return false;
+        for (size_t i = 0; i < capacity; ++i)
+        {
+            if (rva > UINT32_MAX - i)
+                return false;
+            size_t offset = 0;
+            if (!rva_to_file_offset(image_size, plan,
+                                    rva + static_cast<uint32_t>(i), 1, &offset))
+                return false;
+            const char value = static_cast<char>(image[offset]);
+            output[i] = value;
+            if (value == '\0')
+                return i != 0;
+        }
+        output[capacity - 1] = '\0';
+        return false;
+    }
+
+    bool parse_imports(const uint8_t* image, size_t image_size,
+                       Process::PE64::ImagePlan* plan)
+    {
+        if (plan->import_rva == 0)
+            return true;
+        /* Each IMAGE_IMPORT_DESCRIPTOR is exactly 20 bytes. */
+        if (plan->import_size < 20)
+            return false;
+        const size_t descriptor_count = plan->import_size / 20;
+        if (descriptor_count > Process::PE64::MAX_IMPORT_MODULES + 1)
+            return false;
+        bool terminated = false;
+        for (size_t descriptor_index = 0;
+             descriptor_index < descriptor_count; ++descriptor_index)
+        {
+            const uint64_t descriptor_rva64 =
+                static_cast<uint64_t>(plan->import_rva) + descriptor_index * 20;
+            if (descriptor_rva64 > UINT32_MAX)
+                return false;
+            size_t descriptor_offset = 0;
+            if (!rva_to_file_offset(image_size, *plan,
+                                    static_cast<uint32_t>(descriptor_rva64),
+                                    20, &descriptor_offset))
+                return false;
+            const uint8_t* descriptor = image + descriptor_offset;
+            const uint32_t original_thunk = read_u32(descriptor);
+            const uint32_t name_rva = read_u32(descriptor + 12);
+            const uint32_t first_thunk = read_u32(descriptor + 16);
+            if (original_thunk == 0 && name_rva == 0 && first_thunk == 0)
+            {
+                terminated = true;
+                break;
+            }
+            if (name_rva == 0 || first_thunk == 0 ||
+                plan->import_module_count >= Process::PE64::MAX_IMPORT_MODULES)
+                return false;
+
+            const size_t module_index = plan->import_module_count++;
+            Process::PE64::ImportModule& module =
+                plan->import_modules[module_index];
+            module.first_import = plan->import_count;
+            if (!read_c_string(image, image_size, *plan, name_rva,
+                               module.name, sizeof(module.name)))
+                return false;
+
+            const uint32_t lookup_rva = original_thunk
+                ? original_thunk : first_thunk;
+            for (size_t thunk_index = 0;
+                 thunk_index <= Process::PE64::MAX_IMPORTS;
+                 ++thunk_index)
+            {
+                const uint64_t lookup_rva64 = static_cast<uint64_t>(lookup_rva) +
+                                               thunk_index * 8;
+                const uint64_t iat_rva64 = static_cast<uint64_t>(first_thunk) +
+                                            thunk_index * 8;
+                if (lookup_rva64 > UINT32_MAX || iat_rva64 > UINT32_MAX)
+                    return false;
+                size_t lookup_offset = 0;
+                size_t iat_offset = 0;
+                if (!rva_to_file_offset(image_size, *plan,
+                                        static_cast<uint32_t>(lookup_rva64),
+                                        8, &lookup_offset) ||
+                    !rva_to_file_offset(image_size, *plan,
+                                        static_cast<uint32_t>(iat_rva64),
+                                        8, &iat_offset))
+                    return false;
+                const uint64_t thunk = read_u64(image + lookup_offset);
+                if (thunk == 0)
+                {
+                    module.import_count = plan->import_count -
+                                          module.first_import;
+                    if (module.import_count == 0)
+                        return false;
+                    break;
+                }
+                if (plan->import_count >= Process::PE64::MAX_IMPORTS)
+                    return false;
+                Process::PE64::Import& import =
+                    plan->imports[plan->import_count++];
+                import.module_index = module_index;
+                import.iat_rva = iat_rva64;
+                import.by_ordinal = (thunk >> 63) != 0;
+                if (import.by_ordinal)
+                {
+                    if ((thunk & 0x7FFFFFFFFFFF0000ULL) != 0)
+                        return false;
+                    import.ordinal = static_cast<uint16_t>(thunk);
+                }
+                else
+                {
+                    if (thunk > UINT32_MAX)
+                        return false;
+                    size_t hint_offset = 0;
+                    if (!rva_to_file_offset(image_size, *plan,
+                                            static_cast<uint32_t>(thunk), 2,
+                                            &hint_offset) ||
+                        !read_c_string(image, image_size, *plan,
+                                       static_cast<uint32_t>(thunk) + 2,
+                                       import.name, sizeof(import.name)))
+                        return false;
+                }
+                if (thunk_index == Process::PE64::MAX_IMPORTS)
+                    return false;
+            }
+            if (module.import_count == 0)
+                return false;
+        }
+        return terminated;
+    }
 }
 
 namespace Process
@@ -207,6 +369,8 @@ namespace PE64
         if (entry_rva == 0 || entry_rva >= image_size_field ||
             !entry_is_executable)
             return fail(Error::InvalidEntryPoint, error);
+        if (!parse_imports(image, image_size, plan))
+            return fail(Error::InvalidHeader, error);
         return true;
     }
 }
