@@ -124,7 +124,6 @@ def main() -> None:
         "not_zeroed": 2,
         "free_failed": 3,
         "open_failed": 4,
-        "read_failed": 5,
         "short_read": 6,
         "wrong_data": 7,
         "close_failed": 8,
@@ -135,6 +134,12 @@ def main() -> None:
         emit(b"\xB9" + struct.pack("<I", exit_code))
         call_import("ExitProcess")
         emit(b"\x0F\x0B")
+    failure_offsets["read_failed"] = len(code)
+    emit(b"\x8B\x4C\x24\x30")           # read syscall errno / overlap marker
+    emit(b"\x81\xE1\xFF\x00\x00\x00") # keep low errno byte
+    emit(b"\x81\xC9\x00\x01\x00\x00") # mark ReadFile diagnostic
+    call_import("ExitProcess")
+    emit(b"\x0F\x0B")
     message_rva = 0x1000 + len(code)
     code.extend(message)
     path_rva = 0x1000 + len(code)
