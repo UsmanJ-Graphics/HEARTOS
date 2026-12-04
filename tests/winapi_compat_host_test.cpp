@@ -94,6 +94,23 @@ int main()
         return 1;
     }
 
+    std::memcpy(import.name, "GetModuleHandleA", 17);
+    if (!Process::WinAPI::resolve_import(module, import, 0x50000000,
+                                         &address) ||
+        address != 0x50000000 + Process::WinAPI::GET_MODULE_HANDLE_A_OFFSET)
+    {
+        std::fputs("FAIL: resolve GetModuleHandleA import\n", stderr);
+        return 1;
+    }
+    std::memcpy(import.name, "GetModuleHandleW", 17);
+    if (!Process::WinAPI::resolve_import(module, import, 0x50000000,
+                                         &address) ||
+        address != 0x50000000 + Process::WinAPI::GET_MODULE_HANDLE_W_OFFSET)
+    {
+        std::fputs("FAIL: resolve GetModuleHandleW import\n", stderr);
+        return 1;
+    }
+
     std::memcpy(import.name, "CreateFileW", 12);
     if (Process::WinAPI::resolve_import(module, import, 0x50000000,
                                         &address, &error) ||

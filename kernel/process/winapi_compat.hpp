@@ -47,6 +47,8 @@ namespace WinAPI
     constexpr uint32_t CRT_STRCPY_OFFSET = 0x980;
     constexpr uint32_t CRT_MALLOC_OFFSET = 0x9C0;
     constexpr uint32_t CRT_FREE_OFFSET = 0xA00;
+    constexpr uint32_t GET_MODULE_HANDLE_A_OFFSET = 0xA40;
+    constexpr uint32_t GET_MODULE_HANDLE_W_OFFSET = 0xA80;
     constexpr uint32_t RETURN_TO_EXIT_OFFSET = 0x150;
 
     enum class Error : uint8_t
@@ -65,6 +67,7 @@ namespace WinAPI
                         uint64_t* guest_address, Error* error = nullptr);
 
     /* Populate a page with position-independent Win64-to-HeartOS syscall stubs. */
-    bool build_stub_page(uint8_t* page, size_t page_size);
+    bool build_stub_page(uint8_t* page, size_t page_size,
+                         uint64_t image_base = 0);
 }
 }

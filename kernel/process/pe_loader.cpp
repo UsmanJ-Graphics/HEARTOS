@@ -465,7 +465,8 @@ namespace PE64
             return launch_error("PE launcher could not apply the image base relocations.");
         }
 
-        if (!WinAPI::build_stub_page(pe_stub_page, sizeof(pe_stub_page)) ||
+        if (!WinAPI::build_stub_page(pe_stub_page, sizeof(pe_stub_page),
+                                     image_base) ||
             !copy_to_child(&address_space, stub_base, pe_stub_page,
                            sizeof(pe_stub_page)))
         {

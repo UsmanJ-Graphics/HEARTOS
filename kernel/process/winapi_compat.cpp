@@ -148,6 +148,10 @@ namespace WinAPI
             offset = CRT_MALLOC_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "free"))
             offset = CRT_FREE_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "GetModuleHandleA"))
+            offset = GET_MODULE_HANDLE_A_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "GetModuleHandleW"))
+            offset = GET_MODULE_HANDLE_W_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetFileType"))
             offset = GET_FILE_TYPE_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetCurrentProcessId"))
@@ -188,7 +192,8 @@ namespace WinAPI
         return true;
     }
 
-    bool build_stub_page(uint8_t* page, size_t page_size)
+    bool build_stub_page(uint8_t* page, size_t page_size,
+                         uint64_t image_base)
     {
         if (!page || page_size < STUB_PAGE_SIZE)
             return false;
@@ -577,6 +582,15 @@ namespace WinAPI
             0x5F,
             0xC3
         };
+        /* GetModuleHandleA/W(NULL): only the current executable module is
+           represented by this loader. Named DLL lookup returns NULL. */
+        static const uint8_t get_module_handle[] = {
+            0x48, 0x85, 0xC9,                         // test rcx,rcx
+            0x75, 0x0B,                               // nonnull -> NULL
+            0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0,    // mov rax,image base
+            0xC3,
+            0x31, 0xC0, 0xC3                          // NULL result
+        };
 
         /* GetFileType(handle): return FILE_TYPE_DISK, CHAR, or UNKNOWN. */
         static const uint8_t get_file_type[] = {
@@ -764,6 +778,8 @@ namespace WinAPI
         static_assert(sizeof(crt_strcpy) <= CRT_MALLOC_OFFSET - CRT_STRCPY_OFFSET, "stub overlap");
         static_assert(sizeof(crt_malloc) <= CRT_FREE_OFFSET - CRT_MALLOC_OFFSET, "stub overlap");
         static_assert(sizeof(crt_free) <= STUB_PAGE_SIZE - CRT_FREE_OFFSET, "stub overlap");
+        static_assert(sizeof(get_module_handle) <= GET_MODULE_HANDLE_W_OFFSET - GET_MODULE_HANDLE_A_OFFSET, "stub overlap");
+        static_assert(sizeof(get_module_handle) <= STUB_PAGE_SIZE - GET_MODULE_HANDLE_W_OFFSET, "stub overlap");
 
         copy_code(page, EXIT_PROCESS_OFFSET, exit_process,
                   sizeof(exit_process));
@@ -827,6 +843,17 @@ namespace WinAPI
         copy_code(page, CRT_STRCPY_OFFSET, crt_strcpy, sizeof(crt_strcpy));
         copy_code(page, CRT_MALLOC_OFFSET, crt_malloc, sizeof(crt_malloc));
         copy_code(page, CRT_FREE_OFFSET, crt_free, sizeof(crt_free));
+        copy_code(page, GET_MODULE_HANDLE_A_OFFSET, get_module_handle,
+                  sizeof(get_module_handle));
+        copy_code(page, GET_MODULE_HANDLE_W_OFFSET, get_module_handle,
+                  sizeof(get_module_handle));
+        for (size_t index = 0; index < sizeof(image_base); ++index)
+        {
+            page[GET_MODULE_HANDLE_A_OFFSET + 7 + index] =
+                static_cast<uint8_t>(image_base >> (index * 8));
+            page[GET_MODULE_HANDLE_W_OFFSET + 7 + index] =
+                static_cast<uint8_t>(image_base >> (index * 8));
+        }
         copy_code(page, RETURN_TO_EXIT_OFFSET, return_to_exit,
                   sizeof(return_to_exit));
         return true;

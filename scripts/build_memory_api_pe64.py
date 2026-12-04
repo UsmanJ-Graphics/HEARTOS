@@ -85,6 +85,17 @@ def main() -> None:
 
     emit(b"\x48\x83\xEC\x58")                 # shadow space plus local buffer
 
+    emit(b"\x31\xC9")                         # GetModuleHandleA(NULL)
+    call_import("GetModuleHandleA")
+    emit(b"\x48\xB9\x00\x00\x00\x40\x01\x00\x00\x00")
+    emit(b"\x48\x39\xC8")
+    branches["wrong_module_handle_a"] = emit(b"\x0F\x85\x00\x00\x00\x00")
+    emit(b"\x31\xC9")                         # GetModuleHandleW(NULL)
+    call_import("GetModuleHandleW")
+    emit(b"\x48\xB9\x00\x00\x00\x40\x01\x00\x00\x00")
+    emit(b"\x48\x39\xC8")
+    branches["wrong_module_handle_w"] = emit(b"\x0F\x85\x00\x00\x00\x00")
+
     # Exercise UCRT memory/string calls against the known HELLO path.
     emit(b"\x48\x8D\x4C\x24\x28")
     emit(b"\x48\x8D\x15\x00\x00\x00\x00")
@@ -389,6 +400,8 @@ def main() -> None:
         "crt_memmove_failed": 39,
         "crt_memset_failed": 40,
         "crt_malloc_failed": 41,
+        "wrong_module_handle_a": 42,
+        "wrong_module_handle_w": 43,
     }
     # Each failure path loads its exit code and jumps to one shared
     # ExitProcess call shared by every failure path.
@@ -434,21 +447,22 @@ def main() -> None:
     kernel_names += ("GetCurrentProcess", "GetCurrentThreadId", "Sleep",
                      "GetFileSize", "GetLastError", "SetLastError",
                      "GetTickCount", "QueryPerformanceCounter",
-                     "QueryPerformanceFrequency")
+                     "QueryPerformanceFrequency", "GetModuleHandleA",
+                     "GetModuleHandleW")
     crt_names = ("memcpy", "memmove", "memset", "memcmp", "strlen",
                  "strcmp", "strcpy", "malloc", "free")
-    names_by_module = (("KERNELBASE.dll", kernel_names, 0x2040, 0x2160, 0x2290),
-                       ("UCRTBASE.dll", crt_names, 0x2108, 0x2230, 0x22A0))
-    name_cursor = 0x22B0
+    names_by_module = (("KERNELBASE.dll", kernel_names, 0x2040, 0x2180, 0x22C0),
+                       ("UCRTBASE.dll", crt_names, 0x2120, 0x2260, 0x22D0))
+    name_cursor = 0x22E0
     name_rvas = {}
     iat_rvas = {}
     for module_index, (_, names, ilt_rva, iat_rva, _) in enumerate(names_by_module):
         table_end = ilt_rva + (len(names) + 1) * 8
-        if module_index == 0 and table_end > 0x2108:
+        if module_index == 0 and table_end > 0x2120:
             raise SystemExit("MEMTEST.EXE KERNELBASE lookup table overlaps UCRT lookup table")
-        if module_index == 1 and table_end > 0x2160:
+        if module_index == 1 and table_end > 0x2180:
             raise SystemExit("MEMTEST.EXE UCRT lookup table overlaps KERNELBASE IAT")
-        next_iat_rva = 0x2230 if module_index == 0 else 0x2290
+        next_iat_rva = 0x2260 if module_index == 0 else 0x22C0
         if iat_rva + (len(names) + 1) * 8 > next_iat_rva:
             raise SystemExit("MEMTEST.EXE import address table overlaps next region")
         iat_rvas.update({name: iat_rva + index * 8
