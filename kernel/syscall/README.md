@@ -126,6 +126,10 @@ word when requested and returns the low word in `RAX`; errors are negative
 errno-style results.
 `GET_LAST_ERROR` (number `47`) returns the current thread's Win32 last-error
 value. `SET_LAST_ERROR` (number `48`) sets it from the low 32 bits of `RDI`.
+`QUERY_PERFORMANCE` (number `49`) takes a writable `LARGE_INTEGER*` in `RDI`
+and a selector in `RSI`: zero safely stores the current 100 Hz PIT tick count,
+and one stores the timer frequency in ticks per second. It returns zero on
+success or a negative errno-style error for an invalid selector or pointer.
 Unknown numbers return `-38` (`ENOSYS`). Eight unsupported user syscall numbers
 within one PIT second are additionally treated as a security probe: the kernel
 records a Heart security-breach event and enters PROTECT. The disposable QEMU

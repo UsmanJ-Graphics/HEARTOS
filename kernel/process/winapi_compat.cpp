@@ -119,6 +119,12 @@ namespace WinAPI
             offset = GET_TICK_COUNT64_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetTickCount"))
             offset = GET_TICK_COUNT_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name,
+                                               "QueryPerformanceCounter"))
+            offset = QUERY_PERFORMANCE_COUNTER_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name,
+                                               "QueryPerformanceFrequency"))
+            offset = QUERY_PERFORMANCE_FREQUENCY_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetFileType"))
             offset = GET_FILE_TYPE_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetCurrentProcessId"))
@@ -399,6 +405,30 @@ namespace WinAPI
             0x6B, 0xC0, 0x0A,                         // imul eax,eax,10 ms/tick
             0xC3                                      // ret (DWORD in eax)
         };
+        /* QueryPerformanceCounter(out): safely copy the raw PIT tick count. */
+        static const uint8_t query_performance_counter[] = {
+            0x57, 0x56,                               // preserve rdi, rsi
+            0x48, 0x89, 0xCF,                         // mov rdi,rcx (output)
+            0x31, 0xF6,                               // xor esi,esi (counter)
+            0xB8, 0x31, 0, 0, 0,                     // mov eax,QUERY_PERFORMANCE (49)
+            0xCD, 0x80,                               // int 0x80
+            0x48, 0x85, 0xC0,                         // test rax,rax
+            0x0F, 0x94, 0xC0,                         // sete al
+            0x0F, 0xB6, 0xC0,                         // movzx eax,al
+            0x5E, 0x5F, 0xC3                          // restore; ret BOOL
+        };
+        /* QueryPerformanceFrequency(out): expose PIT ticks per second. */
+        static const uint8_t query_performance_frequency[] = {
+            0x57, 0x56,                               // preserve rdi, rsi
+            0x48, 0x89, 0xCF,                         // mov rdi,rcx (output)
+            0xBE, 0x01, 0, 0, 0,                     // mov esi,1 (frequency)
+            0xB8, 0x31, 0, 0, 0,                     // mov eax,QUERY_PERFORMANCE (49)
+            0xCD, 0x80,                               // int 0x80
+            0x48, 0x85, 0xC0,                         // test rax,rax
+            0x0F, 0x94, 0xC0,                         // sete al
+            0x0F, 0xB6, 0xC0,                         // movzx eax,al
+            0x5E, 0x5F, 0xC3                          // restore; ret BOOL
+        };
 
         /* GetFileType(handle): return FILE_TYPE_DISK, CHAR, or UNKNOWN. */
         static const uint8_t get_file_type[] = {
@@ -568,7 +598,15 @@ namespace WinAPI
                       GET_TICK_COUNT_OFFSET - SET_LAST_ERROR_FROM_ERRNO_OFFSET,
                       "stub overlap");
         static_assert(sizeof(get_tick_count) <=
-                      STUB_PAGE_SIZE - GET_TICK_COUNT_OFFSET, "stub overlap");
+                      QUERY_PERFORMANCE_COUNTER_OFFSET - GET_TICK_COUNT_OFFSET,
+                      "stub overlap");
+        static_assert(sizeof(query_performance_counter) <=
+                      QUERY_PERFORMANCE_FREQUENCY_OFFSET -
+                          QUERY_PERFORMANCE_COUNTER_OFFSET,
+                      "stub overlap");
+        static_assert(sizeof(query_performance_frequency) <=
+                      STUB_PAGE_SIZE - QUERY_PERFORMANCE_FREQUENCY_OFFSET,
+                      "stub overlap");
 
         copy_code(page, EXIT_PROCESS_OFFSET, exit_process,
                   sizeof(exit_process));
@@ -618,6 +656,11 @@ namespace WinAPI
                   set_last_error_from_errno, sizeof(set_last_error_from_errno));
         copy_code(page, GET_TICK_COUNT_OFFSET, get_tick_count,
                   sizeof(get_tick_count));
+        copy_code(page, QUERY_PERFORMANCE_COUNTER_OFFSET,
+                  query_performance_counter, sizeof(query_performance_counter));
+        copy_code(page, QUERY_PERFORMANCE_FREQUENCY_OFFSET,
+                  query_performance_frequency,
+                  sizeof(query_performance_frequency));
         copy_code(page, RETURN_TO_EXIT_OFFSET, return_to_exit,
                   sizeof(return_to_exit));
         return true;

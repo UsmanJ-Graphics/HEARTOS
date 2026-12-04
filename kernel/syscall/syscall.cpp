@@ -172,6 +172,34 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         return 0;
     }
 
+    if (number == Syscall::QUERY_PERFORMANCE)
+    {
+        /* argument1 = LARGE_INTEGER* output, argument2 = 0 counter / 1 Hz. */
+        if (argument2 > 1)
+        {
+            number = EINVAL_VALUE;
+            return 0;
+        }
+        if (!argument1 || !Memory::Virtual::user_range_writable(
+                              argument1, sizeof(uint64_t)))
+        {
+            number = EFAULT_VALUE;
+            return 0;
+        }
+        const uint64_t value = argument2 == 0
+            ? Interrupts::timer_ticks()
+            : Interrupts::timer_frequency_hz();
+        if (value == 0)
+        {
+            number = EINVAL_VALUE;
+            return 0;
+        }
+        number = Memory::Virtual::copy_to_user(argument1, &value,
+                                               sizeof(value))
+            ? 0 : EFAULT_VALUE;
+        return 0;
+    }
+
     if (number == Syscall::SLEEP_TICKS)
     {
         if (argument1 == 0)

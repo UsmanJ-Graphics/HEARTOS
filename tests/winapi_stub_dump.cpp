@@ -17,6 +17,7 @@ int main(int argc, char** argv)
         "\"CreateFileA\":%u,\"ReadFile\":%u,\"CloseHandle\":%u,\"SetFilePointer\":%u,"
         "\"GetFileSizeEx\":%u,\"GetFileAttributesA\":%u,\"GetTickCount64\":%u,\"GetFileType\":%u,"
         "\"GetCurrentProcessId\":%u,\"GetCurrentProcess\":%u,\"GetCurrentThreadId\":%u,\"Sleep\":%u,\"GetFileSize\":%u,\"SetLastError\":%u,\"GetTickCount\":%u,"
+        "\"QueryPerformanceCounter\":%u,\"QueryPerformanceFrequency\":%u,"
         "\"ReturnToExit\":%u,\"StubPageSize\":%u}\n",
         (unsigned)EXIT_PROCESS_OFFSET, (unsigned)GET_STD_HANDLE_OFFSET, (unsigned)WRITE_FILE_OFFSET,
         (unsigned)GET_LAST_ERROR_OFFSET, (unsigned)VIRTUAL_ALLOC_OFFSET, (unsigned)VIRTUAL_FREE_OFFSET,
@@ -33,6 +34,8 @@ int main(int argc, char** argv)
         (unsigned)GET_FILE_SIZE_OFFSET,
         (unsigned)SET_LAST_ERROR_OFFSET,
         (unsigned)GET_TICK_COUNT_OFFSET,
+        (unsigned)QUERY_PERFORMANCE_COUNTER_OFFSET,
+        (unsigned)QUERY_PERFORMANCE_FREQUENCY_OFFSET,
         (unsigned)RETURN_TO_EXIT_OFFSET, (unsigned)STUB_PAGE_SIZE);
     std::fclose(f); return 0;
 }

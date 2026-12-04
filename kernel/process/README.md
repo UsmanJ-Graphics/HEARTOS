@@ -85,7 +85,7 @@ supported-export list below. It supports `ExitProcess`, `GetStdHandle`,
 `WriteFile`, `WriteConsoleA`, `GetLastError`, `VirtualAlloc`, `VirtualFree`,
 `GetProcessHeap`, `HeapAlloc`, `HeapFree`, `CreateFileA`, `ReadFile`,
 `SetFilePointer`, `GetFileSizeEx`, `GetFileAttributesA`, `GetTickCount64`,
-`GetTickCount`,
+`GetTickCount`, `QueryPerformanceCounter`, `QueryPerformanceFrequency`,
 `GetFileType`, `GetCurrentProcessId`, `GetCurrentProcess`,
 `GetCurrentThreadId`, `Sleep`, `GetFileSize`, `SetLastError`, and
 `CloseHandle`.
@@ -121,6 +121,11 @@ does not report timestamps, hidden/system flags, or other Windows attributes.
 PIT counter to milliseconds. The value is monotonic since boot but has 10 ms
 source resolution. `GetTickCount` uses the same source and returns the low
 32 bits of elapsed milliseconds, matching the Windows wraparound behavior.
+`QueryPerformanceCounter` returns the current PIT tick count as a 64-bit
+counter; `QueryPerformanceFrequency` reports the configured PIT rate (100 Hz
+in the current boot configuration). Both validate their output pointers in
+the kernel before copying the 64-bit value. The counter is monotonic but has
+10 ms resolution, so it is not suitable for fine-grained profiling.
 `GetFileType` returns `FILE_TYPE_DISK` for an open VFS file, `FILE_TYPE_CHAR`
 for HeartOS's current standard console handle, and `FILE_TYPE_UNKNOWN` for
 invalid handles. It does not classify pipes or devices.
@@ -164,7 +169,11 @@ between calls, 20 if `Sleep(1)` does not wait at least one timer tick, 21 if
 if `GetLastError` does not return the set value, 24 if clearing the slot does
 not return zero, 25-26 if failed `GetFileSize` behavior or its error mapping
 differs, 27-28 if failed `GetFileSizeEx` behavior or its mapping differs, and
-29 if `GetTickCount` does not advance after the timed sleep.
+29 if `GetTickCount` does not advance after the timed sleep, 30 if the
+performance-frequency call fails, 31 if it reports the wrong frequency, 32 or
+34 if a performance-counter call fails, and 33 if the counter does not advance
+after the timed sleep. The fixture reports
+`Win64 performance/time/file APIs passed.` on success.
 The expected size is baked in at
 build time from `DEFAULT_HELLO_TXT`
 in `scripts/build_memory_api_pe64.py`, or from the real file via

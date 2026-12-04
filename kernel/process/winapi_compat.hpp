@@ -36,6 +36,8 @@ namespace WinAPI
     constexpr uint32_t SET_LAST_ERROR_OFFSET = 0x680;
     constexpr uint32_t SET_LAST_ERROR_FROM_ERRNO_OFFSET = 0x6C0;
     constexpr uint32_t GET_TICK_COUNT_OFFSET = 0x700;
+    constexpr uint32_t QUERY_PERFORMANCE_COUNTER_OFFSET = 0x740;
+    constexpr uint32_t QUERY_PERFORMANCE_FREQUENCY_OFFSET = 0x780;
     constexpr uint32_t RETURN_TO_EXIT_OFFSET = 0x150;
 
     enum class Error : uint8_t

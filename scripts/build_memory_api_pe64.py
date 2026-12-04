@@ -85,6 +85,20 @@ def main() -> None:
 
     emit(b"\x48\x83\xEC\x58")                 # shadow space plus local buffer
 
+    # QPC exposes PIT ticks; QPF reports their units per second.
+    emit(b"\x48\x8D\x4C\x24\x48")         # rcx = LARGE_INTEGER output
+    call_import("QueryPerformanceFrequency")
+    emit(b"\x84\xC0")                         # BOOL success
+    branches["qpf_failed"] = emit(b"\x0F\x84\x00\x00\x00\x00")
+    emit(b"\x48\x83\x7C\x24\x48\x64")   # frequency must be 100 Hz
+    branches["wrong_qpf"] = emit(b"\x0F\x85\x00\x00\x00\x00")
+    emit(b"\x48\x8D\x4C\x24\x48")
+    call_import("QueryPerformanceCounter")
+    emit(b"\x84\xC0")
+    branches["qpc_initial_failed"] = emit(b"\x0F\x84\x00\x00\x00\x00")
+    emit(b"\x48\x8B\x44\x24\x48")         # save initial counter
+    emit(b"\x48\x89\x44\x24\x38")         # qword [rsp+38]
+
     # GetTickCount64 must be monotonic. Equality is valid at the PIT's 10 ms
     # resolution, including when both calls occur during one timer interval.
     call_import("GetTickCount64")
@@ -101,6 +115,13 @@ def main() -> None:
     emit(b"\x48\x2B\x44\x24\x40")           # elapsed milliseconds
     emit(b"\x48\x83\xF8\x0A")               # PIT resolution is 10 ms
     branches["sleep_too_short"] = emit(b"\x0F\x82\x00\x00\x00\x00")
+    emit(b"\x48\x8D\x4C\x24\x48")
+    call_import("QueryPerformanceCounter")
+    emit(b"\x84\xC0")
+    branches["qpc_after_sleep_failed"] = emit(b"\x0F\x84\x00\x00\x00\x00")
+    emit(b"\x48\x8B\x44\x24\x48")         # load written counter (API returns BOOL)
+    emit(b"\x48\x3B\x44\x24\x38")         # counter must advance after sleep
+    branches["qpc_did_not_advance"] = emit(b"\x0F\x86\x00\x00\x00\x00")
     call_import("GetTickCount")
     emit(b"\x3B\x44\x24\x40")             # compare DWORD count with start
     branches["tick_count_did_not_advance"] = emit(b"\x0F\x86\x00\x00\x00\x00")
@@ -260,7 +281,7 @@ def main() -> None:
     emit(b"\xB9\xF5\xFF\xFF\xFF")           # stdout handle request
     call_import("GetStdHandle")
     emit(b"\x48\x89\xC1")                     # rcx = stdout
-    message = b"Win64 time/file/thread-error APIs passed.\r\n"
+    message = b"Win64 performance/time/file APIs passed.\r\n"
     lea_message = emit(b"\x48\x8D\x15\x00\x00\x00\x00")
     emit(b"\x41\xB8" + struct.pack("<I", len(message)))
     emit(b"\x4C\x8D\x4C\x24\x28")           # r9 = bytes written
@@ -300,6 +321,11 @@ def main() -> None:
         "get_file_size_ex_bad_handle_result": 27,
         "get_file_size_ex_bad_handle_error": 28,
         "tick_count_did_not_advance": 29,
+        "qpf_failed": 30,
+        "wrong_qpf": 31,
+        "qpc_initial_failed": 32,
+        "qpc_did_not_advance": 33,
+        "qpc_after_sleep_failed": 34,
     }
     # Each failure path loads its exit code and jumps to one shared
     # ExitProcess call, which keeps code and data inside the 0x200-byte .text.
@@ -344,8 +370,9 @@ def main() -> None:
     names += ("GetFileSize",)
     names += ("GetLastError", "SetLastError")
     names += ("GetTickCount",)
+    names += ("QueryPerformanceCounter", "QueryPerformanceFrequency")
     ilt_rva, iat_rva, module_name_rva, first_name_rva = (
-        0x2038, 0x20F0, 0x21C0, 0x21D0)
+        0x2028, 0x20F0, 0x21C0, 0x21D0)
     # Each table holds one 8-byte thunk per import plus a null terminator.
     if ilt_rva + (len(names) + 1) * 8 > iat_rva:
         raise SystemExit("MEMTEST.EXE import lookup table overlaps the IAT")

@@ -58,6 +58,8 @@
 #define HEARTOS_SYSCALL_GET_LAST_ERROR 47
 /* SET_LAST_ERROR(value): set the current thread's Win32 last-error value. */
 #define HEARTOS_SYSCALL_SET_LAST_ERROR 48
+/* QUERY_PERFORMANCE(ptr, kind): safely write PIT count (kind 0) or Hz (kind 1). */
+#define HEARTOS_SYSCALL_QUERY_PERFORMANCE 49
 #define HEARTOS_GUI_MAX_FILL_PIXELS 32768u
 #define HEARTOS_GUI_MAX_LINE_PIXELS 32768u
 #define HEARTOS_GUI_MAX_BLIT_ROW_PIXELS 512u

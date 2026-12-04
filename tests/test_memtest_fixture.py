@@ -55,6 +55,7 @@ SYS_SLEEP_TICKS = 45                       # HEARTOS_SYSCALL_SLEEP_TICKS
 SYS_GET_FILE_SIZE_LOW = 46                 # HEARTOS_SYSCALL_GET_FILE_SIZE_LOW
 SYS_GET_LAST_ERROR = 47                    # HEARTOS_SYSCALL_GET_LAST_ERROR
 SYS_SET_LAST_ERROR = 48                    # HEARTOS_SYSCALL_SET_LAST_ERROR
+SYS_QUERY_PERFORMANCE = 49                 # HEARTOS_SYSCALL_QUERY_PERFORMANCE
 MAX_FILE_IO_LENGTH = 256
 HELLO_TXT = b"HeartOS disk-backed FAT32 read works.\r\n" * 16
 
@@ -115,6 +116,15 @@ class GuestKernel:
         elif rax == SYS_SET_LAST_ERROR:
             self.last_error = a1 & 0xFFFFFFFF
             ret = 0
+        elif rax == SYS_QUERY_PERFORMANCE:
+            if a2 > 1:
+                ret = neg(EINVAL)
+            elif not a1 or not self._writable(a1, 8):
+                ret = neg(EFAULT)
+            else:
+                value = 100 if a2 == 1 else self.ticks
+                uc.mem_write(a1, struct.pack("<Q", value))
+                ret = 0
         elif rax == SYS_SLEEP_TICKS:
             self.ticks += a1
             ret = 0
@@ -265,7 +275,7 @@ def _build_fixture(workdir, name="MEMTEST.EXE", hello=None):
 
 
 def _imports(pe):
-    """Return [(iat_rva, name)] from the fixture's single KERNEL32 import descriptor."""
+    """Return [(iat_rva, name)] from the fixture's single KERNELBASE import descriptor."""
     pe_off = struct.unpack_from("<I", pe, 0x3C)[0]
     opt = pe_off + 24
     imp_rva = struct.unpack_from("<I", pe, opt + 112 + 8)[0]
@@ -312,6 +322,8 @@ class Env:
         by_name["GetLastError"] = "GetLastError"
         by_name["SetLastError"] = "SetLastError"
         by_name["GetTickCount"] = "GetTickCount"
+        by_name["QueryPerformanceCounter"] = "QueryPerformanceCounter"
+        by_name["QueryPerformanceFrequency"] = "QueryPerformanceFrequency"
         for iat_rva, name in _imports(pe):
             uc.mem_write(IMAGE_BASE + iat_rva, struct.pack("<Q", STUB_PAGE + offsets[by_name[name]]))
         uc.hook_add(UC_HOOK_INTR, self.k.on_int)
@@ -366,7 +378,7 @@ class MemtestAndStubTests(unittest.TestCase):
     def test_memtest_exits_zero_and_prints_success(self):
         e = self.env()
         self.assertEqual(e.run_program(), ("exit", 0))
-        self.assertEqual(bytes(e.k.out), b"Win64 time/file/thread-error APIs passed.\r\n")
+        self.assertEqual(bytes(e.k.out), b"Win64 performance/time/file APIs passed.\r\n")
 
     def test_regression_32bit_store_to_lpOverlapped_slot_gives_exit_5(self):
         """Re-create the original bug: lpOverlapped cleared with a DWORD store leaves the

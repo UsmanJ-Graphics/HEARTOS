@@ -69,6 +69,7 @@ namespace
 
     IdtGate idt[256];
     volatile uint64_t pit_tick_count = 0;
+    uint32_t pit_frequency_hz = 0;
     bool pit_started = false;
     bool idt_initialized = false;
 
@@ -169,6 +170,7 @@ namespace Interrupts
         outb(PIT_CHANNEL_0, static_cast<uint8_t>(divisor >> 8));
 
         pit_tick_count = 0;
+        pit_frequency_hz = frequency_hz;
         Telemetry::reset_cpu_ticks();
         pit_started = true;
         __asm__ __volatile__("sti" : : : "memory");
@@ -178,6 +180,11 @@ namespace Interrupts
     uint64_t timer_ticks()
     {
         return pit_tick_count;
+    }
+
+    uint32_t timer_frequency_hz()
+    {
+        return pit_frequency_hz;
     }
 
     bool enable_irq(uint8_t irq)
