@@ -104,12 +104,20 @@ int main()
     }
 
     std::memcpy(module.name, "MSVCRT.dll", 11);
+    std::memcpy(import.name, "memcpy", 7);
+    if (!Process::WinAPI::resolve_import(module, import, 0x50000000,
+                                         &address) ||
+        address != 0x50000000 + Process::WinAPI::CRT_MEMCPY_OFFSET)
+    {
+        std::fputs("FAIL: resolve MSVCRT memcpy import\n", stderr);
+        return 1;
+    }
     std::memcpy(import.name, "ExitProcess", 12);
     if (Process::WinAPI::resolve_import(module, import, 0x50000000,
                                         &address, &error) ||
-        error != Process::WinAPI::Error::UnsupportedModule)
+        error != Process::WinAPI::Error::UnsupportedImport)
     {
-        std::fputs("FAIL: reject unsupported DLL\n", stderr);
+        std::fputs("FAIL: reject kernel import from CRT module\n", stderr);
         return 1;
     }
 

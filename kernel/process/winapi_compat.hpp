@@ -38,6 +38,15 @@ namespace WinAPI
     constexpr uint32_t GET_TICK_COUNT_OFFSET = 0x700;
     constexpr uint32_t QUERY_PERFORMANCE_COUNTER_OFFSET = 0x740;
     constexpr uint32_t QUERY_PERFORMANCE_FREQUENCY_OFFSET = 0x780;
+    constexpr uint32_t CRT_MEMCPY_OFFSET = 0x800;
+    constexpr uint32_t CRT_MEMMOVE_OFFSET = 0x840;
+    constexpr uint32_t CRT_MEMSET_OFFSET = 0x880;
+    constexpr uint32_t CRT_MEMCMP_OFFSET = 0x8C0;
+    constexpr uint32_t CRT_STRLEN_OFFSET = 0x900;
+    constexpr uint32_t CRT_STRCMP_OFFSET = 0x940;
+    constexpr uint32_t CRT_STRCPY_OFFSET = 0x980;
+    constexpr uint32_t CRT_MALLOC_OFFSET = 0x9C0;
+    constexpr uint32_t CRT_FREE_OFFSET = 0xA00;
     constexpr uint32_t RETURN_TO_EXIT_OFFSET = 0x150;
 
     enum class Error : uint8_t

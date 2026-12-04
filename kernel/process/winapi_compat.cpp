@@ -65,10 +65,15 @@ namespace WinAPI
         /* Modern Windows import tables may name KernelBase or an API-set
            contract instead of Kernel32. Resolve only the explicit exports
            below for those modules; this does not imply full DLL support. */
+        const bool crt_module =
+            equal_ascii_case_insensitive(module.name, "MSVCRT.dll") ||
+            equal_ascii_case_insensitive(module.name, "UCRTBASE.dll") ||
+            starts_ascii_case_insensitive(module.name, "api-ms-win-crt-");
         const bool supported_module =
             equal_ascii_case_insensitive(module.name, "KERNEL32.dll") ||
             equal_ascii_case_insensitive(module.name, "KERNELBASE.dll") ||
-            starts_ascii_case_insensitive(module.name, "api-ms-win-core-");
+            starts_ascii_case_insensitive(module.name, "api-ms-win-core-") ||
+            crt_module;
         if (!supported_module)
         {
             if (error)
@@ -125,6 +130,24 @@ namespace WinAPI
         else if (equal_ascii_case_insensitive(import.name,
                                                "QueryPerformanceFrequency"))
             offset = QUERY_PERFORMANCE_FREQUENCY_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "memcpy"))
+            offset = CRT_MEMCPY_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "memmove"))
+            offset = CRT_MEMMOVE_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "memset"))
+            offset = CRT_MEMSET_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "memcmp"))
+            offset = CRT_MEMCMP_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "strlen"))
+            offset = CRT_STRLEN_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "strcmp"))
+            offset = CRT_STRCMP_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "strcpy"))
+            offset = CRT_STRCPY_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "malloc"))
+            offset = CRT_MALLOC_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "free"))
+            offset = CRT_FREE_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetFileType"))
             offset = GET_FILE_TYPE_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetCurrentProcessId"))
@@ -140,6 +163,15 @@ namespace WinAPI
         else if (equal_ascii_case_insensitive(import.name, "SetLastError"))
             offset = SET_LAST_ERROR_OFFSET;
         else
+        {
+            if (error)
+                *error = Error::UnsupportedImport;
+            return false;
+        }
+
+        const bool crt_export = offset >= CRT_MEMCPY_OFFSET &&
+                                offset <= CRT_FREE_OFFSET;
+        if (crt_module != crt_export)
         {
             if (error)
                 *error = Error::UnsupportedImport;
@@ -429,6 +461,122 @@ namespace WinAPI
             0x0F, 0xB6, 0xC0,                         // movzx eax,al
             0x5E, 0x5F, 0xC3                          // restore; ret BOOL
         };
+        /* Minimal MSVCRT/UCRT memory and string primitives. */
+        static const uint8_t crt_memcpy[] = {
+            0x57, 0x56,                               // preserve rdi, rsi
+            0x48, 0x89, 0xC8,                         // return destination in rax
+            0x48, 0x89, 0xCF,                         // rdi = destination
+            0x48, 0x89, 0xD6,                         // rsi = source
+            0x4C, 0x89, 0xC1,                         // rcx = length
+            0xFC, 0xF3, 0xA4,                         // cld; rep movsb
+            0x5E, 0x5F, 0xC3
+        };
+        static const uint8_t crt_memmove[] = {
+            0x57, 0x56,                               // preserve rdi, rsi
+            0x48, 0x89, 0xC8,                         // return destination
+            0x4D, 0x85, 0xC0,                         // test length
+            0x74, 0x2F,                               // jz .done
+            0x48, 0x39, 0xD1,                         // cmp destination,source
+            0x76, 0x1E,                               // jbe .forward
+            0x49, 0x89, 0xC9,                         // r9 = destination
+            0x49, 0x29, 0xD1,                         // r9 -= source
+            0x4D, 0x39, 0xC1,                         // cmp distance,length
+            0x73, 0x13,                               // jae .forward
+            0x4A, 0x8D, 0x7C, 0x01, 0xFF,           // rdi = dst+len-1
+            0x4A, 0x8D, 0x74, 0x02, 0xFF,           // rsi = src+len-1
+            0x4C, 0x89, 0xC1,                         // rcx = length
+            0xFD, 0xF3, 0xA4,                         // std; rep movsb
+            0xFC,                                     // restore clear direction
+            0xEB, 0x0C,                               // jmp .done
+            0x48, 0x89, 0xCF,                         // .forward: rdi = destination
+            0x48, 0x89, 0xD6,                         // rsi = source
+            0x4C, 0x89, 0xC1,                         // rcx = length
+            0xFC, 0xF3, 0xA4,                         // cld; rep movsb
+            0x5E, 0x5F, 0xC3                          // .done: restore; ret
+        };
+        static const uint8_t crt_memset[] = {
+            0x57,                                     // preserve rdi
+            0x49, 0x89, 0xC9,                         // preserve destination in r9
+            0x48, 0x89, 0xCF,                         // rdi = destination
+            0x4C, 0x89, 0xC1,                         // rcx = length
+            0x88, 0xD0,                               // al = byte value
+            0xFC, 0xF3, 0xAA,                         // cld; rep stosb
+            0x4C, 0x89, 0xC8,                         // return destination
+            0x5F, 0xC3
+        };
+        static const uint8_t crt_memcmp[] = {
+            0x31, 0xC0,                               // default equal
+            0x4D, 0x85, 0xC0,                         // test length
+            0x74, 0x18,                               // jz .return
+            0x44, 0x0F, 0xB6, 0x09,                   // r9d = byte [rcx]
+            0x44, 0x0F, 0xB6, 0x12,                   // r10d = byte [rdx]
+            0x45, 0x39, 0xD1,                         // cmp r9d,r10d
+            0x75, 0x0C,                               // jne .different
+            0x48, 0xFF, 0xC1,                         // inc rcx
+            0x48, 0xFF, 0xC2,                         // inc rdx
+            0x49, 0xFF, 0xC8,                         // dec r8
+            0x75, 0xE8,                               // jnz .loop
+            0xC3,                                     // .return
+            0x44, 0x89, 0xC8,                         // .different: eax = r9d
+            0x44, 0x29, 0xD0,                         // eax -= r10d
+            0xC3
+        };
+        static const uint8_t crt_strlen[] = {
+            0x31, 0xD2,                               // rdx = length
+            0x80, 0x3C, 0x11, 0,                     // cmp byte [rcx+rdx],0
+            0x74, 0x04,                               // je .done
+            0x48, 0xFF, 0xC2,                         // inc rdx
+            0xEB, 0xF5,                               // jmp .loop
+            0x48, 0x89, 0xD0,                         // .done: rax = length
+            0xC3
+        };
+        static const uint8_t crt_strcmp[] = {
+            0x44, 0x0F, 0xB6, 0x01,                   // r8d = byte [rcx]
+            0x44, 0x0F, 0xB6, 0x0A,                   // r9d = byte [rdx]
+            0x45, 0x39, 0xC8,                         // cmp r8d,r9d
+            0x75, 0x0D,                               // jne .different
+            0x45, 0x85, 0xC0,                         // test r8d,r8d
+            0x74, 0x0F,                               // je .equal
+            0x48, 0xFF, 0xC1,                         // inc rcx
+            0x48, 0xFF, 0xC2,                         // inc rdx
+            0xEB, 0xE6,                               // jmp .loop
+            0x44, 0x89, 0xC0,                         // .different: eax = r8d
+            0x44, 0x29, 0xC8,                         // eax -= r9d
+            0xC3,                                     // ret
+            0x31, 0xC0,                               // .equal: xor eax,eax
+            0xC3
+        };
+        static const uint8_t crt_strcpy[] = {
+            0x49, 0x89, 0xC8,                         // r8 = destination (return value)
+            0x8A, 0x02,                               // .loop: al = [rdx]
+            0x88, 0x01,                               // [rcx] = al
+            0x48, 0xFF, 0xC1,                         // inc rcx
+            0x48, 0xFF, 0xC2,                         // inc rdx
+            0x84, 0xC0,                               // test al,al
+            0x75, 0xF2,                               // jnz .loop
+            0x4C, 0x89, 0xC0,                         // rax = destination
+            0xC3
+        };
+        static const uint8_t crt_malloc[] = {
+            0x48, 0x85, 0xC9,                         // size zero -> null
+            0x74, 0x0D,
+            0x57,                                     // preserve rdi
+            0x48, 0x89, 0xCF,                         // rdi = size
+            0xB8, 0x25, 0, 0, 0,                     // USER_MEMORY_ALLOCATE (37)
+            0xCD, 0x80,
+            0x5F, 0xC3,
+            0x31, 0xC0, 0xC3                          // .zero: return NULL
+        };
+        static const uint8_t crt_free[] = {
+            0x48, 0x85, 0xC9,                         // free(NULL) is a no-op
+            0x74, 0x0C,
+            0x57,
+            0x48, 0x89, 0xCF,                         // rdi = allocation base
+            0xB8, 0x26, 0, 0, 0,                     // USER_MEMORY_FREE (38)
+            0xCD, 0x80,
+            0x5F,
+            0xC3
+        };
 
         /* GetFileType(handle): return FILE_TYPE_DISK, CHAR, or UNKNOWN. */
         static const uint8_t get_file_type[] = {
@@ -605,8 +753,17 @@ namespace WinAPI
                           QUERY_PERFORMANCE_COUNTER_OFFSET,
                       "stub overlap");
         static_assert(sizeof(query_performance_frequency) <=
-                      STUB_PAGE_SIZE - QUERY_PERFORMANCE_FREQUENCY_OFFSET,
+                      CRT_MEMCPY_OFFSET - QUERY_PERFORMANCE_FREQUENCY_OFFSET,
                       "stub overlap");
+        static_assert(sizeof(crt_memcpy) <= CRT_MEMMOVE_OFFSET - CRT_MEMCPY_OFFSET, "stub overlap");
+        static_assert(sizeof(crt_memmove) <= CRT_MEMSET_OFFSET - CRT_MEMMOVE_OFFSET, "stub overlap");
+        static_assert(sizeof(crt_memset) <= CRT_MEMCMP_OFFSET - CRT_MEMSET_OFFSET, "stub overlap");
+        static_assert(sizeof(crt_memcmp) <= CRT_STRLEN_OFFSET - CRT_MEMCMP_OFFSET, "stub overlap");
+        static_assert(sizeof(crt_strlen) <= CRT_STRCMP_OFFSET - CRT_STRLEN_OFFSET, "stub overlap");
+        static_assert(sizeof(crt_strcmp) <= CRT_STRCPY_OFFSET - CRT_STRCMP_OFFSET, "stub overlap");
+        static_assert(sizeof(crt_strcpy) <= CRT_MALLOC_OFFSET - CRT_STRCPY_OFFSET, "stub overlap");
+        static_assert(sizeof(crt_malloc) <= CRT_FREE_OFFSET - CRT_MALLOC_OFFSET, "stub overlap");
+        static_assert(sizeof(crt_free) <= STUB_PAGE_SIZE - CRT_FREE_OFFSET, "stub overlap");
 
         copy_code(page, EXIT_PROCESS_OFFSET, exit_process,
                   sizeof(exit_process));
@@ -661,6 +818,15 @@ namespace WinAPI
         copy_code(page, QUERY_PERFORMANCE_FREQUENCY_OFFSET,
                   query_performance_frequency,
                   sizeof(query_performance_frequency));
+        copy_code(page, CRT_MEMCPY_OFFSET, crt_memcpy, sizeof(crt_memcpy));
+        copy_code(page, CRT_MEMMOVE_OFFSET, crt_memmove, sizeof(crt_memmove));
+        copy_code(page, CRT_MEMSET_OFFSET, crt_memset, sizeof(crt_memset));
+        copy_code(page, CRT_MEMCMP_OFFSET, crt_memcmp, sizeof(crt_memcmp));
+        copy_code(page, CRT_STRLEN_OFFSET, crt_strlen, sizeof(crt_strlen));
+        copy_code(page, CRT_STRCMP_OFFSET, crt_strcmp, sizeof(crt_strcmp));
+        copy_code(page, CRT_STRCPY_OFFSET, crt_strcpy, sizeof(crt_strcpy));
+        copy_code(page, CRT_MALLOC_OFFSET, crt_malloc, sizeof(crt_malloc));
+        copy_code(page, CRT_FREE_OFFSET, crt_free, sizeof(crt_free));
         copy_code(page, RETURN_TO_EXIT_OFFSET, return_to_exit,
                   sizeof(return_to_exit));
         return true;

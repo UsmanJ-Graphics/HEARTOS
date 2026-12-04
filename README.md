@@ -61,6 +61,19 @@ another directory) to override this choice.
 
 This is a working architecture scaffold, not a finished general-purpose operating system. The boot chain is implemented first; kernel subsystems are added one milestone at a time.
 
+## Win64 application compatibility
+
+HeartOS can currently load and run small PE32+ x86-64 console programs. Its
+import bridge supports a bounded set of KERNEL32/KERNELBASE and Windows API-set
+calls, plus these MSVCRT/UCRT memory, string, and allocation exports:
+`memcpy`, `memmove`, `memset`, `memcmp`, `strlen`, `strcmp`, `strcpy`, `malloc`,
+and `free`. `malloc`/`free` use HeartOS's page-backed user memory syscalls; they
+are minimal compatibility shims, not a general-purpose Windows heap. The
+runtime does not yet provide CRT startup, stdio, locale, exceptions, C++ ABI,
+graphics, networking, or arbitrary DLL support. This is an incremental
+compatibility layer and does not run large desktop applications such as Office,
+browsers, Steam, or games yet.
+
 ## Real-hardware Stage 1 fix
 
 The current version includes a hardened BIOS Stage 1 for the Dell Latitude 5480:

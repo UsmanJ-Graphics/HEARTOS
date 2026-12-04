@@ -18,6 +18,8 @@ int main(int argc, char** argv)
         "\"GetFileSizeEx\":%u,\"GetFileAttributesA\":%u,\"GetTickCount64\":%u,\"GetFileType\":%u,"
         "\"GetCurrentProcessId\":%u,\"GetCurrentProcess\":%u,\"GetCurrentThreadId\":%u,\"Sleep\":%u,\"GetFileSize\":%u,\"SetLastError\":%u,\"GetTickCount\":%u,"
         "\"QueryPerformanceCounter\":%u,\"QueryPerformanceFrequency\":%u,"
+        "\"memcpy\":%u,\"memmove\":%u,\"memset\":%u,\"memcmp\":%u,"
+        "\"strlen\":%u,\"strcmp\":%u,\"strcpy\":%u,\"malloc\":%u,\"free\":%u,"
         "\"ReturnToExit\":%u,\"StubPageSize\":%u}\n",
         (unsigned)EXIT_PROCESS_OFFSET, (unsigned)GET_STD_HANDLE_OFFSET, (unsigned)WRITE_FILE_OFFSET,
         (unsigned)GET_LAST_ERROR_OFFSET, (unsigned)VIRTUAL_ALLOC_OFFSET, (unsigned)VIRTUAL_FREE_OFFSET,
@@ -36,6 +38,11 @@ int main(int argc, char** argv)
         (unsigned)GET_TICK_COUNT_OFFSET,
         (unsigned)QUERY_PERFORMANCE_COUNTER_OFFSET,
         (unsigned)QUERY_PERFORMANCE_FREQUENCY_OFFSET,
+        (unsigned)CRT_MEMCPY_OFFSET, (unsigned)CRT_MEMMOVE_OFFSET,
+        (unsigned)CRT_MEMSET_OFFSET, (unsigned)CRT_MEMCMP_OFFSET,
+        (unsigned)CRT_STRLEN_OFFSET, (unsigned)CRT_STRCMP_OFFSET,
+        (unsigned)CRT_STRCPY_OFFSET, (unsigned)CRT_MALLOC_OFFSET,
+        (unsigned)CRT_FREE_OFFSET,
         (unsigned)RETURN_TO_EXIT_OFFSET, (unsigned)STUB_PAGE_SIZE);
     std::fclose(f); return 0;
 }

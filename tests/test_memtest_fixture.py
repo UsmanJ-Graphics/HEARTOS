@@ -275,19 +275,25 @@ def _build_fixture(workdir, name="MEMTEST.EXE", hello=None):
 
 
 def _imports(pe):
-    """Return [(iat_rva, name)] from the fixture's single KERNELBASE import descriptor."""
+    """Return [(iat_rva, name)] for each import descriptor in the fixture."""
     pe_off = struct.unpack_from("<I", pe, 0x3C)[0]
     opt = pe_off + 24
     imp_rva = struct.unpack_from("<I", pe, opt + 112 + 8)[0]
-    ilt, _, _, _, iat = struct.unpack_from("<IIIII", pe, 0x800 + (imp_rva - 0x2000))
-    result, i = [], 0
+    result, descriptor = [], 0
     while True:
-        thunk = struct.unpack_from("<Q", pe, 0x800 + (ilt - 0x2000) + i * 8)[0]
-        if not thunk:
+        desc_off = 0xA00 + (imp_rva - 0x2000) + descriptor * 20
+        ilt, _, _, module_name, iat = struct.unpack_from("<IIIII", pe, desc_off)
+        if not any((ilt, module_name, iat)):
             return result
-        name_off = 0x800 + (thunk - 0x2000) + 2
-        name = pe[name_off:pe.index(b"\0", name_off)].decode()
-        result.append((iat + i * 8, name)); i += 1
+        i = 0
+        while True:
+            thunk = struct.unpack_from("<Q", pe, 0xA00 + ilt - 0x2000 + i * 8)[0]
+            if not thunk:
+                break
+            name_off = 0xA00 + thunk - 0x2000 + 2
+            name = pe[name_off:pe.index(b"\0", name_off)].decode()
+            result.append((iat + i * 8, name)); i += 1
+        descriptor += 1
 
 
 class Env:
@@ -300,8 +306,8 @@ class Env:
         uc = self.uc
         uc.mem_map(IMAGE_BASE, 0x3000, UC_PROT_ALL)            # image (loader sets finer perms)
         uc.mem_write(IMAGE_BASE, bytes(pe[:0x200]))
-        uc.mem_write(IMAGE_BASE + 0x1000, bytes(pe[0x200:0x800]))
-        uc.mem_write(IMAGE_BASE + 0x2000, bytes(pe[0x800:0xC00]))
+        uc.mem_write(IMAGE_BASE + 0x1000, bytes(pe[0x200:0xA00]))
+        uc.mem_write(IMAGE_BASE + 0x2000, bytes(pe[0xA00:0x1000]))
         uc.mem_map(STUB_PAGE, 0x1000, UC_PROT_ALL)
         uc.mem_write(STUB_PAGE, stubs)
         uc.mem_map(STACK_LOW, STACK_TOP - STACK_LOW, UC_PROT_READ | UC_PROT_WRITE)
@@ -324,6 +330,9 @@ class Env:
         by_name["GetTickCount"] = "GetTickCount"
         by_name["QueryPerformanceCounter"] = "QueryPerformanceCounter"
         by_name["QueryPerformanceFrequency"] = "QueryPerformanceFrequency"
+        for name in ("memcpy", "memmove", "memset", "memcmp", "strlen",
+                     "strcmp", "strcpy", "malloc", "free"):
+            by_name[name] = name
         for iat_rva, name in _imports(pe):
             uc.mem_write(IMAGE_BASE + iat_rva, struct.pack("<Q", STUB_PAGE + offsets[by_name[name]]))
         uc.hook_add(UC_HOOK_INTR, self.k.on_int)
@@ -378,7 +387,7 @@ class MemtestAndStubTests(unittest.TestCase):
     def test_memtest_exits_zero_and_prints_success(self):
         e = self.env()
         self.assertEqual(e.run_program(), ("exit", 0))
-        self.assertEqual(bytes(e.k.out), b"Win64 performance/time/file APIs passed.\r\n")
+        self.assertEqual(bytes(e.k.out), b"Win64 CRT/memory/time/file APIs passed.\r\n")
 
     def test_regression_32bit_store_to_lpOverlapped_slot_gives_exit_5(self):
         """Re-create the original bug: lpOverlapped cleared with a DWORD store leaves the

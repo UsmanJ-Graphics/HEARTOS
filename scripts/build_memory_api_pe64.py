@@ -32,7 +32,7 @@ def main() -> None:
     expected_byte = hello[HELLO_SEEK_OFFSET]
     expected_file_attributes = 0x80  # FILE_ATTRIBUTE_NORMAL
 
-    output = bytearray(0xC00)
+    output = bytearray(0x1000)
     pe = 0x80
     optional = pe + 24
     section_table = optional + 0xF0
@@ -44,7 +44,7 @@ def main() -> None:
                      0x8664, 2, 0, 0, 0, 0xF0, 0x0022)
     struct.pack_into("<H", output, optional, 0x20B)
     output[optional + 2] = 14
-    struct.pack_into("<I", output, optional + 4, 0x600)
+    struct.pack_into("<I", output, optional + 4, 0x800)
     struct.pack_into("<I", output, optional + 16, 0x1000)
     struct.pack_into("<I", output, optional + 20, 0x1000)
     struct.pack_into("<Q", output, optional + 24, 0x140000000)
@@ -55,7 +55,7 @@ def main() -> None:
     struct.pack_into("<I", output, optional + 60, 0x200)
     struct.pack_into("<H", output, optional + 68, 3)
     struct.pack_into("<I", output, optional + 108, 16)
-    struct.pack_into("<II", output, optional + 112 + 8, 0x2000, 40)
+    struct.pack_into("<II", output, optional + 112 + 8, 0x2000, 60)
 
     def section(offset: int, name: bytes, virtual_size: int, rva: int,
                 raw_size: int, raw_offset: int, flags: int) -> None:
@@ -64,9 +64,9 @@ def main() -> None:
                          virtual_size, rva, raw_size, raw_offset)
         struct.pack_into("<I", output, offset + 36, flags)
 
-    section(section_table, b".text", 0x600, 0x1000, 0x600, 0x200,
+    section(section_table, b".text", 0x800, 0x1000, 0x800, 0x200,
             0x60000020)
-    section(section_table + 40, b".idata", 0x400, 0x2000, 0x400, 0x800,
+    section(section_table + 40, b".idata", 0x600, 0x2000, 0x600, 0xA00,
             0xC0000040)
 
     code = bytearray()
@@ -84,6 +84,62 @@ def main() -> None:
         )
 
     emit(b"\x48\x83\xEC\x58")                 # shadow space plus local buffer
+
+    # Exercise UCRT memory/string calls against the known HELLO path.
+    emit(b"\x48\x8D\x4C\x24\x28")
+    emit(b"\x48\x8D\x15\x00\x00\x00\x00")
+    lea_crt_source = len(code) - 7
+    emit(b"\x41\xB8\x0B\x00\x00\x00")
+    call_import("memcpy")
+    emit(b"\x48\x8D\x4C\x24\x28")
+    emit(b"\x48\x8D\x15\x00\x00\x00\x00")
+    lea_crt_compare = len(code) - 7
+    emit(b"\x41\xB8\x0B\x00\x00\x00")
+    call_import("memcmp")
+    emit(b"\x85\xC0")
+    branches["crt_memcmp_failed"] = emit(b"\x0F\x85\x00\x00\x00\x00")
+    emit(b"\x48\x8D\x4C\x24\x28")
+    call_import("strlen")
+    emit(b"\x48\x83\xF8\x0A")
+    branches["crt_strlen_failed"] = emit(b"\x0F\x85\x00\x00\x00\x00")
+    emit(b"\x48\x8D\x4C\x24\x28")
+    emit(b"\x48\x8D\x15\x00\x00\x00\x00")
+    lea_crt_strcmp = len(code) - 7
+    call_import("strcmp")
+    emit(b"\x85\xC0")
+    branches["crt_strcmp_failed"] = emit(b"\x0F\x85\x00\x00\x00\x00")
+    emit(b"\x48\x8D\x4C\x24\x40")
+    emit(b"\x48\x8D\x15\x00\x00\x00\x00")
+    lea_crt_strcpy = len(code) - 7
+    call_import("strcpy")
+    emit(b"\x48\x8D\x4C\x24\x40")
+    call_import("strlen")
+    emit(b"\x48\x83\xF8\x0A")
+    branches["crt_strcpy_failed"] = emit(b"\x0F\x85\x00\x00\x00\x00")
+    emit(b"\x48\x8D\x4C\x24\x29")
+    emit(b"\x48\x8D\x54\x24\x28")
+    emit(b"\x41\xB8\x0B\x00\x00\x00")
+    call_import("memmove")
+    emit(b"\x48\x8D\x4C\x24\x29")
+    call_import("strlen")
+    emit(b"\x48\x83\xF8\x0A")
+    branches["crt_memmove_failed"] = emit(b"\x0F\x85\x00\x00\x00\x00")
+    emit(b"\x48\x8D\x4C\x24\x28")
+    emit(b"\xBA\x00\x00\x00\x00")
+    emit(b"\x41\xB8\x0C\x00\x00\x00")
+    call_import("memset")
+    emit(b"\x48\x8D\x4C\x24\x28")
+    call_import("strlen")
+    emit(b"\x48\x85\xC0")
+    branches["crt_memset_failed"] = emit(b"\x0F\x85\x00\x00\x00\x00")
+    emit(b"\xB9\x10\x00\x00\x00")
+    call_import("malloc")
+    emit(b"\x48\x85\xC0")
+    branches["crt_malloc_failed"] = emit(b"\x0F\x84\x00\x00\x00\x00")
+    emit(b"\x48\x89\x44\x24\x50")
+    emit(b"\xC6\x00\x5A")
+    emit(b"\x48\x8B\x4C\x24\x50")
+    call_import("free")
 
     # QPC exposes PIT ticks; QPF reports their units per second.
     emit(b"\x48\x8D\x4C\x24\x48")         # rcx = LARGE_INTEGER output
@@ -281,7 +337,7 @@ def main() -> None:
     emit(b"\xB9\xF5\xFF\xFF\xFF")           # stdout handle request
     call_import("GetStdHandle")
     emit(b"\x48\x89\xC1")                     # rcx = stdout
-    message = b"Win64 performance/time/file APIs passed.\r\n"
+    message = b"Win64 CRT/memory/time/file APIs passed.\r\n"
     lea_message = emit(b"\x48\x8D\x15\x00\x00\x00\x00")
     emit(b"\x41\xB8" + struct.pack("<I", len(message)))
     emit(b"\x4C\x8D\x4C\x24\x28")           # r9 = bytes written
@@ -326,9 +382,16 @@ def main() -> None:
         "qpc_initial_failed": 32,
         "qpc_did_not_advance": 33,
         "qpc_after_sleep_failed": 34,
+        "crt_memcmp_failed": 35,
+        "crt_strlen_failed": 36,
+        "crt_strcmp_failed": 37,
+        "crt_strcpy_failed": 38,
+        "crt_memmove_failed": 39,
+        "crt_memset_failed": 40,
+        "crt_malloc_failed": 41,
     }
     # Each failure path loads its exit code and jumps to one shared
-    # ExitProcess call, which keeps code and data inside the 0x200-byte .text.
+    # ExitProcess call shared by every failure path.
     failure_offsets = {}
     exit_jumps = []
     for label, exit_code in failure_codes.items():
@@ -345,7 +408,7 @@ def main() -> None:
     code.extend(message)
     path_rva = 0x1000 + len(code)
     code.extend(b"/HELLO.TXT\0")
-    if len(code) > 0x600:
+    if len(code) > 0x800:
         raise SystemExit("MEMTEST.EXE code and data exceed the .text section")
 
     def patch_rel32(instruction: int, displacement_offset: int,
@@ -358,57 +421,67 @@ def main() -> None:
         patch_rel32(branches[label], 2, 6, 0x1000 + target)
     patch_rel32(lea_message, 3, 7, message_rva)
     patch_rel32(lea_attributes_path, 3, 7, path_rva)
+    patch_rel32(lea_crt_source, 3, 7, path_rva)
+    patch_rel32(lea_crt_compare, 3, 7, path_rva)
+    patch_rel32(lea_crt_strcmp, 3, 7, path_rva)
+    patch_rel32(lea_crt_strcpy, 3, 7, path_rva)
     patch_rel32(lea_path, 3, 7, path_rva)
 
-    names = ("GetProcessHeap", "HeapAlloc", "HeapFree", "GetStdHandle",
+    kernel_names = ("GetProcessHeap", "HeapAlloc", "HeapFree", "GetStdHandle",
              "CreateFileA", "ReadFile", "CloseHandle", "SetFilePointer",
              "WriteFile", "ExitProcess", "GetFileSizeEx", "GetFileAttributesA",
              "GetTickCount64", "GetFileType", "GetCurrentProcessId")
-    names += ("GetCurrentProcess",)
-    names += ("GetCurrentThreadId",)
-    names += ("Sleep",)
-    names += ("GetFileSize",)
-    names += ("GetLastError", "SetLastError")
-    names += ("GetTickCount",)
-    names += ("QueryPerformanceCounter", "QueryPerformanceFrequency")
-    ilt_rva, iat_rva, module_name_rva, first_name_rva = (
-        0x2028, 0x20F0, 0x21C0, 0x21D0)
-    # Each table holds one 8-byte thunk per import plus a null terminator.
-    if ilt_rva + (len(names) + 1) * 8 > iat_rva:
-        raise SystemExit("MEMTEST.EXE import lookup table overlaps the IAT")
-    if iat_rva + (len(names) + 1) * 8 > module_name_rva:
-        raise SystemExit("MEMTEST.EXE IAT overlaps the module name")
-    iat_rvas = {name: iat_rva + index * 8
-                for index, name in enumerate(names)}
+    kernel_names += ("GetCurrentProcess", "GetCurrentThreadId", "Sleep",
+                     "GetFileSize", "GetLastError", "SetLastError",
+                     "GetTickCount", "QueryPerformanceCounter",
+                     "QueryPerformanceFrequency")
+    crt_names = ("memcpy", "memmove", "memset", "memcmp", "strlen",
+                 "strcmp", "strcpy", "malloc", "free")
+    names_by_module = (("KERNELBASE.dll", kernel_names, 0x2040, 0x2160, 0x2290),
+                       ("UCRTBASE.dll", crt_names, 0x2108, 0x2230, 0x22A0))
+    name_cursor = 0x22B0
+    name_rvas = {}
+    iat_rvas = {}
+    for module_index, (_, names, ilt_rva, iat_rva, _) in enumerate(names_by_module):
+        table_end = ilt_rva + (len(names) + 1) * 8
+        if module_index == 0 and table_end > 0x2108:
+            raise SystemExit("MEMTEST.EXE KERNELBASE lookup table overlaps UCRT lookup table")
+        if module_index == 1 and table_end > 0x2160:
+            raise SystemExit("MEMTEST.EXE UCRT lookup table overlaps KERNELBASE IAT")
+        next_iat_rva = 0x2230 if module_index == 0 else 0x2290
+        if iat_rva + (len(names) + 1) * 8 > next_iat_rva:
+            raise SystemExit("MEMTEST.EXE import address table overlaps next region")
+        iat_rvas.update({name: iat_rva + index * 8
+                         for index, name in enumerate(names)})
+        for name in names:
+            name_rvas[name] = name_cursor
+            name_cursor += 2 + len(name) + 1
     for name, instructions in iat_calls.items():
         for instruction in instructions:
             patch_rel32(instruction, 2, 6, iat_rvas[name])
     output[0x200:0x200 + len(code)] = code
 
-    idata_file = 0x800
-    struct.pack_into("<IIIII", output, idata_file,
-                     ilt_rva, 0, 0, module_name_rva, iat_rva)
-    name_rvas = {}
-    name_cursor = first_name_rva
-    for name in names:
-        name_rvas[name] = name_cursor
-        name_cursor += 2 + len(name) + 1
-    for index, name in enumerate(names):
-        struct.pack_into("<Q", output, idata_file + (ilt_rva - 0x2000) +
-                         index * 8, name_rvas[name])
-        struct.pack_into("<Q", output, idata_file + (iat_rva - 0x2000) +
-                         index * 8,
-                         name_rvas[name])
-        file_offset = idata_file + name_rvas[name] - 0x2000
+    idata_file = 0xA00
+    for module_index, (module_name, names, ilt_rva, iat_rva, module_rva) in enumerate(names_by_module):
+        descriptor = idata_file + module_index * 20
+        struct.pack_into("<IIIII", output, descriptor,
+                         ilt_rva, 0, 0, module_rva, iat_rva)
+        module_at = idata_file + module_rva - 0x2000
+        encoded_module = module_name.encode("ascii") + b"\0"
+        output[module_at:module_at + len(encoded_module)] = encoded_module
+        for index, name in enumerate(names):
+            struct.pack_into("<Q", output, idata_file + ilt_rva - 0x2000 + index * 8,
+                             name_rvas[name])
+            struct.pack_into("<Q", output, idata_file + iat_rva - 0x2000 + index * 8,
+                             name_rvas[name])
+    for name, name_rva in name_rvas.items():
+        file_offset = idata_file + name_rva - 0x2000
         struct.pack_into("<H", output, file_offset, 0)
         output[file_offset + 2:file_offset + 2 + len(name) + 1] = (
             name.encode("ascii") + b"\0"
         )
-    if name_cursor > 0x2000 + 0x400:
+    if name_cursor > 0x2000 + 0x600:
         raise SystemExit("MEMTEST.EXE import names exceed the .idata section")
-    module_at = idata_file + (module_name_rva - 0x2000)
-    module_name = b"KERNELBASE.dll\0"
-    output[module_at:module_at + len(module_name)] = module_name
 
     path = pathlib.Path(args.output)
     path.parent.mkdir(parents=True, exist_ok=True)
