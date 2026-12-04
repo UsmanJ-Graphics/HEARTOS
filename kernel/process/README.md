@@ -78,7 +78,10 @@ and DIR64 relocations; it maps supported images into a ring-3 process, builds a
 Windows-style entry stack, and waits for process exit. Relocatable images can
 use a bounded search for a free 64 KiB-aligned image base.
 
-The current `KERNEL32.dll` shim supports `ExitProcess`, `GetStdHandle`,
+The current shim resolves its supported exports from `KERNEL32.dll`,
+`KERNELBASE.dll`, and `api-ms-win-core-*` API-set contracts. This is module
+name compatibility only: every imported function must still be in the explicit
+supported-export list below. It supports `ExitProcess`, `GetStdHandle`,
 `WriteFile`, `WriteConsoleA`, `GetLastError`, `VirtualAlloc`, `VirtualFree`,
 `GetProcessHeap`, `HeapAlloc`, `HeapFree`, `CreateFileA`, `ReadFile`,
 `SetFilePointer`, `GetFileSizeEx`, `GetFileAttributesA`, `GetTickCount64`,

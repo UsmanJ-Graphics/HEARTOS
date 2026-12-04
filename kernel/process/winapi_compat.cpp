@@ -20,6 +20,24 @@ namespace
         return *left == '\0' && *right == '\0';
     }
 
+    bool starts_ascii_case_insensitive(const char* value, const char* prefix)
+    {
+        if (!value || !prefix)
+            return false;
+        while (*prefix)
+        {
+            char a = *value++;
+            char b = *prefix++;
+            if (a >= 'A' && a <= 'Z')
+                a = static_cast<char>(a - 'A' + 'a');
+            if (b >= 'A' && b <= 'Z')
+                b = static_cast<char>(b - 'A' + 'a');
+            if (a != b)
+                return false;
+        }
+        return true;
+    }
+
     void copy_code(uint8_t* page, uint32_t offset,
                    const uint8_t* code, size_t length)
     {
@@ -44,7 +62,14 @@ namespace WinAPI
                 *error = Error::InvalidArgument;
             return false;
         }
-        if (!equal_ascii_case_insensitive(module.name, "KERNEL32.dll"))
+        /* Modern Windows import tables may name KernelBase or an API-set
+           contract instead of Kernel32. Resolve only the explicit exports
+           below for those modules; this does not imply full DLL support. */
+        const bool supported_module =
+            equal_ascii_case_insensitive(module.name, "KERNEL32.dll") ||
+            equal_ascii_case_insensitive(module.name, "KERNELBASE.dll") ||
+            starts_ascii_case_insensitive(module.name, "api-ms-win-core-");
+        if (!supported_module)
         {
             if (error)
                 *error = Error::UnsupportedModule;

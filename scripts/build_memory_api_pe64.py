@@ -375,7 +375,8 @@ def main() -> None:
     if name_cursor > 0x2000 + 0x400:
         raise SystemExit("MEMTEST.EXE import names exceed the .idata section")
     module_at = idata_file + (module_name_rva - 0x2000)
-    output[module_at:module_at + 13] = b"KERNEL32.dll\0"
+    module_name = b"KERNELBASE.dll\0"
+    output[module_at:module_at + len(module_name)] = module_name
 
     path = pathlib.Path(args.output)
     path.parent.mkdir(parents=True, exist_ok=True)
