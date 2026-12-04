@@ -88,6 +88,8 @@ namespace WinAPI
             offset = SET_FILE_POINTER_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetFileSizeEx"))
             offset = GET_FILE_SIZE_EX_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "GetFileAttributesA"))
+            offset = GET_FILE_ATTRIBUTES_A_OFFSET;
         else
         {
             if (error)
@@ -309,6 +311,26 @@ namespace WinAPI
         static_assert(sizeof(get_file_size_ex) == 33,
                       "GetFileSizeEx jump displacement assumes 33 bytes");
 
+        /* GetFileAttributesA(path) returns NORMAL, DIRECTORY, or INVALID. */
+        static const uint8_t get_file_attributes_a[] = {
+            0x57,                                     // preserve Win64 nonvolatile rdi
+            0x48, 0x89, 0xCF,                         // mov rdi,rcx (path)
+            0xB8, 0x29, 0, 0, 0,                     // mov eax,GET_PATH_KIND (41)
+            0xCD, 0x80,                               // int 0x80
+            0x48, 0x85, 0xC0,                         // test rax,rax
+            0x78, 0x19,                               // js .invalid
+            0x83, 0xF8, 0x01,                         // cmp eax,FILE
+            0x74, 0x0C,                               // je .file
+            0x83, 0xF8, 0x02,                         // cmp eax,DIRECTORY
+            0x75, 0x0F,                               // jne .invalid
+            0xB8, 0x10, 0, 0, 0,                     // FILE_ATTRIBUTE_DIRECTORY
+            0x5F, 0xC3,                               // pop rdi; ret
+            0xB8, 0x80, 0, 0, 0,                     // .file: FILE_ATTRIBUTE_NORMAL
+            0x5F, 0xC3,                               // pop rdi; ret
+            0xB8, 0xFF, 0xFF, 0xFF, 0xFF,           // .invalid: INVALID_FILE_ATTRIBUTES
+            0x5F, 0xC3
+        };
+
         /* PE entrypoint return trampoline forwards EAX to ExitProcess. */
         static const uint8_t return_to_exit[] = {
             0x89, 0xC1,                               // mov ecx, eax
@@ -346,6 +368,12 @@ namespace WinAPI
                       GET_FILE_SIZE_EX_OFFSET - SET_FILE_POINTER_OFFSET, "stub overlap");
         static_assert(sizeof(get_file_size_ex) <=
                       STUB_PAGE_SIZE - GET_FILE_SIZE_EX_OFFSET, "stub overlap");
+        static_assert(sizeof(get_file_size_ex) <=
+                      GET_FILE_ATTRIBUTES_A_OFFSET - GET_FILE_SIZE_EX_OFFSET,
+                      "stub overlap");
+        static_assert(sizeof(get_file_attributes_a) <=
+                      STUB_PAGE_SIZE - GET_FILE_ATTRIBUTES_A_OFFSET,
+                      "stub overlap");
 
         copy_code(page, EXIT_PROCESS_OFFSET, exit_process,
                   sizeof(exit_process));
@@ -374,6 +402,8 @@ namespace WinAPI
                   sizeof(set_file_pointer));
         copy_code(page, GET_FILE_SIZE_EX_OFFSET, get_file_size_ex,
                   sizeof(get_file_size_ex));
+        copy_code(page, GET_FILE_ATTRIBUTES_A_OFFSET, get_file_attributes_a,
+                  sizeof(get_file_attributes_a));
         copy_code(page, RETURN_TO_EXIT_OFFSET, return_to_exit,
                   sizeof(return_to_exit));
         return true;

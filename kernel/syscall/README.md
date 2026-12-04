@@ -107,6 +107,9 @@ fit in 32 bits; seeking past EOF is allowed and reads there return zero bytes.
 `CLOSE_FILE` (number `11`) takes the descriptor in
 `RDI`. File reads and writes are limited to 256 bytes per call. EOF returns
 zero, and errors use negative errno-style results.
+`GET_PATH_KIND` (number `41`) takes a bounded NUL-terminated absolute VFS path
+in `RDI` and returns `1` for an existing file or `2` for an existing
+directory. Missing or invalid paths return a negative errno-style result.
 Unknown numbers return `-38` (`ENOSYS`). Eight unsupported user syscall numbers
 within one PIT second are additionally treated as a security probe: the kernel
 records a Heart security-breach event and enters PROTECT. The disposable QEMU

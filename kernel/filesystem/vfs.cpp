@@ -164,6 +164,11 @@ namespace
         return -1;
     }
 
+    static bool discard_directory_entry(const char*, bool, void*)
+    {
+        return true;
+    }
+
     static int32_t open_handle(size_t file_index, uint32_t flags,
                                VFS::Handle* handle)
     {
@@ -524,6 +529,67 @@ namespace VFS
         return result;
     }
 
+    int32_t path_kind(const char* path)
+    {
+        const bool is_root = path && path[0] == '/' && path[1] == '\0';
+        size_t path_length = 0;
+        if (!is_root && !valid_path(path, &path_length))
+            return EINVAL_VALUE;
+
+        const uint64_t saved_flags = save_and_disable_interrupts();
+        if (!initialized)
+        {
+            restore_interrupts(saved_flags);
+            return EINVAL_VALUE;
+        }
+        if (is_root)
+        {
+            restore_interrupts(saved_flags);
+            return static_cast<int32_t>(PathKind::Directory);
+        }
+
+        if (find_file(path) >= 0)
+        {
+            restore_interrupts(saved_flags);
+            return static_cast<int32_t>(PathKind::File);
+        }
+
+        bool has_cached_child = false;
+        for (size_t index = 0; index < MAX_FILES; ++index)
+        {
+            const char* basename = nullptr;
+            if (files[index].used && is_direct_child(
+                    files[index].name, path, &basename))
+            {
+                has_cached_child = true;
+                break;
+            }
+        }
+        const ReadOnlyFileLoader loader = read_only_file_loader;
+        const ReadOnlyDirectoryLister lister = read_only_directory_lister;
+        restore_interrupts(saved_flags);
+
+        if (has_cached_child)
+            return static_cast<int32_t>(PathKind::Directory);
+
+        if (lister && lister(path, discard_directory_entry, nullptr))
+            return static_cast<int32_t>(PathKind::Directory);
+
+        if (!loader)
+            return ENOENT_VALUE;
+        uint8_t contents[1];
+        size_t file_size = 0;
+        const ReadOnlyLoadResult result = loader(
+            path, contents, sizeof(contents), &file_size);
+        if (result == ReadOnlyLoadResult::Loaded ||
+            result == ReadOnlyLoadResult::TooLarge)
+        {
+            return static_cast<int32_t>(PathKind::File);
+        }
+        return result == ReadOnlyLoadResult::NotFound
+            ? ENOENT_VALUE : EIO_VALUE;
+    }
+
     FileLoadResult load_file(const char* path, uint8_t* destination,
                              size_t capacity, size_t* file_size)
     {
@@ -831,6 +897,11 @@ namespace VFS
 
         passed = passed && open("/selftest.bin", READ | WRITE | CREATE,
                                 &writer) == 0 && writer != 0;
+        passed = passed && path_kind("/") ==
+                                static_cast<int32_t>(PathKind::Directory);
+        passed = passed && path_kind("/selftest.bin") ==
+                                static_cast<int32_t>(PathKind::File);
+        passed = passed && path_kind("/missing") == ENOENT_VALUE;
         passed = passed && write(writer, expected, sizeof(expected)) ==
                                 static_cast<int64_t>(sizeof(expected));
         passed = passed && file_size(writer) ==

@@ -81,7 +81,8 @@ use a bounded search for a free 64 KiB-aligned image base.
 The current `KERNEL32.dll` shim supports `ExitProcess`, `GetStdHandle`,
 `WriteFile`, `WriteConsoleA`, `GetLastError`, `VirtualAlloc`, `VirtualFree`,
 `GetProcessHeap`, `HeapAlloc`, `HeapFree`, `CreateFileA`, `ReadFile`,
-`SetFilePointer`, `GetFileSizeEx`, and `CloseHandle`. `SetFilePointer` supports
+`SetFilePointer`, `GetFileSizeEx`, `GetFileAttributesA`, and `CloseHandle`.
+`SetFilePointer` supports
 `FILE_BEGIN`, `FILE_CURRENT`, and `FILE_END` with signed 32-bit displacements
 and a null high-offset pointer. The resulting cursor must fit in 32 bits;
 seeking beyond EOF is allowed, and reads there return zero bytes. Underflow,
@@ -95,20 +96,27 @@ position. The kernel validates `lpFileSize` with `user_range_writable` and
 stores the signed 64-bit `LARGE_INTEGER` with `copy_to_user`; invalid or
 closed handles, `INVALID_HANDLE_VALUE`, handles above 32 bits, and null,
 unmapped, or read-only output pointers return `FALSE` and write nothing.
+`GetFileAttributesA` bridges to syscall 41 (`GET_PATH_KIND`). It returns
+`FILE_ATTRIBUTE_NORMAL` for an existing file, `FILE_ATTRIBUTE_DIRECTORY` for
+an existing directory, and `INVALID_FILE_ATTRIBUTES` for an invalid or
+missing path. The current VFS interface only exposes root-relative paths and
+does not report timestamps, hidden/system flags, or other Windows attributes.
 `GetLastError` still always returns 0. File access is
 limited to opening existing VFS-rooted paths for existing files with
 `GENERIC_READ`, synchronous reads of up to the kernel's 256-byte syscall limit,
 bounded seeks, size queries, and closing the process-private descriptor. File creation, writes,
-wide-character paths, overlapped I/O, and directory APIs are unsupported. The memory bridge supports only
+wide-character paths, overlapped I/O, and directory enumeration are unsupported. The memory bridge supports only
 read/write committed allocations, a single process heap handle, up to 16 MiB
 per allocation, page-granularity heap blocks, and release of whole allocations
 by their original base address. Allocation pages are zeroed and reclaimed on
 process exit. The deterministic `MEMTEST.EXE` fixture checks allocation,
 zero-fill, memory access, freeing, opening `HELLO.TXT`, checking its exact
 64-bit size with `GetFileSizeEx`, seeking/reading it, closing the file,
-console output, and process exit. Its failure exit codes are 1-9 for the
-earlier checks, 10 when `GetFileSizeEx` returns `FALSE`, and 11 when the size
-differs. The expected size is baked in at build time from `DEFAULT_HELLO_TXT`
+console output, and process exit. It also checks that `GetFileAttributesA`
+reports `HELLO.TXT` as a normal file. Its failure exit codes are 1-9 for the
+earlier checks, 10 when `GetFileSizeEx` returns `FALSE`, 11 when the size
+differs, and 12 when attributes differ. The expected size is baked in at
+build time from `DEFAULT_HELLO_TXT`
 in `scripts/build_memory_api_pe64.py`, or from the real file via
 `--hello-file PATH`, which the build should pass so the fixture always
 matches the `HELLO.TXT` on the disk image. `tests/test_memtest_fixture.py`

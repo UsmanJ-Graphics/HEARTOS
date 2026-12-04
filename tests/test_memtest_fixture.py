@@ -46,6 +46,7 @@ EINVAL, EFAULT, EBADF, ENOSYS = -22, -14, -9, -38
 SYS_WRITE, SYS_EXIT, SYS_OPEN, SYS_READ, SYS_SEEK, SYS_CLOSE, SYS_ALLOC, SYS_FREE = 1, 2, 7, 8, 10, 0x0B, 0x25, 0x26
 SYS_GET_FILE_SIZE = 39                    # HEARTOS_SYSCALL_GET_FILE_SIZE
 SYS_SEEK_EX = 40                           # HEARTOS_SYSCALL_SEEK_FILE_EX
+SYS_GET_PATH_KIND = 41                     # HEARTOS_SYSCALL_GET_PATH_KIND
 MAX_FILE_IO_LENGTH = 256
 HELLO_TXT = b"HeartOS disk-backed FAT32 read works.\r\n" * 16
 
@@ -178,6 +179,19 @@ class GuestKernel:
             else:
                 uc.mem_write(a2, struct.pack("<q", len(self.files[self.open_fds[a1][0]])))
                 ret = 0
+        elif rax == SYS_GET_PATH_KIND:
+            try:
+                path = self._cstr(a1).upper()
+            except UcError:
+                path = None
+            if path is None:
+                ret = neg(EFAULT)
+            elif path in self.files:
+                ret = 1  # VFS::PathKind::File
+            elif any(name.startswith(path.rstrip("/") + "/") for name in self.files):
+                ret = 2  # VFS::PathKind::Directory
+            else:
+                ret = neg(-2)
         elif rax == SYS_CLOSE:
             ret = 0 if self.open_fds.pop(a1, None) is not None else neg(EBADF)
         uc.reg_write(UC_X86_REG_RAX, ret)
@@ -242,6 +256,7 @@ class Env:
                    "CreateFileA": "CreateFileA", "ReadFile": "ReadFile", "CloseHandle": "CloseHandle"}
         by_name["SetFilePointer"] = "SetFilePointer"
         by_name["GetFileSizeEx"] = "GetFileSizeEx"
+        by_name["GetFileAttributesA"] = "GetFileAttributesA"
         for iat_rva, name in _imports(pe):
             uc.mem_write(IMAGE_BASE + iat_rva, struct.pack("<Q", STUB_PAGE + offsets[by_name[name]]))
         uc.hook_add(UC_HOOK_INTR, self.k.on_int)
@@ -382,6 +397,22 @@ class MemtestAndStubTests(unittest.TestCase):
         e.uc.mem_write(IMAGE_BASE + iat_rva, struct.pack("<Q", STUB_PAGE + self.off["GetLastError"]))
         self.assertIn("GetFileSizeEx", names)
         self.assertEqual(e.run_program(), ("exit", 10))
+
+    def test_memtest_imports_and_checks_getfileattributesa(self):
+        self.assertIn("GetFileAttributesA", [name for _, name in _imports(self.pe)])
+        self.assertEqual(self.env().run_program(), ("exit", 0))
+
+    def test_getfileattributesa_reports_file_directory_and_missing(self):
+        e = self.env(files={"/HELLO.TXT": HELLO_TXT, "/DOCS/README.TXT": b"doc"})
+        e.uc.mem_write(0x40007100, b"/HELLO.TXT\0")
+        rax, *_ = e.call_stub("GetFileAttributesA", rcx=0x40007100)
+        self.assertEqual(rax, 0x80)
+        e.uc.mem_write(0x40007100, b"/DOCS\0")
+        rax, *_ = e.call_stub("GetFileAttributesA", rcx=0x40007100)
+        self.assertEqual(rax, 0x10)
+        e.uc.mem_write(0x40007100, b"/MISSING\0")
+        rax, *_ = e.call_stub("GetFileAttributesA", rcx=0x40007100)
+        self.assertEqual(rax, 0xFFFFFFFF)
 
     # ---- GetFileSizeEx stub contract ----------------------------------------------------
     def test_getfilesizeex_success_writes_full_signed_qword(self):

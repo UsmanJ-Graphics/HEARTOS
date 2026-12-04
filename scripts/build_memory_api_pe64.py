@@ -30,6 +30,7 @@ def main() -> None:
         raise SystemExit("HELLO.TXT size does not fit the imm32 size check")
     expected_size = len(hello)
     expected_byte = hello[HELLO_SEEK_OFFSET]
+    expected_file_attributes = 0x80  # FILE_ATTRIBUTE_NORMAL
 
     output = bytearray(0xA00)
     pe = 0x80
@@ -102,6 +103,11 @@ def main() -> None:
     emit(b"\x84\xC0")                         # test free result
     branches["free_failed"] = emit(b"\x0F\x84\x00\x00\x00\x00")
     emit(b"\x48\x8D\x0D\x00\x00\x00\x00")  # rcx = path
+    lea_attributes_path = len(code) - 7
+    call_import("GetFileAttributesA")
+    emit(b"\x3D" + struct.pack("<I", expected_file_attributes))
+    branches["wrong_attributes"] = emit(b"\x0F\x85\x00\x00\x00\x00")
+    emit(b"\x48\x8D\x0D\x00\x00\x00\x00")  # rcx = path for CreateFileA
     lea_path = len(code) - 7
     emit(b"\xBA\x00\x00\x00\x80")         # GENERIC_READ
     emit(b"\x45\x31\xC0")                   # share = 0
@@ -188,6 +194,7 @@ def main() -> None:
         "read_failed": 5,      # ReadFile BOOL was FALSE
         "size_failed": 10,     # GetFileSizeEx returned FALSE
         "wrong_size": 11,      # GetFileSizeEx size != len(HELLO.TXT)
+        "wrong_attributes": 12, # GetFileAttributesA did not report a normal file
     }
     # Each failure path loads its exit code and jumps to one shared
     # ExitProcess call, which keeps code and data inside the 0x200-byte .text.
@@ -221,13 +228,14 @@ def main() -> None:
     for label, target in failure_offsets.items():
         patch_rel32(branches[label], 2, 6, 0x1000 + target)
     patch_rel32(lea_message, 3, 7, message_rva)
+    patch_rel32(lea_attributes_path, 3, 7, path_rva)
     patch_rel32(lea_path, 3, 7, path_rva)
 
     names = ("GetProcessHeap", "HeapAlloc", "HeapFree", "GetStdHandle",
              "CreateFileA", "ReadFile", "CloseHandle", "SetFilePointer",
-             "WriteFile", "ExitProcess", "GetFileSizeEx")
+             "WriteFile", "ExitProcess", "GetFileSizeEx", "GetFileAttributesA")
     ilt_rva, iat_rva, module_name_rva, first_name_rva = (
-        0x2040, 0x20A0, 0x21C0, 0x21D0)
+        0x2040, 0x20B0, 0x21C0, 0x21D0)
     # Each table holds one 8-byte thunk per import plus a null terminator.
     if ilt_rva + (len(names) + 1) * 8 > iat_rva:
         raise SystemExit("MEMTEST.EXE import lookup table overlaps the IAT")

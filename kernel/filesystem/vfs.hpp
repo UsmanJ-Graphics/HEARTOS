@@ -48,6 +48,12 @@ namespace VFS
         End = 2
     };
 
+    enum class PathKind : int32_t
+    {
+        File = 1,
+        Directory = 2
+    };
+
     bool initialize();
     /* Installs an optional, read-only file source used when RAM lookup misses. */
     void set_read_only_file_loader(ReadOnlyFileLoader loader);
@@ -58,6 +64,8 @@ namespace VFS
     /* Writes NUL-delimited entries; directory names end in '/'. */
     int64_t list_directory(const char* path, char* output, size_t capacity);
     int32_t open(const char* path, uint32_t flags, Handle* handle);
+    /* Queries a normalized VFS path without opening a file handle. */
+    int32_t path_kind(const char* path);
     /* Loads a bounded file into a kernel buffer without creating a VFS handle. */
     FileLoadResult load_file(const char* path, uint8_t* destination,
                              size_t capacity, size_t* file_size);

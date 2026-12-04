@@ -861,6 +861,18 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         return 0;
     }
 
+    if (number == Syscall::GET_PATH_KIND)
+    {
+        char path[VFS::MAX_PATH_LENGTH + 1];
+        if (!copy_user_path(path, argument1))
+        {
+            number = EFAULT_VALUE;
+            return 0;
+        }
+        number = static_cast<uint64_t>(VFS::path_kind(path));
+        return 0;
+    }
+
     if (number == Syscall::CLOSE_FILE)
     {
         if (argument1 > UINT32_MAX)

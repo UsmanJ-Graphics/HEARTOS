@@ -56,6 +56,7 @@ namespace Syscall
         HEARTOS_SYSCALL_USER_MEMORY_ALLOCATE;
     constexpr uint64_t USER_MEMORY_FREE = HEARTOS_SYSCALL_USER_MEMORY_FREE;
     constexpr uint64_t GET_FILE_SIZE = HEARTOS_SYSCALL_GET_FILE_SIZE;
+    constexpr uint64_t GET_PATH_KIND = HEARTOS_SYSCALL_GET_PATH_KIND;
     constexpr uint64_t TEST_COMPLETE = 0xFFFFFFFFFFFFFFFEULL;
 
     void reset_user_round_trip_test();

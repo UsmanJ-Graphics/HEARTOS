@@ -42,6 +42,8 @@
 /* GET_FILE_SIZE(descriptor, int64_t* out): 0 on success, negative errno. */
 #define HEARTOS_SYSCALL_GET_FILE_SIZE 39
 #define HEARTOS_SYSCALL_SEEK_FILE_EX 40
+/* GET_PATH_KIND(path): 1=file, 2=directory, negative errno on failure. */
+#define HEARTOS_SYSCALL_GET_PATH_KIND 41
 #define HEARTOS_GUI_MAX_FILL_PIXELS 32768u
 #define HEARTOS_GUI_MAX_LINE_PIXELS 32768u
 #define HEARTOS_GUI_MAX_BLIT_ROW_PIXELS 512u
