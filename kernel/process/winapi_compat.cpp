@@ -152,6 +152,10 @@ namespace WinAPI
             offset = GET_MODULE_HANDLE_A_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetModuleHandleW"))
             offset = GET_MODULE_HANDLE_W_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "GetModuleFileNameA"))
+            offset = GET_MODULE_FILE_NAME_A_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "GetModuleFileNameW"))
+            offset = GET_MODULE_FILE_NAME_W_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetFileType"))
             offset = GET_FILE_TYPE_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetCurrentProcessId"))
@@ -193,7 +197,7 @@ namespace WinAPI
     }
 
     bool build_stub_page(uint8_t* page, size_t page_size,
-                         uint64_t image_base)
+                         uint64_t image_base, const char* module_path)
     {
         if (!page || page_size < STUB_PAGE_SIZE)
             return false;
@@ -591,6 +595,34 @@ namespace WinAPI
             0xC3,
             0x31, 0xC0, 0xC3                          // NULL result
         };
+        /* Module filename stubs support the current executable with a
+           sufficiently large output buffer. */
+        static const uint8_t get_module_file_name_a[] = {
+            0x48, 0x85, 0xC9, 0x75, 0x23,
+            0x48, 0x85, 0xD2, 0x74, 0x1E,
+            0x41, 0x81, 0xF8, 0, 0, 0, 0, 0x72, 0x15,
+            0x48, 0x89, 0xD1,
+            0x48, 0x8D, 0x15, 0x23, 0x01, 0, 0,
+            0xE8, 0x9E, 0xFE, 0xFF, 0xFF,
+            0xB8, 0, 0, 0, 0, 0xC3,
+            0x31, 0xC0, 0xC3
+        };
+        static const uint8_t get_module_file_name_w[] = {
+            0x48, 0x85, 0xC9, 0x75, 0x38,
+            0x48, 0x85, 0xD2, 0x74, 0x33,
+            0x45, 0x85, 0xC0, 0x74, 0x2E,
+            0x49, 0x89, 0xD1,
+            0x4C, 0x8D, 0x15, 0xA7, 0, 0, 0,
+            0x45, 0x31, 0xDB,
+            0x43, 0x0F, 0xB6, 0x04, 0x1A,
+            0x84, 0xC0, 0x74, 0x0F,
+            0x45, 0x39, 0xC3, 0x73, 0x13,
+            0x66, 0x43, 0x89, 0x04, 0x59,
+            0x49, 0xFF, 0xC3, 0xEB, 0xE8,
+            0x66, 0x43, 0x89, 0x04, 0x59,
+            0x44, 0x89, 0xD8, 0xC3,
+            0x31, 0xC0, 0xC3
+        };
 
         /* GetFileType(handle): return FILE_TYPE_DISK, CHAR, or UNKNOWN. */
         static const uint8_t get_file_type[] = {
@@ -780,6 +812,8 @@ namespace WinAPI
         static_assert(sizeof(crt_free) <= STUB_PAGE_SIZE - CRT_FREE_OFFSET, "stub overlap");
         static_assert(sizeof(get_module_handle) <= GET_MODULE_HANDLE_W_OFFSET - GET_MODULE_HANDLE_A_OFFSET, "stub overlap");
         static_assert(sizeof(get_module_handle) <= STUB_PAGE_SIZE - GET_MODULE_HANDLE_W_OFFSET, "stub overlap");
+        static_assert(sizeof(get_module_file_name_a) <= GET_MODULE_FILE_NAME_W_OFFSET - GET_MODULE_FILE_NAME_A_OFFSET, "stub overlap");
+        static_assert(sizeof(get_module_file_name_w) <= MODULE_PATH_DATA_OFFSET - GET_MODULE_FILE_NAME_W_OFFSET, "stub overlap");
 
         copy_code(page, EXIT_PROCESS_OFFSET, exit_process,
                   sizeof(exit_process));
@@ -847,12 +881,45 @@ namespace WinAPI
                   sizeof(get_module_handle));
         copy_code(page, GET_MODULE_HANDLE_W_OFFSET, get_module_handle,
                   sizeof(get_module_handle));
+        copy_code(page, GET_MODULE_FILE_NAME_A_OFFSET,
+                  get_module_file_name_a, sizeof(get_module_file_name_a));
+        copy_code(page, GET_MODULE_FILE_NAME_W_OFFSET,
+                  get_module_file_name_w, sizeof(get_module_file_name_w));
         for (size_t index = 0; index < sizeof(image_base); ++index)
         {
             page[GET_MODULE_HANDLE_A_OFFSET + 7 + index] =
                 static_cast<uint8_t>(image_base >> (index * 8));
             page[GET_MODULE_HANDLE_W_OFFSET + 7 + index] =
                 static_cast<uint8_t>(image_base >> (index * 8));
+        }
+        size_t path_length = 0;
+        if (module_path && module_path[0] == '/')
+        {
+            page[MODULE_PATH_DATA_OFFSET + path_length++] = 'C';
+            page[MODULE_PATH_DATA_OFFSET + path_length++] = ':';
+        }
+        const char* const fallback_path = "C:\\HEARTOS.EXE";
+        const char* source_path = module_path ? module_path : fallback_path;
+        while (*source_path &&
+               path_length + 1 < page_size - MODULE_PATH_DATA_OFFSET)
+        {
+            const char value = *source_path++;
+            if (static_cast<uint8_t>(value) >= 0x80)
+                return false;
+            page[MODULE_PATH_DATA_OFFSET + path_length++] =
+                value == '/' ? '\\' : static_cast<uint8_t>(value);
+        }
+        if (*source_path)
+            return false;
+        page[MODULE_PATH_DATA_OFFSET + path_length] = 0;
+        const uint32_t path_chars = static_cast<uint32_t>(path_length);
+        const uint32_t path_capacity = path_chars + 1;
+        for (size_t index = 0; index < sizeof(path_chars); ++index)
+        {
+            page[GET_MODULE_FILE_NAME_A_OFFSET + 13 + index] =
+                static_cast<uint8_t>(path_capacity >> (index * 8));
+            page[GET_MODULE_FILE_NAME_A_OFFSET + 35 + index] =
+                static_cast<uint8_t>(path_chars >> (index * 8));
         }
         copy_code(page, RETURN_TO_EXIT_OFFSET, return_to_exit,
                   sizeof(return_to_exit));

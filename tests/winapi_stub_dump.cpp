@@ -8,7 +8,8 @@ int main(int argc, char** argv)
     using namespace Process::WinAPI;
     if (argc != 3) { std::fprintf(stderr, "usage: %s stubs.bin offsets.json\n", argv[0]); return 2; }
     std::vector<uint8_t> page(STUB_PAGE_SIZE);
-    if (!build_stub_page(page.data(), page.size(), 0x140000000ULL)) return 1;
+    if (!build_stub_page(page.data(), page.size(), 0x140000000ULL,
+                         "/MEMTEST.EXE")) return 1;
     FILE* f = std::fopen(argv[1], "wb"); if (!f) return 1;
     std::fwrite(page.data(), 1, page.size(), f); std::fclose(f);
     f = std::fopen(argv[2], "w"); if (!f) return 1;
@@ -21,6 +22,7 @@ int main(int argc, char** argv)
         "\"memcpy\":%u,\"memmove\":%u,\"memset\":%u,\"memcmp\":%u,"
         "\"strlen\":%u,\"strcmp\":%u,\"strcpy\":%u,\"malloc\":%u,\"free\":%u,"
         "\"GetModuleHandleA\":%u,\"GetModuleHandleW\":%u,"
+        "\"GetModuleFileNameA\":%u,\"GetModuleFileNameW\":%u,"
         "\"ReturnToExit\":%u,\"StubPageSize\":%u}\n",
         (unsigned)EXIT_PROCESS_OFFSET, (unsigned)GET_STD_HANDLE_OFFSET, (unsigned)WRITE_FILE_OFFSET,
         (unsigned)GET_LAST_ERROR_OFFSET, (unsigned)VIRTUAL_ALLOC_OFFSET, (unsigned)VIRTUAL_FREE_OFFSET,
@@ -46,6 +48,8 @@ int main(int argc, char** argv)
         (unsigned)CRT_FREE_OFFSET,
         (unsigned)GET_MODULE_HANDLE_A_OFFSET,
         (unsigned)GET_MODULE_HANDLE_W_OFFSET,
+        (unsigned)GET_MODULE_FILE_NAME_A_OFFSET,
+        (unsigned)GET_MODULE_FILE_NAME_W_OFFSET,
         (unsigned)RETURN_TO_EXIT_OFFSET, (unsigned)STUB_PAGE_SIZE);
     std::fclose(f); return 0;
 }

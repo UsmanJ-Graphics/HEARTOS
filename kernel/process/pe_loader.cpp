@@ -466,7 +466,7 @@ namespace PE64
         }
 
         if (!WinAPI::build_stub_page(pe_stub_page, sizeof(pe_stub_page),
-                                     image_base) ||
+                                     image_base, absolute_path) ||
             !copy_to_child(&address_space, stub_base, pe_stub_page,
                            sizeof(pe_stub_page)))
         {

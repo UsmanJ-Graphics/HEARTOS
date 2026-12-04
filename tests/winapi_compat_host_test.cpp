@@ -110,6 +110,22 @@ int main()
         std::fputs("FAIL: resolve GetModuleHandleW import\n", stderr);
         return 1;
     }
+    std::memcpy(import.name, "GetModuleFileNameA", 18);
+    if (!Process::WinAPI::resolve_import(module, import, 0x50000000,
+                                         &address) ||
+        address != 0x50000000 + Process::WinAPI::GET_MODULE_FILE_NAME_A_OFFSET)
+    {
+        std::fputs("FAIL: resolve GetModuleFileNameA import\n", stderr);
+        return 1;
+    }
+    std::memcpy(import.name, "GetModuleFileNameW", 18);
+    if (!Process::WinAPI::resolve_import(module, import, 0x50000000,
+                                         &address) ||
+        address != 0x50000000 + Process::WinAPI::GET_MODULE_FILE_NAME_W_OFFSET)
+    {
+        std::fputs("FAIL: resolve GetModuleFileNameW import\n", stderr);
+        return 1;
+    }
 
     std::memcpy(import.name, "CreateFileW", 12);
     if (Process::WinAPI::resolve_import(module, import, 0x50000000,

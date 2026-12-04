@@ -71,6 +71,9 @@ and `free`. `malloc`/`free` use HeartOS's page-backed user memory syscalls; they
 are minimal compatibility shims, not a general-purpose Windows heap. The
 `GetModuleHandleA/W(NULL)` subset returns the current executable's actual image
 base; looking up named DLLs is not implemented. The
+`GetModuleFileNameA/W(NULL)` subset returns the running executable's VFS path
+in `C:\` form for ASCII paths; callers must provide a buffer large enough for
+the full path.
 runtime does not yet provide CRT startup, stdio, locale, exceptions, C++ ABI,
 graphics, networking, or arbitrary DLL support. This is an incremental
 compatibility layer and does not run large desktop applications such as Office,

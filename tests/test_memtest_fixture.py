@@ -335,6 +335,8 @@ class Env:
             by_name[name] = name
         by_name["GetModuleHandleA"] = "GetModuleHandleA"
         by_name["GetModuleHandleW"] = "GetModuleHandleW"
+        by_name["GetModuleFileNameA"] = "GetModuleFileNameA"
+        by_name["GetModuleFileNameW"] = "GetModuleFileNameW"
         for iat_rva, name in _imports(pe):
             uc.mem_write(IMAGE_BASE + iat_rva, struct.pack("<Q", STUB_PAGE + offsets[by_name[name]]))
         uc.hook_add(UC_HOOK_INTR, self.k.on_int)
