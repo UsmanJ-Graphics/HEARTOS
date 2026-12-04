@@ -62,6 +62,8 @@ namespace Syscall
     constexpr uint64_t GET_THREAD_ID = HEARTOS_SYSCALL_GET_THREAD_ID;
     constexpr uint64_t SLEEP_TICKS = HEARTOS_SYSCALL_SLEEP_TICKS;
     constexpr uint64_t GET_FILE_SIZE_LOW = HEARTOS_SYSCALL_GET_FILE_SIZE_LOW;
+    constexpr uint64_t GET_LAST_ERROR = HEARTOS_SYSCALL_GET_LAST_ERROR;
+    constexpr uint64_t SET_LAST_ERROR = HEARTOS_SYSCALL_SET_LAST_ERROR;
     constexpr uint64_t TEST_COMPLETE = 0xFFFFFFFFFFFFFFFEULL;
 
     void reset_user_round_trip_test();

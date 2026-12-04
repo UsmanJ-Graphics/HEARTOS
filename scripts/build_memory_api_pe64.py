@@ -102,6 +102,17 @@ def main() -> None:
     emit(b"\x48\x83\xF8\x0A")               # PIT resolution is 10 ms
     branches["sleep_too_short"] = emit(b"\x0F\x82\x00\x00\x00\x00")
 
+    emit(b"\xB9\x78\x56\x34\x12")           # SetLastError(0x12345678)
+    call_import("SetLastError")
+    call_import("GetLastError")
+    emit(b"\x3D\x78\x56\x34\x12")           # preserve all 32 bits
+    branches["last_error_mismatch"] = emit(b"\x0F\x85\x00\x00\x00\x00")
+    emit(b"\x31\xC9")                         # clear last error
+    call_import("SetLastError")
+    call_import("GetLastError")
+    emit(b"\x85\xC0")                         # confirm the cleared value
+    branches["last_error_clear_failed"] = emit(b"\x0F\x85\x00\x00\x00\x00")
+
     call_import("GetCurrentProcessId")
     emit(b"\x85\xC0")                         # process ID must not be zero
     branches["process_id_zero"] = emit(b"\x0F\x84\x00\x00\x00\x00")
@@ -223,7 +234,7 @@ def main() -> None:
     emit(b"\xB9\xF5\xFF\xFF\xFF")           # stdout handle request
     call_import("GetStdHandle")
     emit(b"\x48\x89\xC1")                     # rcx = stdout
-    message = b"Win64 timing/file-size/memory APIs passed.\r\n"
+    message = b"Win64 thread-error/timing/file APIs passed.\r\n"
     lea_message = emit(b"\x48\x8D\x15\x00\x00\x00\x00")
     emit(b"\x41\xB8" + struct.pack("<I", len(message)))
     emit(b"\x4C\x8D\x4C\x24\x28")           # r9 = bytes written
@@ -256,6 +267,8 @@ def main() -> None:
         "sleep_too_short": 20, # Sleep(1) waits at least one 100 Hz tick
         "wrong_size_low": 21, # GetFileSize low DWORD differs
         "wrong_size_high": 22, # optional high DWORD differs
+        "last_error_mismatch": 23, # SetLastError/GetLastError round trip
+        "last_error_clear_failed": 24, # zero last-error round trip
     }
     # Each failure path loads its exit code and jumps to one shared
     # ExitProcess call, which keeps code and data inside the 0x200-byte .text.
@@ -298,8 +311,9 @@ def main() -> None:
     names += ("GetCurrentThreadId",)
     names += ("Sleep",)
     names += ("GetFileSize",)
+    names += ("GetLastError", "SetLastError")
     ilt_rva, iat_rva, module_name_rva, first_name_rva = (
-        0x2040, 0x20E0, 0x21C0, 0x21D0)
+        0x2040, 0x20F0, 0x21C0, 0x21D0)
     # Each table holds one 8-byte thunk per import plus a null terminator.
     if ilt_rva + (len(names) + 1) * 8 > iat_rva:
         raise SystemExit("MEMTEST.EXE import lookup table overlaps the IAT")

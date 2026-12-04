@@ -104,6 +104,8 @@ namespace WinAPI
             offset = SLEEP_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetFileSize"))
             offset = GET_FILE_SIZE_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "SetLastError"))
+            offset = SET_LAST_ERROR_OFFSET;
         else
         {
             if (error)
@@ -159,7 +161,16 @@ namespace WinAPI
             0x5E, 0x5F, 0xC3                          // pop rsi; pop rdi; ret
         };
         static const uint8_t get_last_error[] = {
-            0x31, 0xC0, 0xC3                          // xor eax,eax; ret
+            0xB8, 0x2F, 0, 0, 0,                     // mov eax,GET_LAST_ERROR (47)
+            0xCD, 0x80,                               // int 0x80
+            0xC3                                      // ret (DWORD in eax)
+        };
+        static const uint8_t set_last_error[] = {
+            0x57,                                     // preserve Win64 nonvolatile rdi
+            0x89, 0xCF,                               // mov edi,ecx (DWORD error)
+            0xB8, 0x30, 0, 0, 0,                     // mov eax,SET_LAST_ERROR (48)
+            0xCD, 0x80,                               // int 0x80
+            0x5F, 0xC3                                // pop rdi; ret
         };
         /* VirtualAlloc(NULL, size, MEM_RESERVE|MEM_COMMIT, PAGE_READWRITE). */
         static const uint8_t virtual_alloc[] = {
@@ -489,7 +500,10 @@ namespace WinAPI
         static_assert(sizeof(sleep) <= STUB_PAGE_SIZE - SLEEP_OFFSET,
                       "stub overlap");
         static_assert(sizeof(get_file_size) <=
-                      STUB_PAGE_SIZE - GET_FILE_SIZE_OFFSET, "stub overlap");
+                      SET_LAST_ERROR_OFFSET - GET_FILE_SIZE_OFFSET,
+                      "stub overlap");
+        static_assert(sizeof(set_last_error) <=
+                      STUB_PAGE_SIZE - SET_LAST_ERROR_OFFSET, "stub overlap");
 
         copy_code(page, EXIT_PROCESS_OFFSET, exit_process,
                   sizeof(exit_process));
@@ -533,6 +547,8 @@ namespace WinAPI
         copy_code(page, SLEEP_OFFSET, sleep, sizeof(sleep));
         copy_code(page, GET_FILE_SIZE_OFFSET, get_file_size,
                   sizeof(get_file_size));
+        copy_code(page, SET_LAST_ERROR_OFFSET, set_last_error,
+                  sizeof(set_last_error));
         copy_code(page, RETURN_TO_EXIT_OFFSET, return_to_exit,
                   sizeof(return_to_exit));
         return true;

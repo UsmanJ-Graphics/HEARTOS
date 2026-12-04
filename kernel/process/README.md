@@ -83,7 +83,8 @@ The current `KERNEL32.dll` shim supports `ExitProcess`, `GetStdHandle`,
 `GetProcessHeap`, `HeapAlloc`, `HeapFree`, `CreateFileA`, `ReadFile`,
 `SetFilePointer`, `GetFileSizeEx`, `GetFileAttributesA`, `GetTickCount64`,
 `GetFileType`, `GetCurrentProcessId`, `GetCurrentProcess`,
-`GetCurrentThreadId`, `Sleep`, `GetFileSize`, and `CloseHandle`.
+`GetCurrentThreadId`, `Sleep`, `GetFileSize`, `SetLastError`, and
+`CloseHandle`.
 `SetFilePointer` supports
 `FILE_BEGIN`, `FILE_CURRENT`, and `FILE_END` with signed 32-bit displacements
 and a null high-offset pointer. The resulting cursor must fit in 32 bits;
@@ -101,8 +102,7 @@ unmapped, or read-only output pointers return `FALSE` and write nothing.
 `GetFileSize` bridges to syscall 46 (`GET_FILE_SIZE_LOW`). It returns the low
 DWORD and, when `lpFileSizeHigh` is non-null, safely writes the high DWORD.
 Invalid handles or invalid optional output pointers return
-`INVALID_FILE_SIZE`; a null high-word pointer is accepted. This shim does not
-set a per-thread last-error value yet.
+`INVALID_FILE_SIZE`; a null high-word pointer is accepted.
 `GetFileAttributesA` bridges to syscall 41 (`GET_PATH_KIND`). It returns
 `FILE_ATTRIBUTE_NORMAL` for an existing file, `FILE_ATTRIBUTE_DIRECTORY` for
 an existing directory, and `INVALID_FILE_ATTRIBUTES` for an invalid or
@@ -126,8 +126,11 @@ thread.
 sleeps in the kernel until that interval elapses. The timer resolution is
 10 ms; `Sleep(0)` yields to another runnable thread without waiting. The
 MEMTEST fixture checks that `Sleep(1)` advances `GetTickCount64` by at least
-one tick and reports `Win64 timing/memory/file APIs passed.` on success.
-`GetLastError` still always returns 0. File access is
+one tick. `GetLastError` and `SetLastError` read and write the current
+thread's 32-bit last-error slot; it starts at zero and survives scheduling.
+Supported API failures do not yet consistently translate HeartOS errors into
+Win32 error codes. The fixture reports `Win64 thread-error/timing/file APIs
+passed.` on success. File access is
 limited to opening existing VFS-rooted paths for existing files with
 `GENERIC_READ`, synchronous reads of up to the kernel's 256-byte syscall limit,
 bounded seeks, size queries, and closing the process-private descriptor. File creation, writes,
@@ -147,7 +150,9 @@ differs, 12 when attributes differ, 13 if the tick count moves backwards,
 zero, 16 if it changes between calls, 17 if `GetCurrentProcess` returns an
 incorrect pseudo-handle, 18 if the thread ID is zero, 19 if it changes
 between calls, 20 if `Sleep(1)` does not wait at least one timer tick, 21 if
-`GetFileSize` returns the wrong low DWORD, and 22 if its high DWORD is wrong.
+`GetFileSize` returns the wrong low DWORD, 22 if its high DWORD is wrong, 23
+if `GetLastError` does not return the set value, and 24 if clearing the slot
+does not return zero.
 The expected size is baked in at
 build time from `DEFAULT_HELLO_TXT`
 in `scripts/build_memory_api_pe64.py`, or from the real file via

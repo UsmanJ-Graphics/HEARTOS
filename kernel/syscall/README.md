@@ -124,6 +124,8 @@ ticks have elapsed, and yields to another runnable thread for a zero count.
 user pointer to a high 32-bit size word in `RSI`. It safely stores the high
 word when requested and returns the low word in `RAX`; errors are negative
 errno-style results.
+`GET_LAST_ERROR` (number `47`) returns the current thread's Win32 last-error
+value. `SET_LAST_ERROR` (number `48`) sets it from the low 32 bits of `RDI`.
 Unknown numbers return `-38` (`ENOSYS`). Eight unsupported user syscall numbers
 within one PIT second are additionally treated as a security probe: the kernel
 records a Heart security-breach event and enters PROTECT. The disposable QEMU

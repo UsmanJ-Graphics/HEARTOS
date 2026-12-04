@@ -56,6 +56,7 @@ namespace Scheduler
     {
         uint64_t id;
         uint64_t process_id;
+        uint32_t last_error;
         ThreadState state;
         WaitKind wait_kind;
         int32_t exit_code;
@@ -98,6 +99,8 @@ namespace Scheduler
         bool joinable = false);
     uint64_t current_process_id();
     uint64_t current_thread_id();
+    uint32_t current_last_error();
+    void set_current_last_error(uint32_t error);
     /* True only while the bootstrap scheduler context is waiting in HLT. */
     bool is_idle();
     bool get_thread_state(uint64_t thread_id, ThreadState* state,

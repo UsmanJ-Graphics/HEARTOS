@@ -101,6 +101,7 @@ namespace
     {
         thread->id = 0;
         thread->process_id = 0;
+        thread->last_error = 0;
         thread->state = Scheduler::ThreadState::Unused;
         thread->wait_kind = Scheduler::WaitKind::None;
         thread->exit_code = 0;
@@ -577,6 +578,17 @@ namespace Scheduler
     uint64_t current_thread_id()
     {
         return current_thread ? current_thread->id : 0;
+    }
+
+    uint32_t current_last_error()
+    {
+        return current_thread ? current_thread->last_error : 0;
+    }
+
+    void set_current_last_error(uint32_t error)
+    {
+        if (current_thread)
+            current_thread->last_error = error;
     }
 
     bool is_idle()

@@ -159,6 +159,19 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         return 0;
     }
 
+    if (number == Syscall::GET_LAST_ERROR)
+    {
+        number = Scheduler::current_last_error();
+        return 0;
+    }
+
+    if (number == Syscall::SET_LAST_ERROR)
+    {
+        Scheduler::set_current_last_error(static_cast<uint32_t>(argument1));
+        number = 0;
+        return 0;
+    }
+
     if (number == Syscall::SLEEP_TICKS)
     {
         if (argument1 == 0)

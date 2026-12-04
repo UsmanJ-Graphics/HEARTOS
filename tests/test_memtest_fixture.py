@@ -53,6 +53,8 @@ SYS_GET_PROCESS_ID = 43                    # HEARTOS_SYSCALL_GET_PROCESS_ID
 SYS_GET_THREAD_ID = 44                     # HEARTOS_SYSCALL_GET_THREAD_ID
 SYS_SLEEP_TICKS = 45                       # HEARTOS_SYSCALL_SLEEP_TICKS
 SYS_GET_FILE_SIZE_LOW = 46                 # HEARTOS_SYSCALL_GET_FILE_SIZE_LOW
+SYS_GET_LAST_ERROR = 47                    # HEARTOS_SYSCALL_GET_LAST_ERROR
+SYS_SET_LAST_ERROR = 48                    # HEARTOS_SYSCALL_SET_LAST_ERROR
 MAX_FILE_IO_LENGTH = 256
 HELLO_TXT = b"HeartOS disk-backed FAT32 read works.\r\n" * 16
 
@@ -71,6 +73,7 @@ class GuestKernel:
         self.ticks = 1234
         self.process_id = 7
         self.thread_id = 11
+        self.last_error = 0
 
     def _cstr(self, addr):
         s = bytearray()
@@ -107,6 +110,11 @@ class GuestKernel:
             ret = self.process_id
         elif rax == SYS_GET_THREAD_ID:
             ret = self.thread_id
+        elif rax == SYS_GET_LAST_ERROR:
+            ret = self.last_error
+        elif rax == SYS_SET_LAST_ERROR:
+            self.last_error = a1 & 0xFFFFFFFF
+            ret = 0
         elif rax == SYS_SLEEP_TICKS:
             self.ticks += a1
             ret = 0
@@ -301,6 +309,8 @@ class Env:
         by_name["GetCurrentThreadId"] = "GetCurrentThreadId"
         by_name["Sleep"] = "Sleep"
         by_name["GetFileSize"] = "GetFileSize"
+        by_name["GetLastError"] = "GetLastError"
+        by_name["SetLastError"] = "SetLastError"
         for iat_rva, name in _imports(pe):
             uc.mem_write(IMAGE_BASE + iat_rva, struct.pack("<Q", STUB_PAGE + offsets[by_name[name]]))
         uc.hook_add(UC_HOOK_INTR, self.k.on_int)
@@ -355,7 +365,7 @@ class MemtestAndStubTests(unittest.TestCase):
     def test_memtest_exits_zero_and_prints_success(self):
         e = self.env()
         self.assertEqual(e.run_program(), ("exit", 0))
-        self.assertEqual(bytes(e.k.out), b"Win64 timing/file-size/memory APIs passed.\r\n")
+        self.assertEqual(bytes(e.k.out), b"Win64 thread-error/timing/file APIs passed.\r\n")
 
     def test_regression_32bit_store_to_lpOverlapped_slot_gives_exit_5(self):
         """Re-create the original bug: lpOverlapped cleared with a DWORD store leaves the
@@ -515,6 +525,18 @@ class MemtestAndStubTests(unittest.TestCase):
         self.assertEqual(low, len(HELLO_TXT))
         low, *_ = e.call_stub("GetFileSize", rcx=h, rdx=0xDEADBEEF)
         self.assertEqual(low, 0xFFFFFFFF)
+
+    def test_last_error_round_trip_and_zero_clear(self):
+        e = self.env()
+        self.assertEqual(e.call_stub("GetLastError")[0], 0)
+        e.call_stub("SetLastError", rcx=0xFEDCBA98)
+        self.assertEqual(e.call_stub("GetLastError")[0], 0xFEDCBA98)
+        e.call_stub("SetLastError", rcx=0)
+        self.assertEqual(e.call_stub("GetLastError")[0], 0)
+        self.assertEqual([number for number, _ in e.k.syscalls],
+                         [SYS_GET_LAST_ERROR, SYS_SET_LAST_ERROR,
+                          SYS_GET_LAST_ERROR, SYS_SET_LAST_ERROR,
+                          SYS_GET_LAST_ERROR])
 
     def test_getfileattributesa_reports_file_directory_and_missing(self):
         e = self.env(files={"/HELLO.TXT": HELLO_TXT, "/DOCS/README.TXT": b"doc"})
