@@ -90,6 +90,8 @@ namespace WinAPI
             offset = GET_FILE_SIZE_EX_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetFileAttributesA"))
             offset = GET_FILE_ATTRIBUTES_A_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "GetTickCount64"))
+            offset = GET_TICK_COUNT64_OFFSET;
         else
         {
             if (error)
@@ -331,6 +333,15 @@ namespace WinAPI
             0x5F, 0xC3
         };
 
+        /* GetTickCount64(): convert the existing 100 Hz PIT count to ms.
+           This reports monotonic time since boot with 10 ms source resolution. */
+        static const uint8_t get_tick_count64[] = {
+            0x31, 0xC0,                               // mov eax,GET_TICKS (0)
+            0xCD, 0x80,                               // int 0x80
+            0x48, 0x6B, 0xC0, 0x0A,                 // imul rax,rax,10 ms/tick
+            0xC3                                      // ret
+        };
+
         /* PE entrypoint return trampoline forwards EAX to ExitProcess. */
         static const uint8_t return_to_exit[] = {
             0x89, 0xC1,                               // mov ecx, eax
@@ -374,6 +385,12 @@ namespace WinAPI
         static_assert(sizeof(get_file_attributes_a) <=
                       STUB_PAGE_SIZE - GET_FILE_ATTRIBUTES_A_OFFSET,
                       "stub overlap");
+        static_assert(sizeof(get_file_attributes_a) <=
+                      GET_TICK_COUNT64_OFFSET - GET_FILE_ATTRIBUTES_A_OFFSET,
+                      "stub overlap");
+        static_assert(sizeof(get_tick_count64) <=
+                      STUB_PAGE_SIZE - GET_TICK_COUNT64_OFFSET,
+                      "stub overlap");
 
         copy_code(page, EXIT_PROCESS_OFFSET, exit_process,
                   sizeof(exit_process));
@@ -404,6 +421,8 @@ namespace WinAPI
                   sizeof(get_file_size_ex));
         copy_code(page, GET_FILE_ATTRIBUTES_A_OFFSET, get_file_attributes_a,
                   sizeof(get_file_attributes_a));
+        copy_code(page, GET_TICK_COUNT64_OFFSET, get_tick_count64,
+                  sizeof(get_tick_count64));
         copy_code(page, RETURN_TO_EXIT_OFFSET, return_to_exit,
                   sizeof(return_to_exit));
         return true;

@@ -47,6 +47,7 @@ SYS_WRITE, SYS_EXIT, SYS_OPEN, SYS_READ, SYS_SEEK, SYS_CLOSE, SYS_ALLOC, SYS_FRE
 SYS_GET_FILE_SIZE = 39                    # HEARTOS_SYSCALL_GET_FILE_SIZE
 SYS_SEEK_EX = 40                           # HEARTOS_SYSCALL_SEEK_FILE_EX
 SYS_GET_PATH_KIND = 41                     # HEARTOS_SYSCALL_GET_PATH_KIND
+SYS_GET_TICKS = 0                          # HEARTOS_SYSCALL_GET_TICKS
 MAX_FILE_IO_LENGTH = 256
 HELLO_TXT = b"HeartOS disk-backed FAT32 read works.\r\n" * 16
 
@@ -62,6 +63,7 @@ class GuestKernel:
         self.open_fds = {}
         self.heap = {}                  # base -> size
         self.next_heap = USER_HEAP_BASE
+        self.ticks = 1234
 
     def _cstr(self, addr):
         s = bytearray()
@@ -92,7 +94,9 @@ class GuestKernel:
         def neg(v):
             return v & 0xFFFFFFFFFFFFFFFF
 
-        if rax == SYS_WRITE:
+        if rax == SYS_GET_TICKS:
+            ret = self.ticks
+        elif rax == SYS_WRITE:
             if a2 > 256:
                 ret = neg(EINVAL)
             else:
@@ -257,6 +261,7 @@ class Env:
         by_name["SetFilePointer"] = "SetFilePointer"
         by_name["GetFileSizeEx"] = "GetFileSizeEx"
         by_name["GetFileAttributesA"] = "GetFileAttributesA"
+        by_name["GetTickCount64"] = "GetTickCount64"
         for iat_rva, name in _imports(pe):
             uc.mem_write(IMAGE_BASE + iat_rva, struct.pack("<Q", STUB_PAGE + offsets[by_name[name]]))
         uc.hook_add(UC_HOOK_INTR, self.k.on_int)
@@ -401,6 +406,16 @@ class MemtestAndStubTests(unittest.TestCase):
     def test_memtest_imports_and_checks_getfileattributesa(self):
         self.assertIn("GetFileAttributesA", [name for _, name in _imports(self.pe)])
         self.assertEqual(self.env().run_program(), ("exit", 0))
+
+    def test_memtest_imports_and_checks_monotonic_tick_count(self):
+        self.assertIn("GetTickCount64", [name for _, name in _imports(self.pe)])
+        self.assertEqual(self.env().run_program(), ("exit", 0))
+
+    def test_gettickcount64_converts_100_hz_ticks_to_milliseconds(self):
+        e = self.env()
+        rax, *_ = e.call_stub("GetTickCount64")
+        self.assertEqual(rax, 12340)
+        self.assertEqual([number for number, _ in e.k.syscalls], [SYS_GET_TICKS])
 
     def test_getfileattributesa_reports_file_directory_and_missing(self):
         e = self.env(files={"/HELLO.TXT": HELLO_TXT, "/DOCS/README.TXT": b"doc"})

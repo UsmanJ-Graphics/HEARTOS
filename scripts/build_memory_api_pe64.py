@@ -78,12 +78,20 @@ def main() -> None:
         code.extend(data)
         return at
 
-    emit(b"\x48\x83\xEC\x58")                 # shadow space plus local buffer
-
     def call_import(name: str) -> None:
         iat_calls.setdefault(name, []).append(
             emit(b"\xFF\x15\x00\x00\x00\x00")
         )
+
+    emit(b"\x48\x83\xEC\x58")                 # shadow space plus local buffer
+
+    # GetTickCount64 must be monotonic. Equality is valid at the PIT's 10 ms
+    # resolution, including when both calls occur during one timer interval.
+    call_import("GetTickCount64")
+    emit(b"\x48\x89\x44\x24\x50")           # save first count
+    call_import("GetTickCount64")
+    emit(b"\x48\x3B\x44\x24\x50")           # compare second with first
+    branches["ticks_went_backwards"] = emit(b"\x0F\x82\x00\x00\x00\x00")
 
     call_import("GetProcessHeap")
     emit(b"\x48\x89\xC1")                     # rcx = heap handle
@@ -195,6 +203,7 @@ def main() -> None:
         "size_failed": 10,     # GetFileSizeEx returned FALSE
         "wrong_size": 11,      # GetFileSizeEx size != len(HELLO.TXT)
         "wrong_attributes": 12, # GetFileAttributesA did not report a normal file
+        "ticks_went_backwards": 13, # GetTickCount64 must be monotonic
     }
     # Each failure path loads its exit code and jumps to one shared
     # ExitProcess call, which keeps code and data inside the 0x200-byte .text.
@@ -233,9 +242,10 @@ def main() -> None:
 
     names = ("GetProcessHeap", "HeapAlloc", "HeapFree", "GetStdHandle",
              "CreateFileA", "ReadFile", "CloseHandle", "SetFilePointer",
-             "WriteFile", "ExitProcess", "GetFileSizeEx", "GetFileAttributesA")
+             "WriteFile", "ExitProcess", "GetFileSizeEx", "GetFileAttributesA",
+             "GetTickCount64")
     ilt_rva, iat_rva, module_name_rva, first_name_rva = (
-        0x2040, 0x20B0, 0x21C0, 0x21D0)
+        0x2040, 0x20C0, 0x21C0, 0x21D0)
     # Each table holds one 8-byte thunk per import plus a null terminator.
     if ilt_rva + (len(names) + 1) * 8 > iat_rva:
         raise SystemExit("MEMTEST.EXE import lookup table overlaps the IAT")
