@@ -125,6 +125,10 @@ def main() -> None:
     emit(b"\x48\x85\xC0")                   # test handle
     branches["open_failed"] = emit(b"\x0F\x88\x00\x00\x00\x00")
     emit(b"\x48\x89\x44\x24\x40")         # save handle
+    emit(b"\x48\x89\xC1")                     # rcx = file handle
+    call_import("GetFileType")
+    emit(b"\x83\xF8\x01")                   # FILE_TYPE_DISK?
+    branches["wrong_file_type"] = emit(b"\x0F\x85\x00\x00\x00\x00")
     # GetFileSizeEx(handle, &size) with size pre-filled to -1, so the check
     # below proves the kernel stored all 64 bits of the LARGE_INTEGER.
     emit(b"\x48\xC7\x44\x24\x48\xFF\xFF\xFF\xFF") # qword [rsp+48] = -1
@@ -204,6 +208,7 @@ def main() -> None:
         "wrong_size": 11,      # GetFileSizeEx size != len(HELLO.TXT)
         "wrong_attributes": 12, # GetFileAttributesA did not report a normal file
         "ticks_went_backwards": 13, # GetTickCount64 must be monotonic
+        "wrong_file_type": 14, # opened VFS file must be FILE_TYPE_DISK
     }
     # Each failure path loads its exit code and jumps to one shared
     # ExitProcess call, which keeps code and data inside the 0x200-byte .text.
@@ -243,7 +248,7 @@ def main() -> None:
     names = ("GetProcessHeap", "HeapAlloc", "HeapFree", "GetStdHandle",
              "CreateFileA", "ReadFile", "CloseHandle", "SetFilePointer",
              "WriteFile", "ExitProcess", "GetFileSizeEx", "GetFileAttributesA",
-             "GetTickCount64")
+             "GetTickCount64", "GetFileType")
     ilt_rva, iat_rva, module_name_rva, first_name_rva = (
         0x2040, 0x20C0, 0x21C0, 0x21D0)
     # Each table holds one 8-byte thunk per import plus a null terminator.

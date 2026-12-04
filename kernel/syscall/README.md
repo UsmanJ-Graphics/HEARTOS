@@ -111,6 +111,9 @@ zero, and errors use negative errno-style results.
 `GET_PATH_KIND` (number `41`) takes a bounded NUL-terminated absolute VFS path
 in `RDI` and returns `1` for an existing file or `2` for an existing
 directory. Missing or invalid paths return a negative errno-style result.
+`GET_FILE_TYPE` (number `42`) takes a process file descriptor in `RDI` and
+returns `1` for an open disk file or `2` for HeartOS's current console handle.
+Invalid descriptors return a negative errno-style result.
 Unknown numbers return `-38` (`ENOSYS`). Eight unsupported user syscall numbers
 within one PIT second are additionally treated as a security probe: the kernel
 records a Heart security-breach event and enters PROTECT. The disposable QEMU

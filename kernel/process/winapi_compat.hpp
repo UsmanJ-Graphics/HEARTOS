@@ -27,6 +27,7 @@ namespace WinAPI
     constexpr uint32_t GET_FILE_SIZE_EX_OFFSET = 0x440;
     constexpr uint32_t GET_FILE_ATTRIBUTES_A_OFFSET = 0x480;
     constexpr uint32_t GET_TICK_COUNT64_OFFSET = 0x4C0;
+    constexpr uint32_t GET_FILE_TYPE_OFFSET = 0x500;
     constexpr uint32_t RETURN_TO_EXIT_OFFSET = 0x150;
 
     enum class Error : uint8_t

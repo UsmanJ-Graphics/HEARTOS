@@ -48,6 +48,7 @@ SYS_GET_FILE_SIZE = 39                    # HEARTOS_SYSCALL_GET_FILE_SIZE
 SYS_SEEK_EX = 40                           # HEARTOS_SYSCALL_SEEK_FILE_EX
 SYS_GET_PATH_KIND = 41                     # HEARTOS_SYSCALL_GET_PATH_KIND
 SYS_GET_TICKS = 0                          # HEARTOS_SYSCALL_GET_TICKS
+SYS_GET_FILE_TYPE = 42                     # HEARTOS_SYSCALL_GET_FILE_TYPE
 MAX_FILE_IO_LENGTH = 256
 HELLO_TXT = b"HeartOS disk-backed FAT32 read works.\r\n" * 16
 
@@ -96,6 +97,13 @@ class GuestKernel:
 
         if rax == SYS_GET_TICKS:
             ret = self.ticks
+        elif rax == SYS_GET_FILE_TYPE:
+            if a1 == 1:
+                ret = 2
+            elif a1 in self.open_fds:
+                ret = 1
+            else:
+                ret = neg(EBADF)
         elif rax == SYS_WRITE:
             if a2 > 256:
                 ret = neg(EINVAL)
@@ -262,6 +270,7 @@ class Env:
         by_name["GetFileSizeEx"] = "GetFileSizeEx"
         by_name["GetFileAttributesA"] = "GetFileAttributesA"
         by_name["GetTickCount64"] = "GetTickCount64"
+        by_name["GetFileType"] = "GetFileType"
         for iat_rva, name in _imports(pe):
             uc.mem_write(IMAGE_BASE + iat_rva, struct.pack("<Q", STUB_PAGE + offsets[by_name[name]]))
         uc.hook_add(UC_HOOK_INTR, self.k.on_int)
@@ -416,6 +425,16 @@ class MemtestAndStubTests(unittest.TestCase):
         rax, *_ = e.call_stub("GetTickCount64")
         self.assertEqual(rax, 12340)
         self.assertEqual([number for number, _ in e.k.syscalls], [SYS_GET_TICKS])
+
+    def test_getfiletype_reports_disk_console_and_invalid_handles(self):
+        e = self.env()
+        h = self._open_hello(e)
+        rax, rdi, *_ = e.call_stub("GetFileType", rcx=h)
+        self.assertEqual((rax, rdi), (1, 0x1111))
+        rax, *_ = e.call_stub("GetFileType", rcx=1)
+        self.assertEqual(rax, 2)
+        rax, *_ = e.call_stub("GetFileType", rcx=0xFFFFFFFF)
+        self.assertEqual(rax, 0)
 
     def test_getfileattributesa_reports_file_directory_and_missing(self):
         e = self.env(files={"/HELLO.TXT": HELLO_TXT, "/DOCS/README.TXT": b"doc"})

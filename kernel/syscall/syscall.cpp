@@ -873,6 +873,25 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         return 0;
     }
 
+    if (number == Syscall::GET_FILE_TYPE)
+    {
+        if (argument1 > UINT32_MAX)
+        {
+            number = EINVAL_VALUE;
+            return 0;
+        }
+        /* The current WinAPI console shim uses handle 1 for standard streams. */
+        if (argument1 == 1)
+        {
+            number = 2; /* FILE_TYPE_CHAR */
+            return 0;
+        }
+        const int64_t size = Process::get_file_size(
+            static_cast<uint32_t>(argument1));
+        number = size < 0 ? static_cast<uint64_t>(size) : 1; /* DISK */
+        return 0;
+    }
+
     if (number == Syscall::CLOSE_FILE)
     {
         if (argument1 > UINT32_MAX)

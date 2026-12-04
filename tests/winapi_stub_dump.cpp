@@ -15,7 +15,7 @@ int main(int argc, char** argv)
     std::fprintf(f, "{\"ExitProcess\":%u,\"GetStdHandle\":%u,\"WriteFile\":%u,\"GetLastError\":%u,"
         "\"VirtualAlloc\":%u,\"VirtualFree\":%u,\"GetProcessHeap\":%u,\"HeapAlloc\":%u,\"HeapFree\":%u,"
         "\"CreateFileA\":%u,\"ReadFile\":%u,\"CloseHandle\":%u,\"SetFilePointer\":%u,"
-        "\"GetFileSizeEx\":%u,\"GetFileAttributesA\":%u,\"GetTickCount64\":%u,"
+        "\"GetFileSizeEx\":%u,\"GetFileAttributesA\":%u,\"GetTickCount64\":%u,\"GetFileType\":%u,"
         "\"ReturnToExit\":%u,\"StubPageSize\":%u}\n",
         (unsigned)EXIT_PROCESS_OFFSET, (unsigned)GET_STD_HANDLE_OFFSET, (unsigned)WRITE_FILE_OFFSET,
         (unsigned)GET_LAST_ERROR_OFFSET, (unsigned)VIRTUAL_ALLOC_OFFSET, (unsigned)VIRTUAL_FREE_OFFSET,
@@ -24,6 +24,7 @@ int main(int argc, char** argv)
         (unsigned)SET_FILE_POINTER_OFFSET, (unsigned)GET_FILE_SIZE_EX_OFFSET,
         (unsigned)GET_FILE_ATTRIBUTES_A_OFFSET,
         (unsigned)GET_TICK_COUNT64_OFFSET,
+        (unsigned)GET_FILE_TYPE_OFFSET,
         (unsigned)RETURN_TO_EXIT_OFFSET, (unsigned)STUB_PAGE_SIZE);
     std::fclose(f); return 0;
 }

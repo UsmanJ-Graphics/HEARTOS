@@ -92,6 +92,8 @@ namespace WinAPI
             offset = GET_FILE_ATTRIBUTES_A_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetTickCount64"))
             offset = GET_TICK_COUNT64_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "GetFileType"))
+            offset = GET_FILE_TYPE_OFFSET;
         else
         {
             if (error)
@@ -342,6 +344,24 @@ namespace WinAPI
             0xC3                                      // ret
         };
 
+        /* GetFileType(handle): return FILE_TYPE_DISK, CHAR, or UNKNOWN. */
+        static const uint8_t get_file_type[] = {
+            0x57,                                     // preserve Win64 nonvolatile rdi
+            0x48, 0x89, 0xCF,                         // mov rdi,rcx (handle)
+            0xB8, 0x2A, 0, 0, 0,                     // mov eax,GET_FILE_TYPE (42)
+            0xCD, 0x80,                               // int 0x80
+            0x48, 0x85, 0xC0,                         // test rax,rax
+            0x78, 0x13,                               // js .unknown
+            0x83, 0xF8, 0x02,                         // cmp eax,FILE_TYPE_CHAR
+            0x74, 0x07,                               // je .char
+            0xB8, 0x01, 0, 0, 0,                     // FILE_TYPE_DISK
+            0x5F, 0xC3,                               // pop rdi; ret
+            0xB8, 0x02, 0, 0, 0,                     // .char: FILE_TYPE_CHAR
+            0x5F, 0xC3,
+            0x31, 0xC0,                               // .unknown: xor eax,eax
+            0x5F, 0xC3
+        };
+
         /* PE entrypoint return trampoline forwards EAX to ExitProcess. */
         static const uint8_t return_to_exit[] = {
             0x89, 0xC1,                               // mov ecx, eax
@@ -391,6 +411,11 @@ namespace WinAPI
         static_assert(sizeof(get_tick_count64) <=
                       STUB_PAGE_SIZE - GET_TICK_COUNT64_OFFSET,
                       "stub overlap");
+        static_assert(sizeof(get_tick_count64) <=
+                      GET_FILE_TYPE_OFFSET - GET_TICK_COUNT64_OFFSET,
+                      "stub overlap");
+        static_assert(sizeof(get_file_type) <=
+                      STUB_PAGE_SIZE - GET_FILE_TYPE_OFFSET, "stub overlap");
 
         copy_code(page, EXIT_PROCESS_OFFSET, exit_process,
                   sizeof(exit_process));
@@ -423,6 +448,8 @@ namespace WinAPI
                   sizeof(get_file_attributes_a));
         copy_code(page, GET_TICK_COUNT64_OFFSET, get_tick_count64,
                   sizeof(get_tick_count64));
+        copy_code(page, GET_FILE_TYPE_OFFSET, get_file_type,
+                  sizeof(get_file_type));
         copy_code(page, RETURN_TO_EXIT_OFFSET, return_to_exit,
                   sizeof(return_to_exit));
         return true;
