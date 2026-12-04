@@ -82,8 +82,8 @@ The current `KERNEL32.dll` shim supports `ExitProcess`, `GetStdHandle`,
 `WriteFile`, `WriteConsoleA`, `GetLastError`, `VirtualAlloc`, `VirtualFree`,
 `GetProcessHeap`, `HeapAlloc`, `HeapFree`, `CreateFileA`, `ReadFile`,
 `SetFilePointer`, `GetFileSizeEx`, `GetFileAttributesA`, `GetTickCount64`,
-`GetFileType`, `GetCurrentProcessId`, `GetCurrentProcess`, and
-`CloseHandle`.
+`GetFileType`, `GetCurrentProcessId`, `GetCurrentProcess`,
+`GetCurrentThreadId`, and `CloseHandle`.
 `SetFilePointer` supports
 `FILE_BEGIN`, `FILE_CURRENT`, and `FILE_END` with signed 32-bit displacements
 and a null high-offset pointer. The resulting cursor must fit in 32 bits;
@@ -114,6 +114,9 @@ invalid handles. It does not classify pipes or devices.
 the lifetime of that process.
 `GetCurrentProcess` returns the standard `(HANDLE)-1` pseudo-handle for the
 running application; it does not allocate a handle or require a syscall.
+`GetCurrentThreadId` returns the scheduler's current thread ID as a Windows
+`DWORD`. Thread IDs are nonzero and remain stable for the lifetime of the
+thread.
 `GetLastError` still always returns 0. File access is
 limited to opening existing VFS-rooted paths for existing files with
 `GENERIC_READ`, synchronous reads of up to the kernel's 256-byte syscall limit,
@@ -130,8 +133,9 @@ reports `HELLO.TXT` as a normal file. Its failure exit codes are 1-9 for the
 earlier checks, 10 when `GetFileSizeEx` returns `FALSE`, 11 when the size
 differs, 12 when attributes differ, 13 if the tick count moves backwards,
 14 if the opened file is not reported as a disk file, 15 if the process ID is
-zero, 16 if it changes between calls, and 17 if `GetCurrentProcess` returns an
-incorrect pseudo-handle.
+zero, 16 if it changes between calls, 17 if `GetCurrentProcess` returns an
+incorrect pseudo-handle, 18 if the thread ID is zero, and 19 if it changes
+between calls.
 The expected size is baked in at
 build time from `DEFAULT_HELLO_TXT`
 in `scripts/build_memory_api_pe64.py`, or from the real file via

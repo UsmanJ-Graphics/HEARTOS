@@ -98,6 +98,8 @@ namespace WinAPI
             offset = GET_CURRENT_PROCESS_ID_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetCurrentProcess"))
             offset = GET_CURRENT_PROCESS_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "GetCurrentThreadId"))
+            offset = GET_CURRENT_THREAD_ID_OFFSET;
         else
         {
             if (error)
@@ -379,6 +381,13 @@ namespace WinAPI
             0xC3                                      // ret
         };
 
+        /* GetCurrentThreadId(): expose the scheduler's current thread ID. */
+        static const uint8_t get_current_thread_id[] = {
+            0xB8, 0x2C, 0, 0, 0,                     // mov eax,GET_THREAD_ID (44)
+            0xCD, 0x80,                               // int 0x80
+            0xC3                                      // ret (DWORD in eax)
+        };
+
         /* PE entrypoint return trampoline forwards EAX to ExitProcess. */
         static const uint8_t return_to_exit[] = {
             0x89, 0xC1,                               // mov ecx, eax
@@ -438,7 +447,10 @@ namespace WinAPI
                       GET_CURRENT_PROCESS_OFFSET - GET_CURRENT_PROCESS_ID_OFFSET,
                       "stub overlap");
         static_assert(sizeof(get_current_process) <=
-                      STUB_PAGE_SIZE - GET_CURRENT_PROCESS_OFFSET,
+                      GET_CURRENT_THREAD_ID_OFFSET - GET_CURRENT_PROCESS_OFFSET,
+                      "stub overlap");
+        static_assert(sizeof(get_current_thread_id) <=
+                      STUB_PAGE_SIZE - GET_CURRENT_THREAD_ID_OFFSET,
                       "stub overlap");
 
         copy_code(page, EXIT_PROCESS_OFFSET, exit_process,
@@ -478,6 +490,8 @@ namespace WinAPI
                   get_current_process_id, sizeof(get_current_process_id));
         copy_code(page, GET_CURRENT_PROCESS_OFFSET, get_current_process,
                   sizeof(get_current_process));
+        copy_code(page, GET_CURRENT_THREAD_ID_OFFSET,
+                  get_current_thread_id, sizeof(get_current_thread_id));
         copy_code(page, RETURN_TO_EXIT_OFFSET, return_to_exit,
                   sizeof(return_to_exit));
         return true;

@@ -574,6 +574,11 @@ namespace Scheduler
         return current_thread ? current_thread->process_id : 0;
     }
 
+    uint64_t current_thread_id()
+    {
+        return current_thread ? current_thread->id : 0;
+    }
+
     bool is_idle()
     {
         return idle_halt_active;

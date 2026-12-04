@@ -50,6 +50,7 @@ SYS_GET_PATH_KIND = 41                     # HEARTOS_SYSCALL_GET_PATH_KIND
 SYS_GET_TICKS = 0                          # HEARTOS_SYSCALL_GET_TICKS
 SYS_GET_FILE_TYPE = 42                     # HEARTOS_SYSCALL_GET_FILE_TYPE
 SYS_GET_PROCESS_ID = 43                    # HEARTOS_SYSCALL_GET_PROCESS_ID
+SYS_GET_THREAD_ID = 44                     # HEARTOS_SYSCALL_GET_THREAD_ID
 MAX_FILE_IO_LENGTH = 256
 HELLO_TXT = b"HeartOS disk-backed FAT32 read works.\r\n" * 16
 
@@ -67,6 +68,7 @@ class GuestKernel:
         self.next_heap = USER_HEAP_BASE
         self.ticks = 1234
         self.process_id = 7
+        self.thread_id = 11
 
     def _cstr(self, addr):
         s = bytearray()
@@ -101,6 +103,8 @@ class GuestKernel:
             ret = self.ticks
         elif rax == SYS_GET_PROCESS_ID:
             ret = self.process_id
+        elif rax == SYS_GET_THREAD_ID:
+            ret = self.thread_id
         elif rax == SYS_GET_FILE_TYPE:
             if a1 == 1:
                 ret = 2
@@ -277,6 +281,7 @@ class Env:
         by_name["GetFileType"] = "GetFileType"
         by_name["GetCurrentProcessId"] = "GetCurrentProcessId"
         by_name["GetCurrentProcess"] = "GetCurrentProcess"
+        by_name["GetCurrentThreadId"] = "GetCurrentThreadId"
         for iat_rva, name in _imports(pe):
             uc.mem_write(IMAGE_BASE + iat_rva, struct.pack("<Q", STUB_PAGE + offsets[by_name[name]]))
         uc.hook_add(UC_HOOK_INTR, self.k.on_int)
@@ -453,6 +458,12 @@ class MemtestAndStubTests(unittest.TestCase):
         rax, *_ = e.call_stub("GetCurrentProcess")
         self.assertEqual(rax, 0xFFFFFFFFFFFFFFFF)
         self.assertEqual(e.k.syscalls, [])
+
+    def test_getcurrentthreadid_returns_current_thread_id(self):
+        e = self.env()
+        rax, *_ = e.call_stub("GetCurrentThreadId")
+        self.assertEqual(rax, 11)
+        self.assertEqual([number for number, _ in e.k.syscalls], [SYS_GET_THREAD_ID])
 
     def test_getfileattributesa_reports_file_directory_and_missing(self):
         e = self.env(files={"/HELLO.TXT": HELLO_TXT, "/DOCS/README.TXT": b"doc"})
