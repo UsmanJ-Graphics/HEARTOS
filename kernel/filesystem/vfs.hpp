@@ -41,6 +41,13 @@ namespace VFS
     /* Handle zero is invalid. Handles become stale after close. */
     using Handle = uint32_t;
 
+    enum class SeekOrigin : uint32_t
+    {
+        Begin = 0,
+        Current = 1,
+        End = 2
+    };
+
     bool initialize();
     /* Installs an optional, read-only file source used when RAM lookup misses. */
     void set_read_only_file_loader(ReadOnlyFileLoader loader);
@@ -57,6 +64,8 @@ namespace VFS
     int64_t read(Handle handle, void* buffer, size_t length);
     int64_t write(Handle handle, const void* buffer, size_t length);
     int32_t seek(Handle handle, size_t offset);
+    /* Sets a bounded cursor and returns its new position, or negative errno. */
+    int64_t seek_from(Handle handle, int64_t offset, SeekOrigin origin);
     /* Current byte size of the file behind an open handle; does not move
        the handle's position. Returns -EBADF for stale or invalid handles. */
     int64_t file_size(Handle handle);

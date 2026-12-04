@@ -45,6 +45,7 @@ SENTINEL = 0x800                          # where direct stub calls return to (h
 EINVAL, EFAULT, EBADF, ENOSYS = -22, -14, -9, -38
 SYS_WRITE, SYS_EXIT, SYS_OPEN, SYS_READ, SYS_SEEK, SYS_CLOSE, SYS_ALLOC, SYS_FREE = 1, 2, 7, 8, 10, 0x0B, 0x25, 0x26
 SYS_GET_FILE_SIZE = 39                    # HEARTOS_SYSCALL_GET_FILE_SIZE
+SYS_SEEK_EX = 40                           # HEARTOS_SYSCALL_SEEK_FILE_EX
 MAX_FILE_IO_LENGTH = 256
 HELLO_TXT = b"HeartOS disk-backed FAT32 read works.\r\n" * 16
 
@@ -143,6 +144,30 @@ class GuestKernel:
                 ret = neg(EINVAL)
             else:
                 self.open_fds[a1][1] = a2; ret = 0
+        elif rax == SYS_SEEK_EX:
+            if a1 > 0xFFFFFFFF:
+                ret = neg(EINVAL)
+            elif a1 not in self.open_fds:
+                ret = neg(EBADF)
+            else:
+                entry = self.open_fds[a1]
+                file_size = len(self.files[entry[0]])
+                signed_offset = struct.unpack("<q", struct.pack("<Q", a2))[0]
+                if a3 == 0:
+                    base = 0
+                elif a3 == 1:
+                    base = entry[1]
+                elif a3 == 2:
+                    base = file_size
+                else:
+                    ret = neg(EINVAL)
+                    base = None
+                if base is not None:
+                    target = base + signed_offset
+                    if not 0 <= target <= 0xFFFFFFFF:
+                        ret = neg(EINVAL)
+                    else:
+                        entry[1] = target; ret = target
         elif rax == SYS_GET_FILE_SIZE:  # mirrors Syscall::GET_FILE_SIZE dispatch
             if a1 > 0xFFFFFFFF:
                 ret = neg(EINVAL)
@@ -185,13 +210,13 @@ def _imports(pe):
     pe_off = struct.unpack_from("<I", pe, 0x3C)[0]
     opt = pe_off + 24
     imp_rva = struct.unpack_from("<I", pe, opt + 112 + 8)[0]
-    ilt, _, _, _, iat = struct.unpack_from("<IIIII", pe, 0x400 + (imp_rva - 0x2000))
+    ilt, _, _, _, iat = struct.unpack_from("<IIIII", pe, 0x600 + (imp_rva - 0x2000))
     result, i = [], 0
     while True:
-        thunk = struct.unpack_from("<Q", pe, 0x400 + (ilt - 0x2000) + i * 8)[0]
+        thunk = struct.unpack_from("<Q", pe, 0x600 + (ilt - 0x2000) + i * 8)[0]
         if not thunk:
             return result
-        name_off = 0x400 + (thunk - 0x2000) + 2
+        name_off = 0x600 + (thunk - 0x2000) + 2
         name = pe[name_off:pe.index(b"\0", name_off)].decode()
         result.append((iat + i * 8, name)); i += 1
 
@@ -206,8 +231,8 @@ class Env:
         uc = self.uc
         uc.mem_map(IMAGE_BASE, 0x3000, UC_PROT_ALL)            # image (loader sets finer perms)
         uc.mem_write(IMAGE_BASE, bytes(pe[:0x200]))
-        uc.mem_write(IMAGE_BASE + 0x1000, bytes(pe[0x200:0x400]))
-        uc.mem_write(IMAGE_BASE + 0x2000, bytes(pe[0x400:0x800]))
+        uc.mem_write(IMAGE_BASE + 0x1000, bytes(pe[0x200:0x600]))
+        uc.mem_write(IMAGE_BASE + 0x2000, bytes(pe[0x600:0xA00]))
         uc.mem_map(STUB_PAGE, 0x1000, UC_PROT_ALL)
         uc.mem_write(STUB_PAGE, stubs)
         uc.mem_map(STACK_LOW, STACK_TOP - STACK_LOW, UC_PROT_READ | UC_PROT_WRITE)
@@ -288,7 +313,7 @@ class MemtestAndStubTests(unittest.TestCase):
     def test_fixture_stores_full_qword_null_for_lpOverlapped(self):
         # Static guard: exactly one 9-byte `mov qword [rsp+0x20], 0` precedes the ReadFile call
         # (the WriteFile call has the other one).
-        self.assertEqual(bytes(self.pe[0x200:0x400]).count(bytes.fromhex("48C744242000000000")), 2)
+        self.assertEqual(bytes(self.pe[0x200:0x600]).count(bytes.fromhex("48C744242000000000")), 2)
 
     # ---- ReadFile stub contract ---------------------------------------------------------
     def _open_hello(self, e):

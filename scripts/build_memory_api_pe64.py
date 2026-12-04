@@ -31,7 +31,7 @@ def main() -> None:
     expected_size = len(hello)
     expected_byte = hello[HELLO_SEEK_OFFSET]
 
-    output = bytearray(0x800)
+    output = bytearray(0xA00)
     pe = 0x80
     optional = pe + 24
     section_table = optional + 0xF0
@@ -63,9 +63,9 @@ def main() -> None:
                          virtual_size, rva, raw_size, raw_offset)
         struct.pack_into("<I", output, offset + 36, flags)
 
-    section(section_table, b".text", 0x200, 0x1000, 0x200, 0x200,
+    section(section_table, b".text", 0x400, 0x1000, 0x400, 0x200,
             0x60000020)
-    section(section_table + 40, b".idata", 0x400, 0x2000, 0x400, 0x400,
+    section(section_table + 40, b".idata", 0x400, 0x2000, 0x400, 0x600,
             0xC0000040)
 
     code = bytearray()
@@ -128,6 +128,22 @@ def main() -> None:
     emit(b"\x45\x31\xC9")                   # FILE_BEGIN
     call_import("SetFilePointer")
     emit(b"\x83\xF8" + bytes([HELLO_SEEK_OFFSET]))  # returned offset
+    branches["seek_failed"] = emit(b"\x0F\x85\x00\x00\x00\x00")
+    # FILE_CURRENT advances one byte and must return the new cursor position.
+    emit(b"\x48\x8B\x4C\x24\x40")         # rcx = handle
+    emit(b"\xBA\x01\x00\x00\x00")         # displacement = +1
+    emit(b"\x45\x31\xC0")                   # high offset = NULL
+    emit(b"\x41\xB9\x01\x00\x00\x00")   # FILE_CURRENT
+    call_import("SetFilePointer")
+    emit(b"\x83\xF8" + bytes([HELLO_SEEK_OFFSET + 1]))
+    branches["seek_failed"] = emit(b"\x0F\x85\x00\x00\x00\x00")
+    # FILE_END seeks back to byte 1, using a negative signed displacement.
+    emit(b"\x48\x8B\x4C\x24\x40")         # rcx = handle
+    emit(b"\xBA" + struct.pack("<i", HELLO_SEEK_OFFSET - expected_size))
+    emit(b"\x45\x31\xC0")                   # high offset = NULL
+    emit(b"\x41\xB9\x02\x00\x00\x00")   # FILE_END
+    call_import("SetFilePointer")
+    emit(b"\x83\xF8" + bytes([HELLO_SEEK_OFFSET]))
     branches["seek_failed"] = emit(b"\x0F\x85\x00\x00\x00\x00")
     # This slot previously held a 64-bit heap pointer. Clear the whole Win64
     # stack argument; a dword store leaves its upper half nonzero.
@@ -193,7 +209,7 @@ def main() -> None:
     code.extend(message)
     path_rva = 0x1000 + len(code)
     code.extend(b"/HELLO.TXT\0")
-    if len(code) > 0x200:
+    if len(code) > 0x400:
         raise SystemExit("MEMTEST.EXE code and data exceed the .text section")
 
     def patch_rel32(instruction: int, displacement_offset: int,
@@ -224,7 +240,7 @@ def main() -> None:
             patch_rel32(instruction, 2, 6, iat_rvas[name])
     output[0x200:0x200 + len(code)] = code
 
-    idata_file = 0x400
+    idata_file = 0x600
     struct.pack_into("<IIIII", output, idata_file,
                      ilt_rva, 0, 0, module_name_rva, iat_rva)
     name_rvas = {}

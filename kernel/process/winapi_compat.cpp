@@ -261,26 +261,30 @@ namespace WinAPI
             0x5F,                                     // pop rdi
             0xC3
         };
-        /* SetFilePointer(handle, low, NULL, FILE_BEGIN): bounded absolute seek. */
+        /* SetFilePointer(handle, low, NULL, origin): bounded 32-bit seek. */
         static const uint8_t set_file_pointer[] = {
-            0x85, 0xD2,                               // test edx,edx
-            0x0F, 0x88, 0x37, 0, 0, 0,               // js .invalid
             0x4D, 0x85, 0xC0,                         // test r8,r8 (high pointer)
-            0x0F, 0x85, 0x2E, 0, 0, 0,               // jne .invalid
-            0x41, 0x83, 0xF9, 0,                     // cmp r9d,FILE_BEGIN
-            0x0F, 0x85, 0x24, 0, 0, 0,               // jne .invalid
+            0x75, 0x36,                               // jne .invalid
+            0x41, 0x83, 0xF9, 0x02,                   // cmp r9d,FILE_END
+            0x77, 0x30,                               // ja .invalid
+            0x53,                                     // preserve rbx
             0x57,                                     // preserve rdi
             0x56,                                     // preserve rsi
+            0x44, 0x89, 0xCB,                         // mov ebx,r9d (origin)
             0x48, 0x89, 0xCF,                         // mov rdi,rcx (handle)
-            0x89, 0xD6,                               // mov esi,edx (absolute offset)
-            0xB8, 0x0A, 0, 0, 0,                     // mov eax,SEEK_FILE
+            0x48, 0x63, 0xF2,                         // movsxd rsi,edx (signed displacement)
+            0x44, 0x89, 0xCA,                         // mov edx,r9d (origin syscall arg)
+            0xB8, 0x28, 0, 0, 0,                     // mov eax,SEEK_FILE_EX (40)
             0xCD, 0x80,                               // int 0x80
             0x48, 0x85, 0xC0,                         // test rax,rax
-            0x0F, 0x88, 0x05, 0, 0, 0,               // js .seek_failed
-            0x89, 0xF0,                               // mov eax,esi (new position)
-            0x5E, 0x5F, 0xC3,                         // pop rsi; pop rdi; ret
+            0x78, 0x0C,                               // js .seek_failed
+            0x85, 0xDB,                               // test ebx,ebx
+            0x75, 0x04,                               // jne .use_kernel_position
+            0x89, 0xF0,                               // mov eax,esi (FILE_BEGIN result)
+            0xEB, 0x00,                               // jmp .success
+            0x5E, 0x5F, 0x5B, 0xC3,                   // .use_kernel_position / .success
             0xB8, 0xFF, 0xFF, 0xFF, 0xFF,           // .seek_failed: INVALID_SET_FILE_POINTER
-            0x5E, 0x5F, 0xC3,
+            0x5E, 0x5F, 0x5B, 0xC3,
             0xB8, 0xFF, 0xFF, 0xFF, 0xFF,           // .invalid: INVALID_SET_FILE_POINTER
             0xC3
         };

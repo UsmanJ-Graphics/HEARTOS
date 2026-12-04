@@ -98,8 +98,13 @@ flags in `RSI`, returning a process-local descriptor in `RAX`. The flags are
 `heartos_syscall.h`.
 `READ_FILE` (number `8`) takes descriptor, writable buffer, and length in
 `RDI`, `RSI`, and `RDX`. `WRITE_FILE` (number `9`) uses the same registers with
-a readable buffer. `SEEK_FILE` (number `10`) takes descriptor and absolute
-offset in `RDI` and `RSI`. `CLOSE_FILE` (number `11`) takes the descriptor in
+a readable buffer. `SEEK_FILE` (number `10`) retains its original ABI: descriptor
+and absolute offset in `RDI` and `RSI`, returning zero on success.
+`SEEK_FILE_EX` (number `40`) takes descriptor, signed 32-bit displacement, and
+origin in `RDI`, `RSI`, and `RDX`. Its origins are zero (`FILE_BEGIN`), one
+(`FILE_CURRENT`), and two (`FILE_END`). It returns the new position, which must
+fit in 32 bits; seeking past EOF is allowed and reads there return zero bytes.
+`CLOSE_FILE` (number `11`) takes the descriptor in
 `RDI`. File reads and writes are limited to 256 bytes per call. EOF returns
 zero, and errors use negative errno-style results.
 Unknown numbers return `-38` (`ENOSYS`). Eight unsupported user syscall numbers

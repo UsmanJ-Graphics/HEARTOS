@@ -662,6 +662,68 @@ namespace VFS
         return 0;
     }
 
+    int64_t seek_from(Handle handle, int64_t offset, SeekOrigin origin)
+    {
+        constexpr uint64_t MAX_POSITION = UINT32_MAX;
+        const uint64_t saved_flags = save_and_disable_interrupts();
+        const int handle_index = find_handle(handle);
+        if (handle_index < 0)
+        {
+            restore_interrupts(saved_flags);
+            return EBADF_VALUE;
+        }
+
+        const OpenFile& open_file = handles[handle_index];
+        const File& file = files[open_file.file_index];
+        uint64_t base = 0;
+        switch (origin)
+        {
+        case SeekOrigin::Begin:
+            break;
+        case SeekOrigin::Current:
+            base = open_file.position;
+            break;
+        case SeekOrigin::End:
+            base = file.size;
+            break;
+        default:
+            restore_interrupts(saved_flags);
+            return EINVAL_VALUE;
+        }
+
+        uint64_t target = 0;
+        if (offset < 0)
+        {
+            const uint64_t magnitude =
+                static_cast<uint64_t>(-(offset + 1)) + 1;
+            if (magnitude > base)
+            {
+                restore_interrupts(saved_flags);
+                return EINVAL_VALUE;
+            }
+            target = base - magnitude;
+        }
+        else
+        {
+            const uint64_t addition = static_cast<uint64_t>(offset);
+            if (addition > MAX_POSITION - base)
+            {
+                restore_interrupts(saved_flags);
+                return EINVAL_VALUE;
+            }
+            target = base + addition;
+        }
+
+        if (target > MAX_POSITION)
+        {
+            restore_interrupts(saved_flags);
+            return EINVAL_VALUE;
+        }
+        handles[handle_index].position = static_cast<size_t>(target);
+        restore_interrupts(saved_flags);
+        return static_cast<int64_t>(target);
+    }
+
     int64_t file_size(Handle handle)
     {
         const uint64_t saved_flags = save_and_disable_interrupts();

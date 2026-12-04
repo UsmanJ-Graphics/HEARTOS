@@ -66,12 +66,12 @@ def build_fixture_set(directory):
 
 def memory_fixture_import_calls(path: pathlib.Path):
     image = path.read_bytes()
-    text = image[0x200:0x400]
+    text = image[0x200:0x600]
     if b"/HELLO.TXT\0" not in text:
         return False
     expected_targets = {
         0x20A0 + index * 8
-        for index in range(9)
+        for index in range(11)
     }
     calls = []
     for offset in range(len(text) - 5):
@@ -84,9 +84,8 @@ def memory_fixture_import_calls(path: pathlib.Path):
         calls.append(target)
     expected_calls = [
         0x20A0, 0x20A8, 0x20B0, 0x20C0, 0x20C8, 0x20D0,
-        0x20B8, 0x20D8,
-        0x20E0, 0x20E0, 0x20E0, 0x20E0, 0x20E0,
-        0x20E0, 0x20E0, 0x20E0, 0x20E0
+        0x20B8, 0x20D8, 0x20D8, 0x20D8, 0x20E0,
+        0x20E8, 0x20E8, 0x20F0
     ]
     return sorted(calls) == sorted(expected_calls)
 

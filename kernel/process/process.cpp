@@ -1379,6 +1379,37 @@ namespace Process
         return result;
     }
 
+    int64_t seek_file_from(uint32_t descriptor, int64_t offset,
+                           VFS::SeekOrigin origin)
+    {
+        if (!process_table_initialized)
+            return ESRCH_VALUE;
+        if (descriptor < FIRST_FILE_DESCRIPTOR ||
+            descriptor - FIRST_FILE_DESCRIPTOR >=
+                MAX_PROCESS_FILE_DESCRIPTORS)
+            return EBADF_VALUE;
+
+        const uint64_t interrupt_flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(
+            Scheduler::current_process_id());
+        if (!process || process->state == State::Exited)
+        {
+            restore_interrupts(interrupt_flags);
+            return ESRCH_VALUE;
+        }
+        ProcessFileDescriptor& file_descriptor = process->file_descriptors[
+            descriptor - FIRST_FILE_DESCRIPTOR];
+        if (!file_descriptor.used)
+        {
+            restore_interrupts(interrupt_flags);
+            return EBADF_VALUE;
+        }
+        const int64_t result = VFS::seek_from(
+            file_descriptor.handle, offset, origin);
+        restore_interrupts(interrupt_flags);
+        return result;
+    }
+
     int64_t get_file_size(uint32_t descriptor)
     {
         if (!process_table_initialized)

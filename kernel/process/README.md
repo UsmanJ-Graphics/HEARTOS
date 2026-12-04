@@ -81,9 +81,14 @@ use a bounded search for a free 64 KiB-aligned image base.
 The current `KERNEL32.dll` shim supports `ExitProcess`, `GetStdHandle`,
 `WriteFile`, `WriteConsoleA`, `GetLastError`, `VirtualAlloc`, `VirtualFree`,
 `GetProcessHeap`, `HeapAlloc`, `HeapFree`, `CreateFileA`, `ReadFile`,
-`SetFilePointer`, `GetFileSizeEx`, and `CloseHandle`. `SetFilePointer` supports nonnegative absolute offsets from
-`FILE_BEGIN` when the high-offset pointer is null; `FILE_CURRENT`, `FILE_END`,
-negative offsets, and offsets beyond the file are rejected. `GetFileSizeEx`
+`SetFilePointer`, `GetFileSizeEx`, and `CloseHandle`. `SetFilePointer` supports
+`FILE_BEGIN`, `FILE_CURRENT`, and `FILE_END` with signed 32-bit displacements
+and a null high-offset pointer. The resulting cursor must fit in 32 bits;
+seeking beyond EOF is allowed, and reads there return zero bytes. Underflow,
+overflow, unknown origins, and non-null high-offset pointers are rejected.
+`SetFilePointer` uses the separate `SEEK_FILE_EX` syscall 40, leaving the
+legacy absolute `SEEK_FILE` syscall 10 unchanged.
+`GetFileSizeEx`
 bridges to syscall 39 (`GET_FILE_SIZE`), which reads the size from the
 current process's descriptor and its VFS handle without moving the file
 position. The kernel validates `lpFileSize` with `user_range_writable` and
@@ -93,7 +98,7 @@ unmapped, or read-only output pointers return `FALSE` and write nothing.
 `GetLastError` still always returns 0. File access is
 limited to opening existing VFS-rooted paths for existing files with
 `GENERIC_READ`, synchronous reads of up to the kernel's 256-byte syscall limit,
-absolute seeks, size queries, and closing the process-private descriptor. File creation, writes,
+bounded seeks, size queries, and closing the process-private descriptor. File creation, writes,
 wide-character paths, overlapped I/O, and directory APIs are unsupported. The memory bridge supports only
 read/write committed allocations, a single process heap handle, up to 16 MiB
 per allocation, page-granularity heap blocks, and release of whole allocations

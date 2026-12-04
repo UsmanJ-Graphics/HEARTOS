@@ -71,6 +71,8 @@ namespace Process
     int64_t read_file(uint32_t descriptor, void* buffer, size_t length);
     int64_t write_file(uint32_t descriptor, const void* buffer, size_t length);
     int32_t seek_file(uint32_t descriptor, size_t offset);
+    int64_t seek_file_from(uint32_t descriptor, int64_t offset,
+                           VFS::SeekOrigin origin);
     /* Size of the file behind one of the current process's descriptors. */
     int64_t get_file_size(uint32_t descriptor);
     int32_t close_file(uint32_t descriptor);

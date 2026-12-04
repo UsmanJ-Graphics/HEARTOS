@@ -807,6 +807,32 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         return 0;
     }
 
+    if (number == Syscall::SEEK_FILE_EX)
+    {
+        if (argument1 > UINT32_MAX)
+        {
+            number = EINVAL_VALUE;
+            return 0;
+        }
+        if (argument3 > static_cast<uint64_t>(VFS::SeekOrigin::End))
+        {
+            number = EINVAL_VALUE;
+            return 0;
+        }
+        const int64_t displacement = static_cast<int64_t>(argument2);
+        if (static_cast<uint64_t>(static_cast<int64_t>(
+                static_cast<int32_t>(displacement))) != argument2)
+        {
+            number = EINVAL_VALUE;
+            return 0;
+        }
+        const int64_t result = Process::seek_file_from(
+            static_cast<uint32_t>(argument1), displacement,
+            static_cast<VFS::SeekOrigin>(argument3));
+        number = static_cast<uint64_t>(result);
+        return 0;
+    }
+
     if (number == Syscall::GET_FILE_SIZE)
     {
         /* argument1 = descriptor, argument2 = user int64_t* destination.

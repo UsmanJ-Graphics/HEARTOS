@@ -16,6 +16,7 @@ namespace Syscall
     constexpr uint64_t READ_FILE = HEARTOS_SYSCALL_READ_FILE;
     constexpr uint64_t WRITE_FILE = HEARTOS_SYSCALL_WRITE_FILE;
     constexpr uint64_t SEEK_FILE = HEARTOS_SYSCALL_SEEK_FILE;
+    constexpr uint64_t SEEK_FILE_EX = HEARTOS_SYSCALL_SEEK_FILE_EX;
     constexpr uint64_t CLOSE_FILE = HEARTOS_SYSCALL_CLOSE_FILE;
     constexpr uint64_t WAIT_CHAR = HEARTOS_SYSCALL_WAIT_CHAR;
     constexpr uint64_t LIST_FILES = HEARTOS_SYSCALL_LIST_FILES;
