@@ -75,7 +75,9 @@ base; looking up named DLLs is not implemented. The
 in `C:\` form for ASCII paths; callers must provide a buffer large enough for
 the full path. `GetFileAttributesW` accepts bounded ASCII-only UTF-16 paths
 and reports the same file/directory attributes as `GetFileAttributesA`.
-runtime does not yet provide CRT startup, stdio, locale, exceptions, C++ ABI,
+`GetCommandLineA/W` return immutable strings containing the current executable
+path. Command-line arguments are not supported by the PE launcher.
+The runtime does not yet provide CRT startup, stdio, locale, exceptions, C++ ABI,
 graphics, networking, or arbitrary DLL support. This is an incremental
 compatibility layer and does not run large desktop applications such as Office,
 browsers, Steam, or games yet.

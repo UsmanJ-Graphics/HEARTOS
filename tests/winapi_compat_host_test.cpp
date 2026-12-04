@@ -135,6 +135,22 @@ int main()
         std::fputs("FAIL: resolve GetFileAttributesW import\n", stderr);
         return 1;
     }
+    std::memcpy(import.name, "GetCommandLineA", 15);
+    if (!Process::WinAPI::resolve_import(module, import, 0x50000000,
+                                         &address) ||
+        address != 0x50000000 + Process::WinAPI::GET_COMMAND_LINE_A_OFFSET)
+    {
+        std::fputs("FAIL: resolve GetCommandLineA import\n", stderr);
+        return 1;
+    }
+    std::memcpy(import.name, "GetCommandLineW", 15);
+    if (!Process::WinAPI::resolve_import(module, import, 0x50000000,
+                                         &address) ||
+        address != 0x50000000 + Process::WinAPI::GET_COMMAND_LINE_W_OFFSET)
+    {
+        std::fputs("FAIL: resolve GetCommandLineW import\n", stderr);
+        return 1;
+    }
 
     std::memcpy(import.name, "CreateFileW", 12);
     if (Process::WinAPI::resolve_import(module, import, 0x50000000,
@@ -182,6 +198,8 @@ int main()
         page[Process::WinAPI::WRITE_FILE_OFFSET + 16] != 0x80 ||
         page[Process::WinAPI::GET_LAST_ERROR_OFFSET] != 0x31 ||
         page[Process::WinAPI::GET_FILE_ATTRIBUTES_W_OFFSET] != 0x57 ||
+        page[Process::WinAPI::GET_COMMAND_LINE_A_OFFSET] != 0x48 ||
+        page[Process::WinAPI::GET_COMMAND_LINE_W_OFFSET] != 0x48 ||
         page[Process::WinAPI::VIRTUAL_ALLOC_OFFSET] != 0x48 ||
         page[Process::WinAPI::VIRTUAL_ALLOC_OFFSET + 23] != 0x48 ||
         page[Process::WinAPI::VIRTUAL_ALLOC_OFFSET + 30] != 0xCD ||

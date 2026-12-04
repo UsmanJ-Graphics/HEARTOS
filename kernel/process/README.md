@@ -121,6 +121,9 @@ does not report timestamps, hidden/system flags, or other Windows attributes.
 characters, converts them into a bounded stack buffer, and uses the same VFS
 path rules and attribute values. It returns `INVALID_FILE_ATTRIBUTES` for null,
 non-ASCII, overlong, or missing paths; Unicode path conversion is not provided.
+`GetCommandLineA/W` return stable pointers to the current executable path in
+ASCII or UTF-16 form for module paths up to 319 bytes. The PE launcher currently
+rejects nonempty argument text, so no command-line arguments are included.
 `GetTickCount64` bridges to syscall 0 (`GET_TICKS`) and converts the 100 Hz
 PIT counter to milliseconds. The value is monotonic since boot but has 10 ms
 source resolution. `GetTickCount` uses the same source and returns the low

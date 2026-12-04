@@ -122,6 +122,10 @@ namespace WinAPI
             offset = GET_FILE_ATTRIBUTES_A_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetFileAttributesW"))
             offset = GET_FILE_ATTRIBUTES_W_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "GetCommandLineA"))
+            offset = GET_COMMAND_LINE_A_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "GetCommandLineW"))
+            offset = GET_COMMAND_LINE_W_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetTickCount64"))
             offset = GET_TICK_COUNT64_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetTickCount"))
@@ -452,6 +456,12 @@ namespace WinAPI
             0xB8, 0x80, 0, 0, 0,
             0x48, 0x81, 0xC4, 0x20, 0x01, 0, 0, 0x5E, 0x5F, 0xC3
         };
+        static const uint8_t get_command_line_a[] = {
+            0x48, 0x8D, 0x05, 0x39, 0, 0, 0, 0xC3
+        };
+        static const uint8_t get_command_line_w[] = {
+            0x48, 0x8D, 0x05, 0x59, 0x01, 0, 0, 0xC3
+        };
 
         /* GetTickCount64(): convert the existing 100 Hz PIT count to ms.
            This reports monotonic time since boot with 10 ms source resolution. */
@@ -624,7 +634,7 @@ namespace WinAPI
             0x48, 0x85, 0xD2, 0x74, 0x1E,
             0x41, 0x81, 0xF8, 0, 0, 0, 0, 0x72, 0x15,
             0x48, 0x89, 0xD1,
-            0x48, 0x8D, 0x15, 0x23, 0x01, 0, 0,
+            0x48, 0x8D, 0x15, 0x63, 0x01, 0, 0,
             0xE8, 0x9E, 0xFE, 0xFF, 0xFF,
             0xB8, 0, 0, 0, 0, 0xC3,
             0x31, 0xC0, 0xC3
@@ -634,7 +644,7 @@ namespace WinAPI
             0x48, 0x85, 0xD2, 0x74, 0x33,
             0x45, 0x85, 0xC0, 0x74, 0x2E,
             0x49, 0x89, 0xD1,
-            0x4C, 0x8D, 0x15, 0xA7, 0, 0, 0,
+            0x4C, 0x8D, 0x15, 0xE7, 0, 0, 0,
             0x45, 0x31, 0xDB,
             0x43, 0x0F, 0xB6, 0x04, 0x1A,
             0x84, 0xC0, 0x74, 0x0F,
@@ -839,6 +849,8 @@ namespace WinAPI
         static_assert(sizeof(get_module_handle) <= STUB_PAGE_SIZE - GET_MODULE_HANDLE_W_OFFSET, "stub overlap");
         static_assert(sizeof(get_module_file_name_a) <= GET_MODULE_FILE_NAME_W_OFFSET - GET_MODULE_FILE_NAME_A_OFFSET, "stub overlap");
         static_assert(sizeof(get_module_file_name_w) <= MODULE_PATH_DATA_OFFSET - GET_MODULE_FILE_NAME_W_OFFSET, "stub overlap");
+        static_assert(sizeof(get_command_line_a) <= GET_COMMAND_LINE_W_OFFSET - GET_COMMAND_LINE_A_OFFSET, "stub overlap");
+        static_assert(sizeof(get_command_line_w) <= MODULE_PATH_DATA_OFFSET - GET_COMMAND_LINE_W_OFFSET, "stub overlap");
 
         copy_code(page, EXIT_PROCESS_OFFSET, exit_process,
                   sizeof(exit_process));
@@ -871,6 +883,10 @@ namespace WinAPI
                   sizeof(get_file_attributes_a));
         copy_code(page, GET_FILE_ATTRIBUTES_W_OFFSET, get_file_attributes_w,
                   sizeof(get_file_attributes_w));
+        copy_code(page, GET_COMMAND_LINE_A_OFFSET, get_command_line_a,
+                  sizeof(get_command_line_a));
+        copy_code(page, GET_COMMAND_LINE_W_OFFSET, get_command_line_w,
+                  sizeof(get_command_line_w));
         copy_code(page, GET_TICK_COUNT64_OFFSET, get_tick_count64,
                   sizeof(get_tick_count64));
         copy_code(page, GET_FILE_TYPE_OFFSET, get_file_type,
@@ -928,7 +944,7 @@ namespace WinAPI
         const char* const fallback_path = "C:\\HEARTOS.EXE";
         const char* source_path = module_path ? module_path : fallback_path;
         while (*source_path &&
-               path_length + 1 < GET_FILE_ATTRIBUTES_W_OFFSET -
+               path_length + 1 < MODULE_PATH_WIDE_OFFSET -
                                      MODULE_PATH_DATA_OFFSET)
         {
             const char value = *source_path++;
@@ -940,6 +956,12 @@ namespace WinAPI
         if (*source_path)
             return false;
         page[MODULE_PATH_DATA_OFFSET + path_length] = 0;
+        for (size_t index = 0; index <= path_length; ++index)
+        {
+            page[MODULE_PATH_WIDE_OFFSET + index * 2] =
+                page[MODULE_PATH_DATA_OFFSET + index];
+            page[MODULE_PATH_WIDE_OFFSET + index * 2 + 1] = 0;
+        }
         const uint32_t path_chars = static_cast<uint32_t>(path_length);
         const uint32_t path_capacity = path_chars + 1;
         for (size_t index = 0; index < sizeof(path_chars); ++index)

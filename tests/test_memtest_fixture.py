@@ -319,6 +319,8 @@ class Env:
         by_name["GetFileSizeEx"] = "GetFileSizeEx"
         by_name["GetFileAttributesA"] = "GetFileAttributesA"
         by_name["GetFileAttributesW"] = "GetFileAttributesW"
+        by_name["GetCommandLineA"] = "GetCommandLineA"
+        by_name["GetCommandLineW"] = "GetCommandLineW"
         by_name["GetTickCount64"] = "GetTickCount64"
         by_name["GetFileType"] = "GetFileType"
         by_name["GetCurrentProcessId"] = "GetCurrentProcessId"
@@ -392,7 +394,7 @@ class MemtestAndStubTests(unittest.TestCase):
     def test_memtest_exits_zero_and_prints_success(self):
         e = self.env()
         self.assertEqual(e.run_program(), ("exit", 0))
-        self.assertEqual(bytes(e.k.out), b"Win64 CRT/memory/time/file APIs passed.\r\n")
+        self.assertEqual(bytes(e.k.out), b"Win64 command-line/CRT/file APIs passed.\r\n")
 
     def test_regression_32bit_store_to_lpOverlapped_slot_gives_exit_5(self):
         """Re-create the original bug: lpOverlapped cleared with a DWORD store leaves the

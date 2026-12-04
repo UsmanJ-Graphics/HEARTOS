@@ -23,6 +23,7 @@ int main(int argc, char** argv)
         "\"strlen\":%u,\"strcmp\":%u,\"strcpy\":%u,\"malloc\":%u,\"free\":%u,"
         "\"GetModuleHandleA\":%u,\"GetModuleHandleW\":%u,"
         "\"GetModuleFileNameA\":%u,\"GetModuleFileNameW\":%u,"
+        "\"GetCommandLineA\":%u,\"GetCommandLineW\":%u,"
         "\"ReturnToExit\":%u,\"StubPageSize\":%u}\n",
         (unsigned)EXIT_PROCESS_OFFSET, (unsigned)GET_STD_HANDLE_OFFSET, (unsigned)WRITE_FILE_OFFSET,
         (unsigned)GET_LAST_ERROR_OFFSET, (unsigned)VIRTUAL_ALLOC_OFFSET, (unsigned)VIRTUAL_FREE_OFFSET,
@@ -51,6 +52,8 @@ int main(int argc, char** argv)
         (unsigned)GET_MODULE_HANDLE_W_OFFSET,
         (unsigned)GET_MODULE_FILE_NAME_A_OFFSET,
         (unsigned)GET_MODULE_FILE_NAME_W_OFFSET,
+        (unsigned)GET_COMMAND_LINE_A_OFFSET,
+        (unsigned)GET_COMMAND_LINE_W_OFFSET,
         (unsigned)RETURN_TO_EXIT_OFFSET, (unsigned)STUB_PAGE_SIZE);
     std::fclose(f); return 0;
 }
