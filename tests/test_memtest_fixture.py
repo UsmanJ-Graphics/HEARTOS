@@ -318,6 +318,7 @@ class Env:
         by_name["SetFilePointer"] = "SetFilePointer"
         by_name["GetFileSizeEx"] = "GetFileSizeEx"
         by_name["GetFileAttributesA"] = "GetFileAttributesA"
+        by_name["GetFileAttributesW"] = "GetFileAttributesW"
         by_name["GetTickCount64"] = "GetTickCount64"
         by_name["GetFileType"] = "GetFileType"
         by_name["GetCurrentProcessId"] = "GetCurrentProcessId"
@@ -583,6 +584,17 @@ class MemtestAndStubTests(unittest.TestCase):
         e.uc.mem_write(0x40007100, b"/MISSING\0")
         rax, *_ = e.call_stub("GetFileAttributesA", rcx=0x40007100)
         self.assertEqual(rax, 0xFFFFFFFF)
+
+    def test_getfileattributesw_reports_file_directory_and_missing(self):
+        e = self.env(files={"/HELLO.TXT": HELLO_TXT,
+                            "/DOCS/README.TXT": b"doc"})
+        def call(path):
+            e.uc.mem_write(0x40007100, path.encode("utf-16le") + b"\0\0")
+            return e.call_stub("GetFileAttributesW", rcx=0x40007100)[0]
+        self.assertEqual(call("/HELLO.TXT"), 0x80)
+        self.assertEqual(call("/DOCS"), 0x10)
+        self.assertEqual(call("/MISSING"), 0xFFFFFFFF)
+        self.assertEqual(call("/NÖNASCII"), 0xFFFFFFFF)
 
     # ---- GetFileSizeEx stub contract ----------------------------------------------------
     def test_getfilesizeex_success_writes_full_signed_qword(self):

@@ -117,6 +117,10 @@ previous last-error value.
 an existing directory, and `INVALID_FILE_ATTRIBUTES` for an invalid or
 missing path. The current VFS interface only exposes root-relative paths and
 does not report timestamps, hidden/system flags, or other Windows attributes.
+`GetFileAttributesW` accepts null-terminated UTF-16 paths containing ASCII
+characters, converts them into a bounded stack buffer, and uses the same VFS
+path rules and attribute values. It returns `INVALID_FILE_ATTRIBUTES` for null,
+non-ASCII, overlong, or missing paths; Unicode path conversion is not provided.
 `GetTickCount64` bridges to syscall 0 (`GET_TICKS`) and converts the 100 Hz
 PIT counter to milliseconds. The value is monotonic since boot but has 10 ms
 source resolution. `GetTickCount` uses the same source and returns the low

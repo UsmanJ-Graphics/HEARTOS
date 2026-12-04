@@ -52,6 +52,7 @@ namespace WinAPI
     constexpr uint32_t GET_MODULE_FILE_NAME_A_OFFSET = 0xAC0;
     constexpr uint32_t GET_MODULE_FILE_NAME_W_OFFSET = 0xB40;
     constexpr uint32_t MODULE_PATH_DATA_OFFSET = 0xC00;
+    constexpr uint32_t GET_FILE_ATTRIBUTES_W_OFFSET = 0xF00;
     constexpr uint32_t RETURN_TO_EXIT_OFFSET = 0x150;
 
     enum class Error : uint8_t

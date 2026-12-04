@@ -279,6 +279,11 @@ def main() -> None:
     call_import("GetFileAttributesA")
     emit(b"\x3D" + struct.pack("<I", expected_file_attributes))
     branches["wrong_attributes"] = emit(b"\x0F\x85\x00\x00\x00\x00")
+    emit(b"\x48\x8D\x0D\x00\x00\x00\x00")
+    lea_attributes_w_path = len(code) - 7
+    call_import("GetFileAttributesW")
+    emit(b"\x3D" + struct.pack("<I", expected_file_attributes))
+    branches["wrong_attributes_w"] = emit(b"\x0F\x85\x00\x00\x00\x00")
     emit(b"\x48\x8D\x0D\x00\x00\x00\x00")  # rcx = path for CreateFileA
     lea_path = len(code) - 7
     emit(b"\xBA\x00\x00\x00\x80")         # GENERIC_READ
@@ -404,6 +409,7 @@ def main() -> None:
         "size_failed": 10,     # GetFileSizeEx returned FALSE
         "wrong_size": 11,      # GetFileSizeEx size != len(HELLO.TXT)
         "wrong_attributes": 12, # GetFileAttributesA did not report a normal file
+        "wrong_attributes_w": 50,
         "ticks_went_backwards": 13, # GetTickCount64 must be monotonic
         "wrong_file_type": 14, # opened VFS file must be FILE_TYPE_DISK
         "process_id_zero": 15, # current process ID must be nonzero
@@ -460,6 +466,8 @@ def main() -> None:
     code.extend(message)
     path_rva = 0x1000 + len(code)
     code.extend(b"/HELLO.TXT\0")
+    path_wide_rva = 0x1000 + len(code)
+    code.extend("/HELLO.TXT".encode("utf-16le") + b"\0\0")
     module_filename_rva = 0x1000 + len(code)
     module_filename = b"C:\\"
     code.extend(module_filename)
@@ -479,6 +487,7 @@ def main() -> None:
         patch_rel32(branches[label], 2, 6, 0x1000 + target)
     patch_rel32(lea_message, 3, 7, message_rva)
     patch_rel32(lea_attributes_path, 3, 7, path_rva)
+    patch_rel32(lea_attributes_w_path, 3, 7, path_wide_rva)
     patch_rel32(lea_crt_source, 3, 7, path_rva)
     patch_rel32(lea_crt_compare, 3, 7, path_rva)
     patch_rel32(lea_crt_strcmp, 3, 7, path_rva)
@@ -496,7 +505,7 @@ def main() -> None:
                      "GetTickCount", "QueryPerformanceCounter",
                      "QueryPerformanceFrequency", "GetModuleHandleA",
                      "GetModuleHandleW", "GetModuleFileNameA",
-                     "GetModuleFileNameW")
+                     "GetModuleFileNameW", "GetFileAttributesW")
     crt_names = ("memcpy", "memmove", "memset", "memcmp", "strlen",
                  "strcmp", "strcpy", "malloc", "free")
     names_by_module = (("KERNELBASE.dll", kernel_names, 0x2040, 0x2190, 0x2310),

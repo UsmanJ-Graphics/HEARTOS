@@ -16,7 +16,7 @@ int main(int argc, char** argv)
     std::fprintf(f, "{\"ExitProcess\":%u,\"GetStdHandle\":%u,\"WriteFile\":%u,\"GetLastError\":%u,"
         "\"VirtualAlloc\":%u,\"VirtualFree\":%u,\"GetProcessHeap\":%u,\"HeapAlloc\":%u,\"HeapFree\":%u,"
         "\"CreateFileA\":%u,\"ReadFile\":%u,\"CloseHandle\":%u,\"SetFilePointer\":%u,"
-        "\"GetFileSizeEx\":%u,\"GetFileAttributesA\":%u,\"GetTickCount64\":%u,\"GetFileType\":%u,"
+        "\"GetFileSizeEx\":%u,\"GetFileAttributesA\":%u,\"GetFileAttributesW\":%u,\"GetTickCount64\":%u,\"GetFileType\":%u,"
         "\"GetCurrentProcessId\":%u,\"GetCurrentProcess\":%u,\"GetCurrentThreadId\":%u,\"Sleep\":%u,\"GetFileSize\":%u,\"SetLastError\":%u,\"GetTickCount\":%u,"
         "\"QueryPerformanceCounter\":%u,\"QueryPerformanceFrequency\":%u,"
         "\"memcpy\":%u,\"memmove\":%u,\"memset\":%u,\"memcmp\":%u,"
@@ -30,6 +30,7 @@ int main(int argc, char** argv)
         (unsigned)CREATE_FILE_A_OFFSET, (unsigned)READ_FILE_OFFSET, (unsigned)CLOSE_HANDLE_OFFSET,
         (unsigned)SET_FILE_POINTER_OFFSET, (unsigned)GET_FILE_SIZE_EX_OFFSET,
         (unsigned)GET_FILE_ATTRIBUTES_A_OFFSET,
+        (unsigned)GET_FILE_ATTRIBUTES_W_OFFSET,
         (unsigned)GET_TICK_COUNT64_OFFSET,
         (unsigned)GET_FILE_TYPE_OFFSET,
         (unsigned)GET_CURRENT_PROCESS_ID_OFFSET,

@@ -120,6 +120,8 @@ namespace WinAPI
             offset = GET_FILE_SIZE_EX_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetFileAttributesA"))
             offset = GET_FILE_ATTRIBUTES_A_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "GetFileAttributesW"))
+            offset = GET_FILE_ATTRIBUTES_W_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetTickCount64"))
             offset = GET_TICK_COUNT64_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetTickCount"))
@@ -429,6 +431,26 @@ namespace WinAPI
             0x5F, 0xC3,                               // pop rdi; ret
             0xB8, 0xFF, 0xFF, 0xFF, 0xFF,           // .invalid: INVALID_FILE_ATTRIBUTES
             0x5F, 0xC3
+        };
+        /* GetFileAttributesW converts bounded ASCII UTF-16 paths on the stack. */
+        static const uint8_t get_file_attributes_w[] = {
+            0x57, 0x56, 0x48, 0x81, 0xEC, 0x20, 0x01, 0, 0,
+            0x48, 0x89, 0xCE, 0x48, 0x8D, 0x7C, 0x24, 0x20,
+            0x45, 0x31, 0xD2, 0x48, 0x85, 0xC9, 0x0F, 0x84, 0x54, 0, 0, 0,
+            0x42, 0x0F, 0xB7, 0x04, 0x56, 0x66, 0x85, 0xC0,
+            0x0F, 0x84, 0x1F, 0, 0, 0,
+            0x83, 0xF8, 0x7F, 0x0F, 0x87, 0x3D, 0, 0, 0,
+            0x41, 0x81, 0xFA, 0xFF, 0, 0, 0, 0x0F, 0x83, 0x30, 0, 0, 0,
+            0x42, 0x88, 0x04, 0x17, 0x41, 0xFF, 0xC2, 0xEB, 0xD3,
+            0x42, 0xC6, 0x04, 0x17, 0,
+            0xB8, 0x29, 0, 0, 0, 0xCD, 0x80, 0x48, 0x85, 0xC0,
+            0x0F, 0x88, 0x12, 0, 0, 0,
+            0x83, 0xF8, 1, 0x0F, 0x84, 0x1D, 0, 0, 0,
+            0x83, 0xF8, 2, 0x0F, 0x84, 0x0A, 0, 0, 0,
+            0xB8, 0xFF, 0xFF, 0xFF, 0xFF, 0xE9, 0x0F, 0, 0, 0,
+            0xB8, 0x10, 0, 0, 0, 0xE9, 0x05, 0, 0, 0,
+            0xB8, 0x80, 0, 0, 0,
+            0x48, 0x81, 0xC4, 0x20, 0x01, 0, 0, 0x5E, 0x5F, 0xC3
         };
 
         /* GetTickCount64(): convert the existing 100 Hz PIT count to ms.
@@ -759,6 +781,9 @@ namespace WinAPI
         static_assert(sizeof(get_file_attributes_a) <=
                       STUB_PAGE_SIZE - GET_FILE_ATTRIBUTES_A_OFFSET,
                       "stub overlap");
+        static_assert(sizeof(get_file_attributes_w) <=
+                      STUB_PAGE_SIZE - GET_FILE_ATTRIBUTES_W_OFFSET,
+                      "stub overlap");
         static_assert(sizeof(get_file_attributes_a) <=
                       GET_TICK_COUNT64_OFFSET - GET_FILE_ATTRIBUTES_A_OFFSET,
                       "stub overlap");
@@ -844,6 +869,8 @@ namespace WinAPI
                   sizeof(get_file_size_ex));
         copy_code(page, GET_FILE_ATTRIBUTES_A_OFFSET, get_file_attributes_a,
                   sizeof(get_file_attributes_a));
+        copy_code(page, GET_FILE_ATTRIBUTES_W_OFFSET, get_file_attributes_w,
+                  sizeof(get_file_attributes_w));
         copy_code(page, GET_TICK_COUNT64_OFFSET, get_tick_count64,
                   sizeof(get_tick_count64));
         copy_code(page, GET_FILE_TYPE_OFFSET, get_file_type,
@@ -901,7 +928,8 @@ namespace WinAPI
         const char* const fallback_path = "C:\\HEARTOS.EXE";
         const char* source_path = module_path ? module_path : fallback_path;
         while (*source_path &&
-               path_length + 1 < page_size - MODULE_PATH_DATA_OFFSET)
+               path_length + 1 < GET_FILE_ATTRIBUTES_W_OFFSET -
+                                     MODULE_PATH_DATA_OFFSET)
         {
             const char value = *source_path++;
             if (static_cast<uint8_t>(value) >= 0x80)
