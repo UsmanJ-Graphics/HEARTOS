@@ -100,6 +100,8 @@ namespace WinAPI
             offset = GET_CURRENT_PROCESS_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetCurrentThreadId"))
             offset = GET_CURRENT_THREAD_ID_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "Sleep"))
+            offset = SLEEP_OFFSET;
         else
         {
             if (error)
@@ -388,6 +390,20 @@ namespace WinAPI
             0xC3                                      // ret (DWORD in eax)
         };
 
+        /* Sleep(ms): round up to 100 Hz PIT ticks and wait in the kernel. */
+        static const uint8_t sleep[] = {
+            0x57,                                     // preserve nonvolatile rdi
+            0x89, 0xC8,                               // mov eax,ecx (DWORD milliseconds)
+            0x48, 0x83, 0xC0, 0x09,                 // add rax,9
+            0x48, 0x31, 0xD2,                         // xor rdx,rdx
+            0x48, 0xC7, 0xC1, 0x0A, 0, 0, 0,       // mov rcx,10
+            0x48, 0xF7, 0xF1,                         // div rcx
+            0x48, 0x89, 0xC7,                         // mov rdi,rax (tick count)
+            0xB8, 0x2D, 0, 0, 0,                     // mov eax,SLEEP_TICKS (45)
+            0xCD, 0x80,                               // int 0x80
+            0x5F, 0xC3                                // pop rdi; ret
+        };
+
         /* PE entrypoint return trampoline forwards EAX to ExitProcess. */
         static const uint8_t return_to_exit[] = {
             0x89, 0xC1,                               // mov ecx, eax
@@ -450,7 +466,9 @@ namespace WinAPI
                       GET_CURRENT_THREAD_ID_OFFSET - GET_CURRENT_PROCESS_OFFSET,
                       "stub overlap");
         static_assert(sizeof(get_current_thread_id) <=
-                      STUB_PAGE_SIZE - GET_CURRENT_THREAD_ID_OFFSET,
+                      SLEEP_OFFSET - GET_CURRENT_THREAD_ID_OFFSET,
+                      "stub overlap");
+        static_assert(sizeof(sleep) <= STUB_PAGE_SIZE - SLEEP_OFFSET,
                       "stub overlap");
 
         copy_code(page, EXIT_PROCESS_OFFSET, exit_process,
@@ -492,6 +510,7 @@ namespace WinAPI
                   sizeof(get_current_process));
         copy_code(page, GET_CURRENT_THREAD_ID_OFFSET,
                   get_current_thread_id, sizeof(get_current_thread_id));
+        copy_code(page, SLEEP_OFFSET, sleep, sizeof(sleep));
         copy_code(page, RETURN_TO_EXIT_OFFSET, return_to_exit,
                   sizeof(return_to_exit));
         return true;

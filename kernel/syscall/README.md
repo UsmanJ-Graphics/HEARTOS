@@ -118,6 +118,8 @@ Invalid descriptors return a negative errno-style result.
 Windows-compatible value in `RAX`.
 `GET_THREAD_ID` (number `44`) returns the current scheduler thread ID as a
 32-bit Windows-compatible value in `RAX`.
+`SLEEP_TICKS` (number `45`) takes a PIT tick count in `RDI`, waits until those
+ticks have elapsed, and yields to another runnable thread for a zero count.
 Unknown numbers return `-38` (`ENOSYS`). Eight unsupported user syscall numbers
 within one PIT second are additionally treated as a security probe: the kernel
 records a Heart security-breach event and enters PROTECT. The disposable QEMU

@@ -93,6 +93,15 @@ def main() -> None:
     emit(b"\x48\x3B\x44\x24\x50")           # compare second with first
     branches["ticks_went_backwards"] = emit(b"\x0F\x82\x00\x00\x00\x00")
 
+    call_import("GetTickCount64")
+    emit(b"\x48\x89\x44\x24\x40")           # save start time
+    emit(b"\xB9\x01\x00\x00\x00")           # Sleep(1 ms)
+    call_import("Sleep")
+    call_import("GetTickCount64")
+    emit(b"\x48\x2B\x44\x24\x40")           # elapsed milliseconds
+    emit(b"\x48\x83\xF8\x0A")               # PIT resolution is 10 ms
+    branches["sleep_too_short"] = emit(b"\x0F\x82\x00\x00\x00\x00")
+
     call_import("GetCurrentProcessId")
     emit(b"\x85\xC0")                         # process ID must not be zero
     branches["process_id_zero"] = emit(b"\x0F\x84\x00\x00\x00\x00")
@@ -204,7 +213,7 @@ def main() -> None:
     emit(b"\xB9\xF5\xFF\xFF\xFF")           # stdout handle request
     call_import("GetStdHandle")
     emit(b"\x48\x89\xC1")                     # rcx = stdout
-    message = b"Win64 memory/file APIs passed.\r\n"
+    message = b"Win64 timing/memory/file APIs passed.\r\n"
     lea_message = emit(b"\x48\x8D\x15\x00\x00\x00\x00")
     emit(b"\x41\xB8" + struct.pack("<I", len(message)))
     emit(b"\x4C\x8D\x4C\x24\x28")           # r9 = bytes written
@@ -234,6 +243,7 @@ def main() -> None:
         "wrong_current_process": 17, # pseudo-handle must be (HANDLE)-1
         "thread_id_zero": 18, # current thread ID must be nonzero
         "thread_id_changed": 19, # current thread ID remains stable
+        "sleep_too_short": 20, # Sleep(1) waits at least one 100 Hz tick
     }
     # Each failure path loads its exit code and jumps to one shared
     # ExitProcess call, which keeps code and data inside the 0x200-byte .text.
@@ -242,15 +252,13 @@ def main() -> None:
     for label, exit_code in failure_codes.items():
         failure_offsets[label] = len(code)
         emit(b"\xB9" + struct.pack("<I", exit_code))   # mov ecx, exit_code
-        exit_jumps.append(emit(b"\xEB\x00"))            # jmp short .exit
+        exit_jumps.append(emit(b"\xE9\x00\x00\x00\x00")) # jmp near .exit
     shared_exit = len(code)
     call_import("ExitProcess")
     emit(b"\x0F\x0B")
     for jump in exit_jumps:
-        displacement = shared_exit - (jump + 2)
-        if not -128 <= displacement <= 127:
-            raise SystemExit("MEMTEST.EXE failure jump out of rel8 range")
-        struct.pack_into("<b", code, jump + 1, displacement)
+        displacement = shared_exit - (jump + 5)
+        struct.pack_into("<i", code, jump + 1, displacement)
     message_rva = 0x1000 + len(code)
     code.extend(message)
     path_rva = 0x1000 + len(code)
@@ -276,8 +284,9 @@ def main() -> None:
              "GetTickCount64", "GetFileType", "GetCurrentProcessId")
     names += ("GetCurrentProcess",)
     names += ("GetCurrentThreadId",)
+    names += ("Sleep",)
     ilt_rva, iat_rva, module_name_rva, first_name_rva = (
-        0x2040, 0x20D0, 0x21C0, 0x21D0)
+        0x2040, 0x20E0, 0x21C0, 0x21D0)
     # Each table holds one 8-byte thunk per import plus a null terminator.
     if ilt_rva + (len(names) + 1) * 8 > iat_rva:
         raise SystemExit("MEMTEST.EXE import lookup table overlaps the IAT")

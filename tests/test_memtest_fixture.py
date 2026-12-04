@@ -51,6 +51,7 @@ SYS_GET_TICKS = 0                          # HEARTOS_SYSCALL_GET_TICKS
 SYS_GET_FILE_TYPE = 42                     # HEARTOS_SYSCALL_GET_FILE_TYPE
 SYS_GET_PROCESS_ID = 43                    # HEARTOS_SYSCALL_GET_PROCESS_ID
 SYS_GET_THREAD_ID = 44                     # HEARTOS_SYSCALL_GET_THREAD_ID
+SYS_SLEEP_TICKS = 45                       # HEARTOS_SYSCALL_SLEEP_TICKS
 MAX_FILE_IO_LENGTH = 256
 HELLO_TXT = b"HeartOS disk-backed FAT32 read works.\r\n" * 16
 
@@ -105,6 +106,9 @@ class GuestKernel:
             ret = self.process_id
         elif rax == SYS_GET_THREAD_ID:
             ret = self.thread_id
+        elif rax == SYS_SLEEP_TICKS:
+            self.ticks += a1
+            ret = 0
         elif rax == SYS_GET_FILE_TYPE:
             if a1 == 1:
                 ret = 2
@@ -282,6 +286,7 @@ class Env:
         by_name["GetCurrentProcessId"] = "GetCurrentProcessId"
         by_name["GetCurrentProcess"] = "GetCurrentProcess"
         by_name["GetCurrentThreadId"] = "GetCurrentThreadId"
+        by_name["Sleep"] = "Sleep"
         for iat_rva, name in _imports(pe):
             uc.mem_write(IMAGE_BASE + iat_rva, struct.pack("<Q", STUB_PAGE + offsets[by_name[name]]))
         uc.hook_add(UC_HOOK_INTR, self.k.on_int)
@@ -336,7 +341,7 @@ class MemtestAndStubTests(unittest.TestCase):
     def test_memtest_exits_zero_and_prints_success(self):
         e = self.env()
         self.assertEqual(e.run_program(), ("exit", 0))
-        self.assertEqual(bytes(e.k.out), b"Win64 memory/file APIs passed.\r\n")
+        self.assertEqual(bytes(e.k.out), b"Win64 timing/memory/file APIs passed.\r\n")
 
     def test_regression_32bit_store_to_lpOverlapped_slot_gives_exit_5(self):
         """Re-create the original bug: lpOverlapped cleared with a DWORD store leaves the
@@ -464,6 +469,18 @@ class MemtestAndStubTests(unittest.TestCase):
         rax, *_ = e.call_stub("GetCurrentThreadId")
         self.assertEqual(rax, 11)
         self.assertEqual([number for number, _ in e.k.syscalls], [SYS_GET_THREAD_ID])
+
+    def test_sleep_rounds_milliseconds_up_to_pit_ticks(self):
+        e = self.env()
+        e.k.syscalls.clear()
+        e.call_stub("Sleep", rcx=1)
+        self.assertEqual(e.k.ticks, 1235)
+        self.assertEqual([number for number, _ in e.k.syscalls], [SYS_SLEEP_TICKS])
+
+    def test_sleep_zero_yields_without_waiting(self):
+        e = self.env()
+        e.call_stub("Sleep", rcx=0)
+        self.assertEqual(e.k.ticks, 1234)
 
     def test_getfileattributesa_reports_file_directory_and_missing(self):
         e = self.env(files={"/HELLO.TXT": HELLO_TXT, "/DOCS/README.TXT": b"doc"})

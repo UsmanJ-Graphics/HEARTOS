@@ -159,6 +159,21 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         return 0;
     }
 
+    if (number == Syscall::SLEEP_TICKS)
+    {
+        if (argument1 == 0)
+        {
+            Scheduler::yield();
+            number = 0;
+            return 0;
+        }
+        const uint64_t start = Interrupts::timer_ticks();
+        while (Interrupts::timer_ticks() - start < argument1)
+            __asm__ __volatile__("sti; hlt; cli" ::: "memory");
+        number = 0;
+        return 0;
+    }
+
     if (number == Syscall::WRITE)
     {
         if (argument2 > MAX_WRITE_LENGTH)
