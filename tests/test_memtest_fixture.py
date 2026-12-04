@@ -276,6 +276,7 @@ class Env:
         by_name["GetTickCount64"] = "GetTickCount64"
         by_name["GetFileType"] = "GetFileType"
         by_name["GetCurrentProcessId"] = "GetCurrentProcessId"
+        by_name["GetCurrentProcess"] = "GetCurrentProcess"
         for iat_rva, name in _imports(pe):
             uc.mem_write(IMAGE_BASE + iat_rva, struct.pack("<Q", STUB_PAGE + offsets[by_name[name]]))
         uc.hook_add(UC_HOOK_INTR, self.k.on_int)
@@ -446,6 +447,12 @@ class MemtestAndStubTests(unittest.TestCase):
         rax, *_ = e.call_stub("GetCurrentProcessId")
         self.assertEqual(rax, 7)
         self.assertEqual([number for number, _ in e.k.syscalls], [SYS_GET_PROCESS_ID])
+
+    def test_getcurrentprocess_returns_windows_pseudo_handle(self):
+        e = self.env()
+        rax, *_ = e.call_stub("GetCurrentProcess")
+        self.assertEqual(rax, 0xFFFFFFFFFFFFFFFF)
+        self.assertEqual(e.k.syscalls, [])
 
     def test_getfileattributesa_reports_file_directory_and_missing(self):
         e = self.env(files={"/HELLO.TXT": HELLO_TXT, "/DOCS/README.TXT": b"doc"})

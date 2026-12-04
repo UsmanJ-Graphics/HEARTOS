@@ -101,6 +101,10 @@ def main() -> None:
     emit(b"\x3B\x44\x24\x54")                 # same process keeps its ID
     branches["process_id_changed"] = emit(b"\x0F\x85\x00\x00\x00\x00")
 
+    call_import("GetCurrentProcess")
+    emit(b"\x48\x83\xF8\xFF")                 # HANDLE(-1) pseudo-handle
+    branches["wrong_current_process"] = emit(b"\x0F\x85\x00\x00\x00\x00")
+
     call_import("GetProcessHeap")
     emit(b"\x48\x89\xC1")                     # rcx = heap handle
     emit(b"\x31\xD2")                         # flags = 0
@@ -219,6 +223,7 @@ def main() -> None:
         "wrong_file_type": 14, # opened VFS file must be FILE_TYPE_DISK
         "process_id_zero": 15, # current process ID must be nonzero
         "process_id_changed": 16, # current process ID remains stable
+        "wrong_current_process": 17, # pseudo-handle must be (HANDLE)-1
     }
     # Each failure path loads its exit code and jumps to one shared
     # ExitProcess call, which keeps code and data inside the 0x200-byte .text.
@@ -259,8 +264,9 @@ def main() -> None:
              "CreateFileA", "ReadFile", "CloseHandle", "SetFilePointer",
              "WriteFile", "ExitProcess", "GetFileSizeEx", "GetFileAttributesA",
              "GetTickCount64", "GetFileType", "GetCurrentProcessId")
+    names += ("GetCurrentProcess",)
     ilt_rva, iat_rva, module_name_rva, first_name_rva = (
-        0x2040, 0x20C0, 0x21C0, 0x21D0)
+        0x2040, 0x20D0, 0x21C0, 0x21D0)
     # Each table holds one 8-byte thunk per import plus a null terminator.
     if ilt_rva + (len(names) + 1) * 8 > iat_rva:
         raise SystemExit("MEMTEST.EXE import lookup table overlaps the IAT")
