@@ -46,6 +46,8 @@
 #define HEARTOS_SYSCALL_GET_PATH_KIND 41
 /* GET_FILE_TYPE(handle): 1=disk, 2=character, negative errno on failure. */
 #define HEARTOS_SYSCALL_GET_FILE_TYPE 42
+/* GET_PROCESS_ID(): returns the current process identifier. */
+#define HEARTOS_SYSCALL_GET_PROCESS_ID 43
 #define HEARTOS_GUI_MAX_FILL_PIXELS 32768u
 #define HEARTOS_GUI_MAX_LINE_PIXELS 32768u
 #define HEARTOS_GUI_MAX_BLIT_ROW_PIXELS 512u

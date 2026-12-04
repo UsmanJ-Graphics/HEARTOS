@@ -147,6 +147,12 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         return 0;
     }
 
+    if (number == Syscall::GET_PROCESS_ID)
+    {
+        number = static_cast<uint32_t>(Process::current_id());
+        return 0;
+    }
+
     if (number == Syscall::WRITE)
     {
         if (argument2 > MAX_WRITE_LENGTH)

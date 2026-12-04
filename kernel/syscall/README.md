@@ -114,6 +114,8 @@ directory. Missing or invalid paths return a negative errno-style result.
 `GET_FILE_TYPE` (number `42`) takes a process file descriptor in `RDI` and
 returns `1` for an open disk file or `2` for HeartOS's current console handle.
 Invalid descriptors return a negative errno-style result.
+`GET_PROCESS_ID` (number `43`) returns the current process ID as a 32-bit
+Windows-compatible value in `RAX`.
 Unknown numbers return `-38` (`ENOSYS`). Eight unsupported user syscall numbers
 within one PIT second are additionally treated as a security probe: the kernel
 records a Heart security-breach event and enters PROTECT. The disposable QEMU

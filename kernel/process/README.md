@@ -82,7 +82,7 @@ The current `KERNEL32.dll` shim supports `ExitProcess`, `GetStdHandle`,
 `WriteFile`, `WriteConsoleA`, `GetLastError`, `VirtualAlloc`, `VirtualFree`,
 `GetProcessHeap`, `HeapAlloc`, `HeapFree`, `CreateFileA`, `ReadFile`,
 `SetFilePointer`, `GetFileSizeEx`, `GetFileAttributesA`, `GetTickCount64`,
-`GetFileType`, and `CloseHandle`.
+`GetFileType`, `GetCurrentProcessId`, and `CloseHandle`.
 `SetFilePointer` supports
 `FILE_BEGIN`, `FILE_CURRENT`, and `FILE_END` with signed 32-bit displacements
 and a null high-offset pointer. The resulting cursor must fit in 32 bits;
@@ -108,6 +108,9 @@ source resolution.
 `GetFileType` returns `FILE_TYPE_DISK` for an open VFS file, `FILE_TYPE_CHAR`
 for HeartOS's current standard console handle, and `FILE_TYPE_UNKNOWN` for
 invalid handles. It does not classify pipes or devices.
+`GetCurrentProcessId` returns the current scheduler process ID as a Windows
+`DWORD`; the ID is nonzero for launched applications and remains stable for
+the lifetime of that process.
 `GetLastError` still always returns 0. File access is
 limited to opening existing VFS-rooted paths for existing files with
 `GENERIC_READ`, synchronous reads of up to the kernel's 256-byte syscall limit,
@@ -123,7 +126,8 @@ console output, and process exit. It also checks that `GetFileAttributesA`
 reports `HELLO.TXT` as a normal file. Its failure exit codes are 1-9 for the
 earlier checks, 10 when `GetFileSizeEx` returns `FALSE`, 11 when the size
 differs, 12 when attributes differ, 13 if the tick count moves backwards,
-and 14 if the opened file is not reported as a disk file.
+14 if the opened file is not reported as a disk file, 15 if the process ID is
+zero, and 16 if it changes between calls.
 The expected size is baked in at
 build time from `DEFAULT_HELLO_TXT`
 in `scripts/build_memory_api_pe64.py`, or from the real file via

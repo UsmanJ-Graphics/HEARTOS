@@ -94,6 +94,8 @@ namespace WinAPI
             offset = GET_TICK_COUNT64_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetFileType"))
             offset = GET_FILE_TYPE_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "GetCurrentProcessId"))
+            offset = GET_CURRENT_PROCESS_ID_OFFSET;
         else
         {
             if (error)
@@ -362,6 +364,13 @@ namespace WinAPI
             0x5F, 0xC3
         };
 
+        /* GetCurrentProcessId(): expose the scheduler's current process ID. */
+        static const uint8_t get_current_process_id[] = {
+            0xB8, 0x2B, 0, 0, 0,                     // mov eax,GET_PROCESS_ID (43)
+            0xCD, 0x80,                               // int 0x80
+            0xC3                                      // ret (DWORD in eax)
+        };
+
         /* PE entrypoint return trampoline forwards EAX to ExitProcess. */
         static const uint8_t return_to_exit[] = {
             0x89, 0xC1,                               // mov ecx, eax
@@ -415,7 +424,11 @@ namespace WinAPI
                       GET_FILE_TYPE_OFFSET - GET_TICK_COUNT64_OFFSET,
                       "stub overlap");
         static_assert(sizeof(get_file_type) <=
-                      STUB_PAGE_SIZE - GET_FILE_TYPE_OFFSET, "stub overlap");
+                      GET_CURRENT_PROCESS_ID_OFFSET - GET_FILE_TYPE_OFFSET,
+                      "stub overlap");
+        static_assert(sizeof(get_current_process_id) <=
+                      STUB_PAGE_SIZE - GET_CURRENT_PROCESS_ID_OFFSET,
+                      "stub overlap");
 
         copy_code(page, EXIT_PROCESS_OFFSET, exit_process,
                   sizeof(exit_process));
@@ -450,6 +463,8 @@ namespace WinAPI
                   sizeof(get_tick_count64));
         copy_code(page, GET_FILE_TYPE_OFFSET, get_file_type,
                   sizeof(get_file_type));
+        copy_code(page, GET_CURRENT_PROCESS_ID_OFFSET,
+                  get_current_process_id, sizeof(get_current_process_id));
         copy_code(page, RETURN_TO_EXIT_OFFSET, return_to_exit,
                   sizeof(return_to_exit));
         return true;
