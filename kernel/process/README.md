@@ -62,9 +62,9 @@ dynamic linking, interpreters, TLS, writable/executable segments, and entry
 points outside executable segments. The launcher maps a bounded VFS file into
 a child address space, starts it in ring 3, waits for exit, and reclaims its
 image and stack pages. The initial stack contains `argc`, `argv`, and an empty
-environment list; the launcher supports up to seven command-line arguments,
-each up to 256 bytes. Executables are limited to 4096 bytes and dynamic linking
-is unsupported.
+environment list; the ELF launcher supports up to seven command-line arguments,
+each up to 256 bytes. ELF executables are limited to 4096 bytes and dynamic
+linking is unsupported.
 
 ELF-launched processes are marked as untrusted applications. In Heart
 `PROTECT` or `RECOVERY`, a PIT interrupt exits a running marked application
@@ -76,7 +76,10 @@ as an application and remains available for status, records, and recovery.
 The PE32+ loader validates bounded AMD64 executable headers, sections, imports,
 and DIR64 relocations; it maps supported images into a ring-3 process, builds a
 Windows-style entry stack, and waits for process exit. Relocatable images can
-use a bounded search for a free 64 KiB-aligned image base.
+use a bounded search for a free 64 KiB-aligned image base. Disk-backed PE files
+are now accepted up to a 256 KiB source limit; this limit increase still needs
+a kernel build and QEMU run. The RAM VFS's own files remain limited to 4096
+bytes.
 
 The current shim resolves its supported exports from `KERNEL32.dll`,
 `KERNELBASE.dll`, and `api-ms-win-core-*` API-set contracts. This is module
@@ -121,9 +124,13 @@ does not report timestamps, hidden/system flags, or other Windows attributes.
 characters, converts them into a bounded stack buffer, and uses the same VFS
 path rules and attribute values. It returns `INVALID_FILE_ATTRIBUTES` for null,
 non-ASCII, overlong, or missing paths; Unicode path conversion is not provided.
-`GetCommandLineA/W` return stable pointers to the current executable path in
-ASCII or UTF-16 form for module paths up to 319 bytes. The PE launcher currently
-rejects nonempty argument text, so no command-line arguments are included.
+`GetCommandLineA/W` return stable pointers to an immutable command-line string
+in ASCII or UTF-16 form. The executable path is quoted when it contains spaces,
+then followed by the argument text passed to `hrun`; path separators are
+converted to Windows form.
+Arguments are limited to 256 printable ASCII bytes and the complete command
+line to 320 characters. Full Windows argument escaping and Unicode are not
+implemented. The launcher maps the command line in its own read-only page.
 `GetTickCount64` bridges to syscall 0 (`GET_TICKS`) and converts the 100 Hz
 PIT counter to milliseconds. The value is monotonic since boot but has 10 ms
 source resolution. `GetTickCount` uses the same source and returns the low

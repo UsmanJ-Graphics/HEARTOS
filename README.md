@@ -75,8 +75,12 @@ base; looking up named DLLs is not implemented. The
 in `C:\` form for ASCII paths; callers must provide a buffer large enough for
 the full path. `GetFileAttributesW` accepts bounded ASCII-only UTF-16 paths
 and reports the same file/directory attributes as `GetFileAttributesA`.
-`GetCommandLineA/W` return immutable strings containing the current executable
-path. Command-line arguments are not supported by the PE launcher.
+`GetCommandLineA/W` return immutable ASCII/UTF-16 command-line strings with the
+current executable path (quoted when it contains spaces) followed by the
+arguments passed to `hrun`.
+Argument text is currently limited to 256 printable ASCII bytes, and the whole
+command line to 320 characters; full Windows quoting/Unicode rules are not
+implemented.
 The runtime does not yet provide CRT startup, stdio, locale, exceptions, C++ ABI,
 graphics, networking, or arbitrary DLL support. This is an incremental
 compatibility layer and does not run large desktop applications such as Office,

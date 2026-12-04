@@ -10,6 +10,8 @@ namespace Process
 namespace WinAPI
 {
     constexpr size_t STUB_PAGE_SIZE = 4096;
+    constexpr size_t COMMAND_LINE_WIDE_OFFSET = 512;
+    constexpr size_t COMMAND_LINE_MAX_CHARS = 320;
     constexpr uint32_t EXIT_PROCESS_OFFSET = 0x100;
     constexpr uint32_t GET_STD_HANDLE_OFFSET = 0x120;
     constexpr uint32_t GET_LAST_ERROR_OFFSET = 0x160;
@@ -76,6 +78,13 @@ namespace WinAPI
     /* Populate a page with position-independent Win64-to-HeartOS syscall stubs. */
     bool build_stub_page(uint8_t* page, size_t page_size,
                          uint64_t image_base = 0,
-                         const char* module_path = nullptr);
+                         const char* module_path = nullptr,
+                         uint64_t stub_page_address = 0,
+                         uint64_t command_line_page_address = 0);
+
+    /* Build immutable GetCommandLineA/W strings in a separate guest page. */
+    bool build_command_line_page(uint8_t* page, size_t page_size,
+                                 const char* module_path,
+                                 const char* argument_text);
 }
 }

@@ -1,0 +1,277 @@
+# HeartOS Progress Report
+
+**Reviewed:** 2026-12-03  
+**Current work:** Phase 17 — relocation-aware Win64 image placement
+**Latest prior GUI QEMU result:** A fresh UEFI build booted with zero errors and zero
+warnings. QEMU interaction confirmed visible-window focus cycling, focused
+window borders, minimize behavior, and mouse restore from the dock while other
+windows were open. Terminal output remained intact after minimize and restore.
+The focused dock marker now pulses for 240 ms using timer ticks and redraws
+only the dock band; rapid Tab input still changed focus during the pulse.
+The earlier Terminal integration check also confirmed real shell commands,
+shared path/name state, command history, Page Up/Down output scrolling, and
+Escape navigation. The Terminal integration uncovered an unmapped BSS page in
+the embedded shell image; the linker now includes its zero-fill extent and
+shell pages are mapped writable for its globals.
+
+After those QEMU checks, Terminal rendering was aligned with the renderer's
+12-pixel font cell, and per-key redraw work was reduced. The desktop now has a
+session-only Settings page for toggling dock motion and reporting live GOP
+display metrics. Opening, minimizing, and closing windows now has a
+120 ms tick-driven border transition. These latest changes pass host C syntax
+checks; their visual behavior still needs a fresh QEMU run.
+
+## Windows executable compatibility increment
+
+`Hrun` now routes `.exe` paths to a bounded PE32+ x86-64 loader. It maps an
+image into a separate ring-3 address space at its preferred base when that
+range is free, otherwise tries a bounded set of free 64 KiB-aligned placements
+and applies validated DIR64 base relocations. It creates a Win64 entry stack,
+binds supported `KERNEL32.dll` imports, waits for process exit, and reclaims
+the image pages. The first compatibility bridge supports `GetStdHandle`,
+`WriteFile`/`WriteConsoleA`, `GetLastError`, and `ExitProcess`; returning from
+the PE entry point is treated as process exit. Ring-3 startup registers are
+cleared so kernel setup values are not exposed to the application.
+
+The deterministic `HELLO.EXE` fixture writes one line through the console
+bridge and exits. Host tests mounted the generated FAT32 image, loaded the
+multi-cluster EXE, validated its PE imports, and confirmed they bind to the
+expected Win64 stubs. The user ran the PE, WinAPI shim, disk-fixture, and
+reproducibility tests successfully. A QEMU run then verified a clean boot and
+successful `hrun hello.exe`, including the expected console text and exit code
+zero. During that work, a KERNEL32 stub overlap was found and fixed: the
+`WriteFile` thunk had overlapped `GetLastError` and changed its `int 0x80`
+instruction. Host tests now check the syscall bytes remain intact.
+
+The relocation-aware runtime path compiles and the PE host test validates
+DIR64 fixups, but a QEMU fixture with a nonpreferred load base has not yet
+exercised that runtime branch.
+
+This is an initial compatibility slice, not general Windows application
+support. The source now passes `hrun` arguments to immutable, read-only
+`GetCommandLineA/W` strings (executable path quoted when it contains spaces,
+plus up to 256 printable ASCII argument bytes; total 320 characters), and
+rejects unsupported imports.
+This command-line change and the 256 KiB disk-backed PE file limit still need a
+kernel build and QEMU verification; the RAM VFS still stores files up to 4096
+bytes. The runtime provides no Win32 GUI, dynamic DLL loader, or
+broad runtime. Office, browsers, VLC, Steam, games, OpenGL, and Vulkan
+applications are not expected to run yet.
+
+## Progress estimate
+
+- **Full HeartOS vision: about 28%.** This is a scope-weighted estimate, not a
+  count of completed checklist lines. Core boot/kernel foundations, bounded
+  storage operations, safety/telemetry foundations, and the first ring-3 GUI
+application exist. The full desktop, advanced telemetry, Heart/Brain
+  integration, networking, voice, and recovery vision remain.
+- **HeartOS v0.1 semester target: about 65%.** The bootable x86-64 kernel,
+  memory, scheduling, processes, IPC, basic drivers, syscalls, shell, safety
+  controls, Heart records, and an early GUI monitor are present. The monitor is
+  not yet a live, navigable desktop, and several v0.1 integration goals remain.
+
+These percentages are planning estimates. They do not measure lines of code or
+predict time remaining. The project documents contain different roadmap scales:
+the [compact roadmap](ROADMAP.md) has 11 phases, while the
+[comprehensive roadmap](HeartOS_Complete_File_Structure_and_Phase_by_Phase_Roadmap.pdf)
+has milestones numbered 0 through 30 plus an end-to-end scenario. This report
+uses the comprehensive roadmap to assess the full vision and calls out the v0.1
+target separately.
+
+The comprehensive roadmap places the basic HeartMonitor before the lock-free
+telemetry pipeline, advanced renderer, 3D Heart, ECG, and critical HUD. The
+supplied [UI/UX specification](<HeartOS UI_UX Architecture & Comprehensive Interface Design Recommendations.pptx>)
+proposes Skia/OpenGL, high-rate ECG rendering, and a separate rendering path;
+these are future design targets, not current implementation requirements.
+The [cognitive architecture](HeartOS_Cognitive_Architecture_Artificial_Heart_to_Artificial_Mind.docx)
+also keeps AI in user space and routes privileged actions through
+ValveManager, which remains the project's safety boundary.
+
+## Status against the comprehensive roadmap
+
+| Milestones | Status | Evidence and remaining work |
+|---|---|---|
+| 0 Environment | Complete | Ubuntu/VirtualBox/QEMU workflow is established; the user reports testing UEFI boot on the laptop. |
+| 1 HeartBoot | Complete | BIOS and UEFI boot paths reach the x86-64 kernel; UEFI boot has been run on QEMU and laptop hardware per user reports. |
+| 2 HeartKernel core | Substantial foundation | Kernel initialization, logging, exceptions, memory, processes, drivers, filesystem, and syscalls exist. Security and telemetry subsystems remain future work. |
+| 3 CPU architecture | Partial | GDT/TSS, IDT, exception reporting, PIC/PIT, ring-3 transitions, and syscall entry work. APIC/HPET support, IST exception stacks, and SMP are absent. |
+| 4 Memory management | Implemented foundation | Physical-page allocator, heap, page tables, address spaces, user mappings, and reclamation checks are present. Allocator concurrency and broader BIOS/general-purpose VM support remain. |
+| 5 Timer and scheduler | Implemented foundation | PIT ticks, round-robin preemption, thread lifecycle, blocking/wakeup, joins, and address-space/TSS switching pass boot self-tests. SMP scheduling remains unsupported. |
+| 6 Processes and user space | Partial | Kernel/user processes, the ring-3 HeartOS shell, and the ring-3 HeartMonitor application work. Persistent accounts and a separate HeartAI service are not implemented. |
+| 7 IPC | Implemented foundation | Kernel message queues and process IPC tests pass. The later Heart/Brain synchronization bus is not implemented. |
+| 8 Drivers and filesystem | Partial | Serial, PS/2 keyboard, GOP console, PCI enumeration, AHCI, GPT, FAT32, VFS, and file operations are present. USB/network drivers, general persistent storage behavior, journaling, and broader device support remain. Normal VFS mounts the test disk read-only; guarded disk mutations are limited to disposable test builds. |
+| 9 System calls and HeartOS API | Implemented foundation | Ring-3 syscalls cover console, keyboard and mouse events, memory/ticks, files, IPC, and launching restricted static ELF64 programs with `argc`/`argv`. A complete capability-oriented HeartOS API remains. |
+| 10 ValveManager | Limited capability gate | Kernel process profiles give launch and guarded test-disk mutation capabilities to the interactive shell; ELF applications receive neither. Authentication, delegation, and object-level permissions remain. |
+| 11 Telemetry | Snapshot and sampled CPU ticks | QEMU status reports PIT ticks, estimated uptime, idle/kernel/process-attributed tick samples, requesting process ticks, free pages, process count, and current state. Precise utilization, cross-process CPU measurements, device health, and tracing remain. |
+| 12 Heart state machine | Transition engine implemented | Security-breach signals escalate directly to PROTECT and ValveManager blocks sensitive actions. Detection and containment are not yet wired. |
+| 13 HeartAI neural network | Inference foundation | Fixed-point six-feature classifier and host scenarios exist, including a security-threat input. Trusted sensor inputs are unavailable. |
+| 14 Learning pipeline | Tooling implemented | Labeled CSV validation, stratified splitting, host-side training/validation, and fixed-point export are available. No real dataset or trained weights are provided. |
+| 15 Instinct Engine | Three trusted monitors plus marked-app containment | Eight unsupported syscalls within one PIT second trigger a recorded security breach and PROTECT; critically low free memory triggers PROTECT; eight queued threads trigger ALERT, clearing at three through RECOVERY. The PIT terminates marked ELF apps in PROTECT/RECOVERY. Broader sensors and kernel-service containment remain. |
+| 16 Cardiac records | Volatile history exposed to shell | The newest 32 accepted Heart signals and resulting state transitions are retained in memory and displayed read-only by `Hrecords`. Persistence and richer cardiac records remain. |
+| 17 HeartMonitor GUI | Early foundation implemented | A ring-3 monitor reads a versioned kernel telemetry snapshot and draws a 2D dashboard. Earlier QEMU runs confirmed refresh, keyboard page navigation, pointer movement, and sidebar clicks. Current source renders its full pages inside a kernel-clipped Hdesktop window on supported display widths, falls back to full-screen on narrower displays, and compresses Machine-page rows in short windows. The latest overlap correction awaits QEMU confirmation. |
+| 18 Telemetry pipeline | Kernel snapshot plus bounded refresh | The monitor reads real PIT/scheduler ticks, free/total managed pages, process count, process ticks, and system state through a syscall; source now requests a fresh snapshot once per second using a tick-wait syscall, avoiding a busy loop. There is no telemetry daemon, streaming/shared ring buffer, or device-health feed. |
+| 19 GUI toolkit and rendering | 2D toolkit and early desktop/browser in source | The freestanding C toolkit uses bounded framebuffer syscalls for display size, rectangles, text, lines, pixel-row blits, input, and console restoration. `GUI_BLIT_ROW` copies up to 512 RGB pixels per syscall. A caller-owned surface API and bounded user-space compositor provide clipped fills, alpha composition, z-order, and dirty-rectangle presentation. Hdesktop supports concurrent Files, Monitor, and Terminal windows; pointer movement, monitor-page navigation, keyboard Tab focus cycling, distinct active/inactive borders, hide/restore behavior, and state reset on close. The dock stays above windows and remains clickable to restore minimized apps. Its active-app marker has a 240 ms timer-driven pulse that redraws only the dock band while input remains available. File dragging uses a lightweight outline and commits on release. The Terminal runs real shell commands and shares shell session state. Window focus, dock restoration, and pulse behavior passed QEMU interaction checks. Broader window transitions and a general-purpose compositor remain future work. Skia, OpenGL, and GPU rendering are future targets. |
+| 20 3D Heart visualization | Not started | The current ECG-style hero trace and heart mark are static dashboard artwork, not a 3D model or telemetry-driven animation. |
+| 21 ECG signal renderer | Not started | There is no sampled ECG/system-activity stream or data-driven multi-trace renderer. The reference design's medical ECG and 500 Hz pipeline are future concepts. |
+| 22 Critical-alert HUD | Not started | Heart state appears as a status label; there is no prioritized emergency overlay, alert queue, or independent high-priority rendering path. |
+| 23-26 BrainAI, synchronization, LLM, voice | Not started | These depend on the earlier policy/API, telemetry, and user-space foundations. |
+| 27-29 Advanced GUI and OS concepts | Early work only | The monitor has basic CPU-share and memory bars. The advanced resource views, recovery/desktop integration, and other proposed concepts remain future work. |
+| 30 Testing and end-to-end scenario | Partial | There are host tests, boot self-tests, QEMU validation, and documentation. Fault injection and the planned integrated Heart/Brain/ValveManager scenario remain. |
+
+## What is working now
+
+- BIOS/UEFI boot, long mode, exception reporting, and serial/GOP logging.
+- Physical and virtual memory foundations, kernel heap, isolated user address
+  spaces, ring-3 syscalls, threads, scheduling, and process wait/exit.
+- PCI/AHCI disk discovery, GPT validation, FAT32 reads, nested directories,
+  long-name lookup, VFS descriptors, and guarded write operations for the
+  disposable test disk.
+- HeartOS ring-3 shell with command history and cursor editing, file and
+  directory commands, session-only `Hconfig user`, `Hwhoami`, and `Hrun` for
+  restricted static ELF64 files.
+- Ring-3 2D HeartMonitor dashboard using a read-only kernel telemetry snapshot
+  and user-space framebuffer primitives. Source now refreshes telemetry once
+  per second and supports keyboard navigation across five pages. The latest
+  QEMU capture exposed a clipped sidebar selection and colliding Machine-page
+  values; source now fixes the selection height, separates those rows, and
+  keeps the displayed scheduler percentages at 100 in total. This correction
+  needs QEMU verification and is not a complete desktop.
+- `Hdesktop` opens a movable VFS file-manager window and the full multi-page
+  HeartMonitor together. Source now keeps both visible, switches focus with Tab,
+  navigates monitor pages with arrows or sidebar clicks, and draws the focused
+  app above the other. Monitor title-bar controls hide it; the desktop shortcut
+  restores it. File-manager movement uses a lightweight outline while dragging
+  and redraws after release. This update still needs a successful build and
+  QEMU interaction run.
+- PS/2 mouse packet decoding, a bounded event queue, and a read-only ring-3
+  event syscall were QEMU-verified through `Hmouse`; the user now confirms the
+  HeartMonitor cursor and sidebar click navigation work. A bounded ring-3
+  `GUI_BLIT_ROW` syscall copies up to 512 RGB pixels into a framebuffer row.
+  `user/gui/surface.c` adds caller-owned pixel surfaces and a bounded
+  user-space compositor with alpha blending, z-order, and dirty-rectangle
+  presentation. The integrated build/QEMU path is not yet verified. The shell
+  itself has no mouse selection or host clipboard support.
+- A previous QEMU run verified ELF arguments and quoted-argument counting with
+  exit codes `0x2A`, `0x2B`, and `0x2C`.
+
+## Main remaining work
+
+1. **Add restrained motion.** Once window behavior is stable, try short,
+   nonblocking focus/open transitions and compare redraw cost in QEMU.
+2. **Improve telemetry coverage.** Add measured device health and more precise
+   CPU/process accounting before presenting utilization as live system truth.
+3. **Integrate HeartAI/BrainAI as user-space services.** Use reviewed data,
+   controlled APIs, and ValveManager-gated actions; do not give a model direct
+   kernel authority.
+4. **Storage and reliability.** Move beyond the disposable FAT32 test volume
+   toward general persistent storage, then expand fault injection and
+   end-to-end scenarios. NTFS support is not implemented.
+
+## Current milestone: Desktop window focus and hide/restore behavior
+
+Added the first 2D HeartOS monitor as a ring-3 application using the user-space
+GUI toolkit and a read-only kernel telemetry snapshot. The monitor renders real
+telemetry and supports five pages, periodic refresh, keyboard navigation, and
+pointer clicks; earlier QEMU runs confirmed those interactions. Added the
+bounded `GUI_BLIT_ROW` syscall and `HeartGui_blit_row` toolkit call, plus
+`user/gui/surface.c/.h` with caller-owned ARGB surfaces, clipped fills, alpha
+composition, bounded z-order, and dirty-rectangle presentation. `Hdesktop`
+provides a real VFS browser, file preview, and HeartMonitor window. The kernel
+viewport syscall clips the full Monitor app within the desktop. Monitor and
+Files now stay open together; the desktop event loop handles focus, keyboard
+page navigation, sidebar clicks, hide/restore, and pointer movement without
+blocking inside the monitor. The focused app is drawn above the other. The
+Monitor refreshes telemetry periodically. File-manager dragging draws only a
+lightweight outline during movement and repaints once after release, avoiding a
+full desktop redraw for each mouse event.
+
+The Terminal has its own input editor and bounded history and routes commands
+through the interactive shell's existing dispatcher, preserving the shell's
+working directory and session display name. Page Up/Down scrolls older command
+output; new output returns to the live prompt. The first QEMU interaction
+exposed an unmapped BSS page in the embedded shell image; a linker end marker
+now keeps the zero-fill range in the image, and its pages are mapped writable
+for shell globals. The window manager now cycles focus through visible apps,
+highlights the focused window, transfers focus when an app is hidden, preserves
+state on minimize, and resets window state on close. The dock is drawn above
+app windows and its click handling takes priority over overlapping windows, so
+minimized apps remain restorable. A timer-driven dock focus pulse updates only
+the dock band and keeps key input responsive. A fresh UEFI build and QEMU
+interaction checks passed with zero boot errors and warnings. Broader window
+transitions and a general-purpose compositor remain future work.
+
+## ValveManager confirmation gate
+
+The policy evaluator is connected to program launch and guarded FAT32 mutation
+syscalls. Kernel-assigned process capabilities now let the interactive shell
+request those operations while ELF-launched applications cannot gain those
+capabilities by confirming. Heart-state restrictions and read-only records are
+also active. This is not authenticated login: user credentials, capability
+delegation, persistent consent, and defenses against physical keyboard
+injection or kernel bugs remain future work.
+
+## Earlier milestone: Heart state machine
+
+Added a deterministic four-state transition engine and made ValveManager use
+the live state, including rechecking it after a confirmation prompt. The shell
+`status` output now includes the state. Host transition tests and changed-source
+compilation pass. The user verified the boot self-test and NORMAL status in
+QEMU. Sensor signals are not wired yet.
+
+## Heart Instinct Engine response path
+
+Added a kernel-only typed observation API that maps trusted monitor events to
+the Heart state machine. Security breach and severe memory pressure enter
+PROTECT; the existing ValveManager then denies program launches and guarded
+disk mutations, while telemetry and reads remain available. Host tests verify
+that behavior. A narrow syscall-probe source reports a breach after eight
+unsupported syscall numbers in one PIT second; the disposable test disk's
+`PROBE.ELF` exercises it. The PIT also samples free physical memory once per
+second and triggers severe-memory protection at 128 pages, clearing its
+detector latch after recovery to 256 pages. These are limited trusted signals,
+not broad threat detection. ELF-launched applications are terminated on a PIT
+tick while PROTECT/RECOVERY is active; generic kernel services are not
+quarantined. A once-per-second ready-queue sample enters ALERT at eight queued
+threads and clears after two low samples at three or fewer. It reports queued
+work and does not claim to measure CPU utilization.
+
+## Heart records
+
+Added a fixed-capacity 32-entry in-memory ring history to the Heart state
+machine. Each accepted signal records its sequence number and previous/next
+state. A bounded read-only syscall and `Hrecords` expose the entries to ring 3.
+Host checks cover ordering, invalid reads, and overwrite behavior. The history
+resets at boot and is not persisted.
+
+## HeartAI offline learning pipeline
+
+Added a standard-library Python trainer that requires user-supplied labeled
+CSV data, validates each class and feature range, creates a deterministic
+stratified validation split, and exports quantized weights for the fixed-point
+HeartAI inference code. Host training-tool checks pass. No real dataset is
+included, so the starter weights remain in use until reviewed data is trained
+and exported.
+
+## Previous milestone: HeartTelemetry snapshot
+
+Added a versioned ring-3 snapshot for PIT ticks, estimated uptime, idle/kernel/
+process-attributed tick samples, free physical pages, and live process count,
+plus the shell `status` command. Tick categories are coarse 100 Hz scheduler
+samples; process-attributed ticks include syscall handling and are not precise
+CPU utilization or per-process totals. Device health, event history, and tracing
+remain future work.
+
+## Remaining limitations to keep visible
+
+- No general-purpose multiwindow compositor or host clipboard. Files,
+  HeartMonitor, and Terminal have early desktop-window support, with limited
+  keyboard and mouse controls.
+- No USB or network stack/driver; enumerating a controller is not the same as
+  supporting its devices.
+- No SMP, APIC-based scheduling, or production-grade memory/filesystem
+  reliability.
+- No persistent user accounts or saved shell identity; the name resets to
+  `guest` on boot.
+- ELF support is static and bounded; dynamic linking and background jobs are
+  unsupported.
+- General-purpose persistent disk writes are not enabled in ordinary builds.

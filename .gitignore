@@ -6,4 +6,7 @@ build-*/
 *.o
 __pycache__/
 docs/
+!docs/
+docs/*
+!docs/WHOLE_PROJECT_PROGRESS_REPORT.md
 HeartOS_Progress_Review.docx

@@ -44,6 +44,37 @@ namespace
         for (size_t i = 0; i < length; ++i)
             page[offset + i] = code[i];
     }
+
+    bool patch_rip_relative_pointer(uint8_t* page, uint32_t instruction_offset,
+                                    uint64_t instruction_address,
+                                    uint64_t target_address)
+    {
+        if (!page || instruction_address > UINT64_MAX - 7)
+            return false;
+        const uint64_t next_instruction = instruction_address + 7;
+        int64_t displacement = 0;
+        if (target_address >= next_instruction)
+        {
+            const uint64_t distance = target_address - next_instruction;
+            if (distance > INT32_MAX)
+                return false;
+            displacement = static_cast<int64_t>(distance);
+        }
+        else
+        {
+            const uint64_t distance = next_instruction - target_address;
+            if (distance > static_cast<uint64_t>(INT32_MAX) + 1)
+                return false;
+            displacement = -static_cast<int64_t>(distance);
+        }
+
+        const uint32_t encoded = static_cast<uint32_t>(
+            static_cast<int32_t>(displacement));
+        for (size_t index = 0; index < sizeof(encoded); ++index)
+            page[instruction_offset + 3 + index] =
+                static_cast<uint8_t>(encoded >> (index * 8));
+        return true;
+    }
 }
 
 namespace Process
@@ -203,7 +234,9 @@ namespace WinAPI
     }
 
     bool build_stub_page(uint8_t* page, size_t page_size,
-                         uint64_t image_base, const char* module_path)
+                         uint64_t image_base, const char* module_path,
+                         uint64_t stub_page_address,
+                         uint64_t command_line_page_address)
     {
         if (!page || page_size < STUB_PAGE_SIZE)
             return false;
@@ -887,6 +920,23 @@ namespace WinAPI
                   sizeof(get_command_line_a));
         copy_code(page, GET_COMMAND_LINE_W_OFFSET, get_command_line_w,
                   sizeof(get_command_line_w));
+        if (stub_page_address != 0 || command_line_page_address != 0)
+        {
+            if (stub_page_address == 0 || command_line_page_address == 0 ||
+                stub_page_address > UINT64_MAX - GET_COMMAND_LINE_A_OFFSET ||
+                stub_page_address > UINT64_MAX - GET_COMMAND_LINE_W_OFFSET ||
+                command_line_page_address > UINT64_MAX -
+                    COMMAND_LINE_WIDE_OFFSET ||
+                !patch_rip_relative_pointer(
+                    page, GET_COMMAND_LINE_A_OFFSET,
+                    stub_page_address + GET_COMMAND_LINE_A_OFFSET,
+                    command_line_page_address) ||
+                !patch_rip_relative_pointer(
+                    page, GET_COMMAND_LINE_W_OFFSET,
+                    stub_page_address + GET_COMMAND_LINE_W_OFFSET,
+                    command_line_page_address + COMMAND_LINE_WIDE_OFFSET))
+                return false;
+        }
         copy_code(page, GET_TICK_COUNT64_OFFSET, get_tick_count64,
                   sizeof(get_tick_count64));
         copy_code(page, GET_FILE_TYPE_OFFSET, get_file_type,
@@ -973,6 +1023,75 @@ namespace WinAPI
         }
         copy_code(page, RETURN_TO_EXIT_OFFSET, return_to_exit,
                   sizeof(return_to_exit));
+        return true;
+    }
+
+    bool build_command_line_page(uint8_t* page, size_t page_size,
+                                 const char* module_path,
+                                 const char* argument_text)
+    {
+        if (!page || page_size < STUB_PAGE_SIZE || !module_path ||
+            !argument_text)
+            return false;
+        for (size_t index = 0; index < STUB_PAGE_SIZE; ++index)
+            page[index] = 0;
+
+        size_t output_length = 0;
+        bool quote_module_path = false;
+        for (size_t index = 0; module_path[index] != '\0'; ++index)
+        {
+            if (module_path[index] == ' ' || module_path[index] == '\t')
+                quote_module_path = true;
+        }
+        if (quote_module_path)
+            page[output_length++] = '"';
+        if (module_path[0] == '/')
+        {
+            page[output_length++] = 'C';
+            page[output_length++] = ':';
+        }
+        for (size_t index = 0; module_path[index] != '\0'; ++index)
+        {
+            const uint8_t value = static_cast<uint8_t>(module_path[index]);
+            if (value < 0x20 || value > 0x7E ||
+                output_length + 3 >= COMMAND_LINE_WIDE_OFFSET)
+                return false;
+            page[output_length++] = value == '/' ? '\\' : value;
+        }
+        if (quote_module_path)
+            page[output_length++] = '"';
+
+        size_t argument_length = 0;
+        while (argument_text[argument_length] != '\0')
+        {
+            if (argument_length >= 256)
+                return false;
+            const uint8_t value =
+                static_cast<uint8_t>(argument_text[argument_length]);
+            if (value < 0x20 || value > 0x7E)
+                return false;
+            ++argument_length;
+        }
+        if (argument_length != 0)
+        {
+            if (output_length + argument_length + 2 >=
+                COMMAND_LINE_WIDE_OFFSET)
+                return false;
+            page[output_length++] = ' ';
+            for (size_t index = 0; index < argument_length; ++index)
+                page[output_length++] =
+                    static_cast<uint8_t>(argument_text[index]);
+        }
+        if (output_length > COMMAND_LINE_MAX_CHARS)
+            return false;
+        page[output_length] = 0;
+        if (COMMAND_LINE_WIDE_OFFSET + 2 * (output_length + 1) > page_size)
+            return false;
+        for (size_t index = 0; index <= output_length; ++index)
+        {
+            page[COMMAND_LINE_WIDE_OFFSET + index * 2] = page[index];
+            page[COMMAND_LINE_WIDE_OFFSET + index * 2 + 1] = 0;
+        }
         return true;
     }
 }
