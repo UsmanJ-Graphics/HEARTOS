@@ -85,6 +85,7 @@ supported-export list below. It supports `ExitProcess`, `GetStdHandle`,
 `WriteFile`, `WriteConsoleA`, `GetLastError`, `VirtualAlloc`, `VirtualFree`,
 `GetProcessHeap`, `HeapAlloc`, `HeapFree`, `CreateFileA`, `ReadFile`,
 `SetFilePointer`, `GetFileSizeEx`, `GetFileAttributesA`, `GetTickCount64`,
+`GetTickCount`,
 `GetFileType`, `GetCurrentProcessId`, `GetCurrentProcess`,
 `GetCurrentThreadId`, `Sleep`, `GetFileSize`, `SetLastError`, and
 `CloseHandle`.
@@ -118,7 +119,8 @@ missing path. The current VFS interface only exposes root-relative paths and
 does not report timestamps, hidden/system flags, or other Windows attributes.
 `GetTickCount64` bridges to syscall 0 (`GET_TICKS`) and converts the 100 Hz
 PIT counter to milliseconds. The value is monotonic since boot but has 10 ms
-source resolution.
+source resolution. `GetTickCount` uses the same source and returns the low
+32 bits of elapsed milliseconds, matching the Windows wraparound behavior.
 `GetFileType` returns `FILE_TYPE_DISK` for an open VFS file, `FILE_TYPE_CHAR`
 for HeartOS's current standard console handle, and `FILE_TYPE_UNKNOWN` for
 invalid handles. It does not classify pipes or devices.
@@ -161,7 +163,8 @@ between calls, 20 if `Sleep(1)` does not wait at least one timer tick, 21 if
 `GetFileSize` returns the wrong low DWORD, 22 if its high DWORD is wrong, 23
 if `GetLastError` does not return the set value, 24 if clearing the slot does
 not return zero, 25-26 if failed `GetFileSize` behavior or its error mapping
-differs, and 27-28 if failed `GetFileSizeEx` behavior or its mapping differs.
+differs, 27-28 if failed `GetFileSizeEx` behavior or its mapping differs, and
+29 if `GetTickCount` does not advance after the timed sleep.
 The expected size is baked in at
 build time from `DEFAULT_HELLO_TXT`
 in `scripts/build_memory_api_pe64.py`, or from the real file via

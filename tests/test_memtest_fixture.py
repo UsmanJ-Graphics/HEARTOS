@@ -311,6 +311,7 @@ class Env:
         by_name["GetFileSize"] = "GetFileSize"
         by_name["GetLastError"] = "GetLastError"
         by_name["SetLastError"] = "SetLastError"
+        by_name["GetTickCount"] = "GetTickCount"
         for iat_rva, name in _imports(pe):
             uc.mem_write(IMAGE_BASE + iat_rva, struct.pack("<Q", STUB_PAGE + offsets[by_name[name]]))
         uc.hook_add(UC_HOOK_INTR, self.k.on_int)
@@ -365,7 +366,7 @@ class MemtestAndStubTests(unittest.TestCase):
     def test_memtest_exits_zero_and_prints_success(self):
         e = self.env()
         self.assertEqual(e.run_program(), ("exit", 0))
-        self.assertEqual(bytes(e.k.out), b"Win64 file-error/thread-error APIs passed.\r\n")
+        self.assertEqual(bytes(e.k.out), b"Win64 time/file/thread-error APIs passed.\r\n")
 
     def test_regression_32bit_store_to_lpOverlapped_slot_gives_exit_5(self):
         """Re-create the original bug: lpOverlapped cleared with a DWORD store leaves the

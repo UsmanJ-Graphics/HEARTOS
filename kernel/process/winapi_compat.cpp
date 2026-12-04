@@ -117,6 +117,8 @@ namespace WinAPI
             offset = GET_FILE_ATTRIBUTES_A_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetTickCount64"))
             offset = GET_TICK_COUNT64_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "GetTickCount"))
+            offset = GET_TICK_COUNT_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetFileType"))
             offset = GET_FILE_TYPE_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetCurrentProcessId"))
@@ -390,6 +392,13 @@ namespace WinAPI
             0x48, 0x6B, 0xC0, 0x0A,                 // imul rax,rax,10 ms/tick
             0xC3                                      // ret
         };
+        /* GetTickCount(): same PIT source, with the Windows DWORD wraparound. */
+        static const uint8_t get_tick_count[] = {
+            0x31, 0xC0,                               // mov eax,GET_TICKS (0)
+            0xCD, 0x80,                               // int 0x80
+            0x6B, 0xC0, 0x0A,                         // imul eax,eax,10 ms/tick
+            0xC3                                      // ret (DWORD in eax)
+        };
 
         /* GetFileType(handle): return FILE_TYPE_DISK, CHAR, or UNKNOWN. */
         static const uint8_t get_file_type[] = {
@@ -556,8 +565,10 @@ namespace WinAPI
                       SET_LAST_ERROR_FROM_ERRNO_OFFSET - SET_LAST_ERROR_OFFSET,
                       "stub overlap");
         static_assert(sizeof(set_last_error_from_errno) <=
-                      STUB_PAGE_SIZE - SET_LAST_ERROR_FROM_ERRNO_OFFSET,
+                      GET_TICK_COUNT_OFFSET - SET_LAST_ERROR_FROM_ERRNO_OFFSET,
                       "stub overlap");
+        static_assert(sizeof(get_tick_count) <=
+                      STUB_PAGE_SIZE - GET_TICK_COUNT_OFFSET, "stub overlap");
 
         copy_code(page, EXIT_PROCESS_OFFSET, exit_process,
                   sizeof(exit_process));
@@ -605,6 +616,8 @@ namespace WinAPI
                   sizeof(set_last_error));
         copy_code(page, SET_LAST_ERROR_FROM_ERRNO_OFFSET,
                   set_last_error_from_errno, sizeof(set_last_error_from_errno));
+        copy_code(page, GET_TICK_COUNT_OFFSET, get_tick_count,
+                  sizeof(get_tick_count));
         copy_code(page, RETURN_TO_EXIT_OFFSET, return_to_exit,
                   sizeof(return_to_exit));
         return true;

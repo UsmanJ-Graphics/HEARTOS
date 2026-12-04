@@ -101,6 +101,9 @@ def main() -> None:
     emit(b"\x48\x2B\x44\x24\x40")           # elapsed milliseconds
     emit(b"\x48\x83\xF8\x0A")               # PIT resolution is 10 ms
     branches["sleep_too_short"] = emit(b"\x0F\x82\x00\x00\x00\x00")
+    call_import("GetTickCount")
+    emit(b"\x3B\x44\x24\x40")             # compare DWORD count with start
+    branches["tick_count_did_not_advance"] = emit(b"\x0F\x86\x00\x00\x00\x00")
 
     emit(b"\xB9\x78\x56\x34\x12")           # SetLastError(0x12345678)
     call_import("SetLastError")
@@ -257,7 +260,7 @@ def main() -> None:
     emit(b"\xB9\xF5\xFF\xFF\xFF")           # stdout handle request
     call_import("GetStdHandle")
     emit(b"\x48\x89\xC1")                     # rcx = stdout
-    message = b"Win64 file-error/thread-error APIs passed.\r\n"
+    message = b"Win64 time/file/thread-error APIs passed.\r\n"
     lea_message = emit(b"\x48\x8D\x15\x00\x00\x00\x00")
     emit(b"\x41\xB8" + struct.pack("<I", len(message)))
     emit(b"\x4C\x8D\x4C\x24\x28")           # r9 = bytes written
@@ -296,6 +299,7 @@ def main() -> None:
         "get_file_size_bad_handle_error": 26,
         "get_file_size_ex_bad_handle_result": 27,
         "get_file_size_ex_bad_handle_error": 28,
+        "tick_count_did_not_advance": 29,
     }
     # Each failure path loads its exit code and jumps to one shared
     # ExitProcess call, which keeps code and data inside the 0x200-byte .text.
@@ -339,8 +343,9 @@ def main() -> None:
     names += ("Sleep",)
     names += ("GetFileSize",)
     names += ("GetLastError", "SetLastError")
+    names += ("GetTickCount",)
     ilt_rva, iat_rva, module_name_rva, first_name_rva = (
-        0x2040, 0x20F0, 0x21C0, 0x21D0)
+        0x2038, 0x20F0, 0x21C0, 0x21D0)
     # Each table holds one 8-byte thunk per import plus a null terminator.
     if ilt_rva + (len(names) + 1) * 8 > iat_rva:
         raise SystemExit("MEMTEST.EXE import lookup table overlaps the IAT")
