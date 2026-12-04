@@ -71,7 +71,7 @@ def memory_fixture_import_calls(path: pathlib.Path):
         return False
     expected_targets = {
         0x20E0 + index * 8
-        for index in range(18)
+        for index in range(19)
     }
     calls = []
     for offset in range(len(text) - 5):
@@ -85,7 +85,7 @@ def memory_fixture_import_calls(path: pathlib.Path):
     expected_calls = [
         0x2140, 0x2140, 0x2140, 0x2140, 0x2168, 0x2150,
         0x2150, 0x2158, 0x2160, 0x2160, 0x20E0, 0x20E8,
-        0x20F0, 0x2138, 0x2100, 0x2148, 0x2130, 0x2118,
+        0x20F0, 0x2138, 0x2100, 0x2148, 0x2130, 0x2170, 0x2118,
         0x2118, 0x2118, 0x2108, 0x2110, 0x20F8, 0x2120,
         0x2128, 0x2128
     ]

@@ -52,6 +52,8 @@
 #define HEARTOS_SYSCALL_GET_THREAD_ID 44
 /* SLEEP_TICKS(count): sleep for PIT ticks; zero yields to another thread. */
 #define HEARTOS_SYSCALL_SLEEP_TICKS 45
+/* GET_FILE_SIZE_LOW(fd, optional uint32_t* high): low size or negative errno. */
+#define HEARTOS_SYSCALL_GET_FILE_SIZE_LOW 46
 #define HEARTOS_GUI_MAX_FILL_PIXELS 32768u
 #define HEARTOS_GUI_MAX_LINE_PIXELS 32768u
 #define HEARTOS_GUI_MAX_BLIT_ROW_PIXELS 512u

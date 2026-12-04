@@ -888,6 +888,42 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         return 0;
     }
 
+    if (number == Syscall::GET_FILE_SIZE_LOW)
+    {
+        /* argument1 = descriptor, argument2 = optional uint32_t* high part.
+           Return the low DWORD directly in RAX, like Win32 GetFileSize. */
+        if (argument1 > UINT32_MAX)
+        {
+            number = EINVAL_VALUE;
+            return 0;
+        }
+        const int64_t size = Process::get_file_size(
+            static_cast<uint32_t>(argument1));
+        if (size < 0)
+        {
+            number = static_cast<uint64_t>(size);
+            return 0;
+        }
+        if (argument2)
+        {
+            if (!Memory::Virtual::user_range_writable(
+                    argument2, sizeof(uint32_t)))
+            {
+                number = EFAULT_VALUE;
+                return 0;
+            }
+            const uint32_t high = static_cast<uint32_t>(
+                static_cast<uint64_t>(size) >> 32);
+            if (!Memory::Virtual::copy_to_user(argument2, &high, sizeof(high)))
+            {
+                number = EFAULT_VALUE;
+                return 0;
+            }
+        }
+        number = static_cast<uint32_t>(size);
+        return 0;
+    }
+
     if (number == Syscall::GET_PATH_KIND)
     {
         char path[VFS::MAX_PATH_LENGTH + 1];

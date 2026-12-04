@@ -83,7 +83,7 @@ The current `KERNEL32.dll` shim supports `ExitProcess`, `GetStdHandle`,
 `GetProcessHeap`, `HeapAlloc`, `HeapFree`, `CreateFileA`, `ReadFile`,
 `SetFilePointer`, `GetFileSizeEx`, `GetFileAttributesA`, `GetTickCount64`,
 `GetFileType`, `GetCurrentProcessId`, `GetCurrentProcess`,
-`GetCurrentThreadId`, `Sleep`, and `CloseHandle`.
+`GetCurrentThreadId`, `Sleep`, `GetFileSize`, and `CloseHandle`.
 `SetFilePointer` supports
 `FILE_BEGIN`, `FILE_CURRENT`, and `FILE_END` with signed 32-bit displacements
 and a null high-offset pointer. The resulting cursor must fit in 32 bits;
@@ -98,6 +98,11 @@ position. The kernel validates `lpFileSize` with `user_range_writable` and
 stores the signed 64-bit `LARGE_INTEGER` with `copy_to_user`; invalid or
 closed handles, `INVALID_HANDLE_VALUE`, handles above 32 bits, and null,
 unmapped, or read-only output pointers return `FALSE` and write nothing.
+`GetFileSize` bridges to syscall 46 (`GET_FILE_SIZE_LOW`). It returns the low
+DWORD and, when `lpFileSizeHigh` is non-null, safely writes the high DWORD.
+Invalid handles or invalid optional output pointers return
+`INVALID_FILE_SIZE`; a null high-word pointer is accepted. This shim does not
+set a per-thread last-error value yet.
 `GetFileAttributesA` bridges to syscall 41 (`GET_PATH_KIND`). It returns
 `FILE_ATTRIBUTE_NORMAL` for an existing file, `FILE_ATTRIBUTE_DIRECTORY` for
 an existing directory, and `INVALID_FILE_ATTRIBUTES` for an invalid or
@@ -132,7 +137,8 @@ per allocation, page-granularity heap blocks, and release of whole allocations
 by their original base address. Allocation pages are zeroed and reclaimed on
 process exit. The deterministic `MEMTEST.EXE` fixture checks allocation,
 zero-fill, memory access, freeing, opening `HELLO.TXT`, checking its exact
-64-bit size with `GetFileSizeEx`, seeking/reading it, closing the file,
+64-bit size with `GetFileSizeEx`, checking its low/high words with
+`GetFileSize`, seeking/reading it, closing the file,
 console output, and process exit. It also checks that `GetFileAttributesA`
 reports `HELLO.TXT` as a normal file. Its failure exit codes are 1-9 for the
 earlier checks, 10 when `GetFileSizeEx` returns `FALSE`, 11 when the size
@@ -140,7 +146,8 @@ differs, 12 when attributes differ, 13 if the tick count moves backwards,
 14 if the opened file is not reported as a disk file, 15 if the process ID is
 zero, 16 if it changes between calls, 17 if `GetCurrentProcess` returns an
 incorrect pseudo-handle, 18 if the thread ID is zero, 19 if it changes
-between calls, and 20 if `Sleep(1)` does not wait at least one timer tick.
+between calls, 20 if `Sleep(1)` does not wait at least one timer tick, 21 if
+`GetFileSize` returns the wrong low DWORD, and 22 if its high DWORD is wrong.
 The expected size is baked in at
 build time from `DEFAULT_HELLO_TXT`
 in `scripts/build_memory_api_pe64.py`, or from the real file via

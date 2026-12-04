@@ -169,6 +169,16 @@ def main() -> None:
     emit(b"\x48\x81\x7C\x24\x48" +         # cmp qword [rsp+48], size
          struct.pack("<I", expected_size))
     branches["wrong_size"] = emit(b"\x0F\x85\x00\x00\x00\x00")
+    # GetFileSize returns the low DWORD and safely stores the optional high
+    # DWORD; this fixture file fits in 32 bits, so the high word must be zero.
+    emit(b"\xC7\x44\x24\x38\xFF\xFF\xFF\xFF") # high = sentinel
+    emit(b"\x48\x8B\x4C\x24\x40")         # rcx = handle
+    emit(b"\x48\x8D\x54\x24\x38")         # rdx = &high DWORD
+    call_import("GetFileSize")
+    emit(b"\x3D" + struct.pack("<I", expected_size))
+    branches["wrong_size_low"] = emit(b"\x0F\x85\x00\x00\x00\x00")
+    emit(b"\x83\x7C\x24\x38\x00")         # high DWORD must be zero
+    branches["wrong_size_high"] = emit(b"\x0F\x85\x00\x00\x00\x00")
     emit(b"\x48\x8B\x4C\x24\x40")         # rcx = handle
     emit(b"\xBA" + struct.pack("<I", HELLO_SEEK_OFFSET))  # seek offset
     emit(b"\x45\x31\xC0")                   # high offset = NULL
@@ -213,7 +223,7 @@ def main() -> None:
     emit(b"\xB9\xF5\xFF\xFF\xFF")           # stdout handle request
     call_import("GetStdHandle")
     emit(b"\x48\x89\xC1")                     # rcx = stdout
-    message = b"Win64 timing/memory/file APIs passed.\r\n"
+    message = b"Win64 timing/file-size/memory APIs passed.\r\n"
     lea_message = emit(b"\x48\x8D\x15\x00\x00\x00\x00")
     emit(b"\x41\xB8" + struct.pack("<I", len(message)))
     emit(b"\x4C\x8D\x4C\x24\x28")           # r9 = bytes written
@@ -244,6 +254,8 @@ def main() -> None:
         "thread_id_zero": 18, # current thread ID must be nonzero
         "thread_id_changed": 19, # current thread ID remains stable
         "sleep_too_short": 20, # Sleep(1) waits at least one 100 Hz tick
+        "wrong_size_low": 21, # GetFileSize low DWORD differs
+        "wrong_size_high": 22, # optional high DWORD differs
     }
     # Each failure path loads its exit code and jumps to one shared
     # ExitProcess call, which keeps code and data inside the 0x200-byte .text.
@@ -285,6 +297,7 @@ def main() -> None:
     names += ("GetCurrentProcess",)
     names += ("GetCurrentThreadId",)
     names += ("Sleep",)
+    names += ("GetFileSize",)
     ilt_rva, iat_rva, module_name_rva, first_name_rva = (
         0x2040, 0x20E0, 0x21C0, 0x21D0)
     # Each table holds one 8-byte thunk per import plus a null terminator.

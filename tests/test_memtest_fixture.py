@@ -52,6 +52,7 @@ SYS_GET_FILE_TYPE = 42                     # HEARTOS_SYSCALL_GET_FILE_TYPE
 SYS_GET_PROCESS_ID = 43                    # HEARTOS_SYSCALL_GET_PROCESS_ID
 SYS_GET_THREAD_ID = 44                     # HEARTOS_SYSCALL_GET_THREAD_ID
 SYS_SLEEP_TICKS = 45                       # HEARTOS_SYSCALL_SLEEP_TICKS
+SYS_GET_FILE_SIZE_LOW = 46                 # HEARTOS_SYSCALL_GET_FILE_SIZE_LOW
 MAX_FILE_IO_LENGTH = 256
 HELLO_TXT = b"HeartOS disk-backed FAT32 read works.\r\n" * 16
 
@@ -203,6 +204,18 @@ class GuestKernel:
             else:
                 uc.mem_write(a2, struct.pack("<q", len(self.files[self.open_fds[a1][0]])))
                 ret = 0
+        elif rax == SYS_GET_FILE_SIZE_LOW:
+            if a1 > 0xFFFFFFFF:
+                ret = neg(EINVAL)
+            elif a1 not in self.open_fds:
+                ret = neg(EBADF)
+            elif a2 and not self._writable(a2, 4):
+                ret = neg(EFAULT)
+            else:
+                size = len(self.files[self.open_fds[a1][0]])
+                if a2:
+                    uc.mem_write(a2, struct.pack("<I", size >> 32))
+                ret = size & 0xFFFFFFFF
         elif rax == SYS_GET_PATH_KIND:
             try:
                 path = self._cstr(a1).upper()
@@ -287,6 +300,7 @@ class Env:
         by_name["GetCurrentProcess"] = "GetCurrentProcess"
         by_name["GetCurrentThreadId"] = "GetCurrentThreadId"
         by_name["Sleep"] = "Sleep"
+        by_name["GetFileSize"] = "GetFileSize"
         for iat_rva, name in _imports(pe):
             uc.mem_write(IMAGE_BASE + iat_rva, struct.pack("<Q", STUB_PAGE + offsets[by_name[name]]))
         uc.hook_add(UC_HOOK_INTR, self.k.on_int)
@@ -341,7 +355,7 @@ class MemtestAndStubTests(unittest.TestCase):
     def test_memtest_exits_zero_and_prints_success(self):
         e = self.env()
         self.assertEqual(e.run_program(), ("exit", 0))
-        self.assertEqual(bytes(e.k.out), b"Win64 timing/memory/file APIs passed.\r\n")
+        self.assertEqual(bytes(e.k.out), b"Win64 timing/file-size/memory APIs passed.\r\n")
 
     def test_regression_32bit_store_to_lpOverlapped_slot_gives_exit_5(self):
         """Re-create the original bug: lpOverlapped cleared with a DWORD store leaves the
@@ -481,6 +495,26 @@ class MemtestAndStubTests(unittest.TestCase):
         e = self.env()
         e.call_stub("Sleep", rcx=0)
         self.assertEqual(e.k.ticks, 1234)
+
+    def test_getfilesize_returns_low_part_and_writes_optional_high_part(self):
+        e = self.env()
+        h = self._open_hello(e)
+        high = 0x40007100
+        e.uc.mem_write(high, b"\xFF" * 4)
+        e.k.syscalls.clear()
+        low, *_ = e.call_stub("GetFileSize", rcx=h, rdx=high)
+        self.assertEqual(low, len(HELLO_TXT))
+        self.assertEqual(bytes(e.uc.mem_read(high, 4)), b"\0\0\0\0")
+        self.assertEqual([number for number, _ in e.k.syscalls],
+                         [SYS_GET_FILE_SIZE_LOW])
+
+    def test_getfilesize_accepts_null_high_pointer_and_rejects_bad_pointer(self):
+        e = self.env()
+        h = self._open_hello(e)
+        low, *_ = e.call_stub("GetFileSize", rcx=h, rdx=0)
+        self.assertEqual(low, len(HELLO_TXT))
+        low, *_ = e.call_stub("GetFileSize", rcx=h, rdx=0xDEADBEEF)
+        self.assertEqual(low, 0xFFFFFFFF)
 
     def test_getfileattributesa_reports_file_directory_and_missing(self):
         e = self.env(files={"/HELLO.TXT": HELLO_TXT, "/DOCS/README.TXT": b"doc"})

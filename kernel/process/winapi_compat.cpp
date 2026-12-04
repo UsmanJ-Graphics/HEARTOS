@@ -102,6 +102,8 @@ namespace WinAPI
             offset = GET_CURRENT_THREAD_ID_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "Sleep"))
             offset = SLEEP_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "GetFileSize"))
+            offset = GET_FILE_SIZE_OFFSET;
         else
         {
             if (error)
@@ -404,6 +406,22 @@ namespace WinAPI
             0x5F, 0xC3                                // pop rdi; ret
         };
 
+        /* GetFileSize(handle, high): kernel returns low DWORD and safely
+           writes the optional high DWORD, or an errno becomes INVALID_FILE_SIZE. */
+        static const uint8_t get_file_size[] = {
+            0x57,                                     // preserve Win64 nonvolatile rdi
+            0x56,                                     // preserve Win64 nonvolatile rsi
+            0x48, 0x89, 0xCF,                         // mov rdi,rcx (handle)
+            0x48, 0x89, 0xD6,                         // mov rsi,rdx (optional high pointer)
+            0xB8, 0x2E, 0, 0, 0,                     // mov eax,GET_FILE_SIZE_LOW (46)
+            0xCD, 0x80,                               // int 0x80
+            0x48, 0x85, 0xC0,                         // test rax,rax
+            0x78, 0x03,                               // js .failure
+            0x5E, 0x5F, 0xC3,                         // pop rsi; pop rdi; ret
+            0xB8, 0xFF, 0xFF, 0xFF, 0xFF,           // .failure: INVALID_FILE_SIZE
+            0x5E, 0x5F, 0xC3                          // pop rsi; pop rdi; ret
+        };
+
         /* PE entrypoint return trampoline forwards EAX to ExitProcess. */
         static const uint8_t return_to_exit[] = {
             0x89, 0xC1,                               // mov ecx, eax
@@ -470,6 +488,8 @@ namespace WinAPI
                       "stub overlap");
         static_assert(sizeof(sleep) <= STUB_PAGE_SIZE - SLEEP_OFFSET,
                       "stub overlap");
+        static_assert(sizeof(get_file_size) <=
+                      STUB_PAGE_SIZE - GET_FILE_SIZE_OFFSET, "stub overlap");
 
         copy_code(page, EXIT_PROCESS_OFFSET, exit_process,
                   sizeof(exit_process));
@@ -511,6 +531,8 @@ namespace WinAPI
         copy_code(page, GET_CURRENT_THREAD_ID_OFFSET,
                   get_current_thread_id, sizeof(get_current_thread_id));
         copy_code(page, SLEEP_OFFSET, sleep, sizeof(sleep));
+        copy_code(page, GET_FILE_SIZE_OFFSET, get_file_size,
+                  sizeof(get_file_size));
         copy_code(page, RETURN_TO_EXIT_OFFSET, return_to_exit,
                   sizeof(return_to_exit));
         return true;
