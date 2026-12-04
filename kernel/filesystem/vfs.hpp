@@ -57,6 +57,9 @@ namespace VFS
     int64_t read(Handle handle, void* buffer, size_t length);
     int64_t write(Handle handle, const void* buffer, size_t length);
     int32_t seek(Handle handle, size_t offset);
+    /* Current byte size of the file behind an open handle; does not move
+       the handle's position. Returns -EBADF for stale or invalid handles. */
+    int64_t file_size(Handle handle);
     int32_t close(Handle handle);
     /* Refreshes an already cached read-only file after a guarded disk write. */
     bool refresh_read_only_file(const char* path, const uint8_t* contents,

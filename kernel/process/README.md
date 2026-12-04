@@ -81,19 +81,34 @@ use a bounded search for a free 64 KiB-aligned image base.
 The current `KERNEL32.dll` shim supports `ExitProcess`, `GetStdHandle`,
 `WriteFile`, `WriteConsoleA`, `GetLastError`, `VirtualAlloc`, `VirtualFree`,
 `GetProcessHeap`, `HeapAlloc`, `HeapFree`, `CreateFileA`, `ReadFile`,
-`SetFilePointer`, and `CloseHandle`. `SetFilePointer` supports nonnegative absolute offsets from
+`SetFilePointer`, `GetFileSizeEx`, and `CloseHandle`. `SetFilePointer` supports nonnegative absolute offsets from
 `FILE_BEGIN` when the high-offset pointer is null; `FILE_CURRENT`, `FILE_END`,
-negative offsets, and offsets beyond the file are rejected. File access is
+negative offsets, and offsets beyond the file are rejected. `GetFileSizeEx`
+bridges to syscall 39 (`GET_FILE_SIZE`), which reads the size from the
+current process's descriptor and its VFS handle without moving the file
+position. The kernel validates `lpFileSize` with `user_range_writable` and
+stores the signed 64-bit `LARGE_INTEGER` with `copy_to_user`; invalid or
+closed handles, `INVALID_HANDLE_VALUE`, handles above 32 bits, and null,
+unmapped, or read-only output pointers return `FALSE` and write nothing.
+`GetLastError` still always returns 0. File access is
 limited to opening existing VFS-rooted paths for existing files with
 `GENERIC_READ`, synchronous reads of up to the kernel's 256-byte syscall limit,
-absolute seeks, and closing the process-private descriptor. File creation, writes,
+absolute seeks, size queries, and closing the process-private descriptor. File creation, writes,
 wide-character paths, overlapped I/O, and directory APIs are unsupported. The memory bridge supports only
 read/write committed allocations, a single process heap handle, up to 16 MiB
 per allocation, page-granularity heap blocks, and release of whole allocations
 by their original base address. Allocation pages are zeroed and reclaimed on
 process exit. The deterministic `MEMTEST.EXE` fixture checks allocation,
-zero-fill, memory access, freeing, opening and seeking/reading `HELLO.TXT`,
-closing the file, console output, and process exit. This is a
+zero-fill, memory access, freeing, opening `HELLO.TXT`, checking its exact
+64-bit size with `GetFileSizeEx`, seeking/reading it, closing the file,
+console output, and process exit. Its failure exit codes are 1-9 for the
+earlier checks, 10 when `GetFileSizeEx` returns `FALSE`, and 11 when the size
+differs. The expected size is baked in at build time from `DEFAULT_HELLO_TXT`
+in `scripts/build_memory_api_pe64.py`, or from the real file via
+`--hello-file PATH`, which the build should pass so the fixture always
+matches the `HELLO.TXT` on the disk image. `tests/test_memtest_fixture.py`
+runs the real stub bytes and fixture under Unicorn (`pip install unicorn`);
+it is a host-side check, not a substitute for booting in QEMU. This is a
 narrow compatibility slice: DLL loading, CRT imports,
 threads, file APIs, GUI APIs, graphics, and most Win32 behavior remain
 unsupported, so this does not imply broad Windows application compatibility.

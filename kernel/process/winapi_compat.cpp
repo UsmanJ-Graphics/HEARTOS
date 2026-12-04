@@ -86,6 +86,8 @@ namespace WinAPI
             offset = CLOSE_HANDLE_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "SetFilePointer"))
             offset = SET_FILE_POINTER_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "GetFileSizeEx"))
+            offset = GET_FILE_SIZE_EX_OFFSET;
         else
         {
             if (error)
@@ -282,11 +284,64 @@ namespace WinAPI
             0xB8, 0xFF, 0xFF, 0xFF, 0xFF,           // .invalid: INVALID_SET_FILE_POINTER
             0xC3
         };
+        /* GetFileSizeEx(handle, lpFileSize) -> GET_FILE_SIZE(fd, lpFileSize).
+           The kernel validates lpFileSize and stores the 64-bit size with
+           copy_to_user, so a bad pointer yields FALSE instead of a fault and
+           nothing is written on failure. The handle's position is unchanged. */
+        static const uint8_t get_file_size_ex[] = {
+            0x57,                                     // preserve Win64 nonvolatile rdi
+            0x56,                                     // preserve Win64 nonvolatile rsi
+            0x48, 0x89, 0xCF,                         // mov rdi,rcx (handle)
+            0x48, 0x89, 0xD6,                         // mov rsi,rdx (PLARGE_INTEGER)
+            0xB8, 0x27, 0, 0, 0,                     // mov eax,GET_FILE_SIZE (39)
+            0xCD, 0x80,                               // int 0x80
+            0x48, 0x85, 0xC0,                         // test rax,rax
+            0x75, 0x08,                               // jnz .failure
+            0xB8, 0x01, 0, 0, 0,                     // mov eax,TRUE
+            0x5E, 0x5F, 0xC3,                         // pop rsi; pop rdi; ret
+            0x31, 0xC0,                               // .failure: xor eax,eax
+            0x5E, 0x5F, 0xC3                          // pop rsi; pop rdi; ret
+        };
+        static_assert(sizeof(get_file_size_ex) == 33,
+                      "GetFileSizeEx jump displacement assumes 33 bytes");
+
         /* PE entrypoint return trampoline forwards EAX to ExitProcess. */
         static const uint8_t return_to_exit[] = {
             0x89, 0xC1,                               // mov ecx, eax
             0xE9, 0xA9, 0xFF, 0xFF, 0xFF              // jmp ExitProcess
         };
+
+        /* Every stub must end before the next slot begins (ascending order). */
+        static_assert(sizeof(exit_process) <=
+                      GET_STD_HANDLE_OFFSET - EXIT_PROCESS_OFFSET, "stub overlap");
+        static_assert(sizeof(get_std_handle) <=
+                      RETURN_TO_EXIT_OFFSET - GET_STD_HANDLE_OFFSET, "stub overlap");
+        static_assert(sizeof(return_to_exit) <=
+                      GET_LAST_ERROR_OFFSET - RETURN_TO_EXIT_OFFSET, "stub overlap");
+        static_assert(sizeof(get_last_error) <=
+                      WRITE_FILE_OFFSET - GET_LAST_ERROR_OFFSET, "stub overlap");
+        static_assert(sizeof(write_console) <=
+                      VIRTUAL_ALLOC_OFFSET - WRITE_FILE_OFFSET, "stub overlap");
+        static_assert(sizeof(virtual_alloc) <=
+                      VIRTUAL_FREE_OFFSET - VIRTUAL_ALLOC_OFFSET, "stub overlap");
+        static_assert(sizeof(virtual_free) <=
+                      GET_PROCESS_HEAP_OFFSET - VIRTUAL_FREE_OFFSET, "stub overlap");
+        static_assert(sizeof(get_process_heap) <=
+                      HEAP_ALLOC_OFFSET - GET_PROCESS_HEAP_OFFSET, "stub overlap");
+        static_assert(sizeof(heap_alloc) <=
+                      HEAP_FREE_OFFSET - HEAP_ALLOC_OFFSET, "stub overlap");
+        static_assert(sizeof(heap_free) <=
+                      CREATE_FILE_A_OFFSET - HEAP_FREE_OFFSET, "stub overlap");
+        static_assert(sizeof(create_file_a) <=
+                      READ_FILE_OFFSET - CREATE_FILE_A_OFFSET, "stub overlap");
+        static_assert(sizeof(read_file) <=
+                      CLOSE_HANDLE_OFFSET - READ_FILE_OFFSET, "stub overlap");
+        static_assert(sizeof(close_handle) <=
+                      SET_FILE_POINTER_OFFSET - CLOSE_HANDLE_OFFSET, "stub overlap");
+        static_assert(sizeof(set_file_pointer) <=
+                      GET_FILE_SIZE_EX_OFFSET - SET_FILE_POINTER_OFFSET, "stub overlap");
+        static_assert(sizeof(get_file_size_ex) <=
+                      STUB_PAGE_SIZE - GET_FILE_SIZE_EX_OFFSET, "stub overlap");
 
         copy_code(page, EXIT_PROCESS_OFFSET, exit_process,
                   sizeof(exit_process));
@@ -313,6 +368,8 @@ namespace WinAPI
                   sizeof(close_handle));
         copy_code(page, SET_FILE_POINTER_OFFSET, set_file_pointer,
                   sizeof(set_file_pointer));
+        copy_code(page, GET_FILE_SIZE_EX_OFFSET, get_file_size_ex,
+                  sizeof(get_file_size_ex));
         copy_code(page, RETURN_TO_EXIT_OFFSET, return_to_exit,
                   sizeof(return_to_exit));
         return true;

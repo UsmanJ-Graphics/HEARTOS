@@ -44,7 +44,9 @@ SENTINEL = 0x800                          # where direct stub calls return to (h
 
 EINVAL, EFAULT, EBADF, ENOSYS = -22, -14, -9, -38
 SYS_WRITE, SYS_EXIT, SYS_OPEN, SYS_READ, SYS_SEEK, SYS_CLOSE, SYS_ALLOC, SYS_FREE = 1, 2, 7, 8, 10, 0x0B, 0x25, 0x26
+SYS_GET_FILE_SIZE = 39                    # HEARTOS_SYSCALL_GET_FILE_SIZE
 MAX_FILE_IO_LENGTH = 256
+HELLO_TXT = b"HeartOS disk-backed FAT32 read works.\r\n" * 16
 
 
 class GuestKernel:
@@ -141,24 +143,40 @@ class GuestKernel:
                 ret = neg(EINVAL)
             else:
                 self.open_fds[a1][1] = a2; ret = 0
+        elif rax == SYS_GET_FILE_SIZE:  # mirrors Syscall::GET_FILE_SIZE dispatch
+            if a1 > 0xFFFFFFFF:
+                ret = neg(EINVAL)
+            elif not a2 or not self._writable(a2, 8):
+                ret = neg(EFAULT)
+            elif a1 not in self.open_fds:
+                ret = neg(EBADF)
+            else:
+                uc.mem_write(a2, struct.pack("<q", len(self.files[self.open_fds[a1][0]])))
+                ret = 0
         elif rax == SYS_CLOSE:
             ret = 0 if self.open_fds.pop(a1, None) is not None else neg(EBADF)
         uc.reg_write(UC_X86_REG_RAX, ret)
 
 
 def _build_stub_dump(workdir):
-    include = os.environ.get("HEARTOS_WINAPI_INCLUDE") or str(ROOT / "kernel" / "process")
+    includes = ["-I", str(ROOT / "kernel" / "process")]
+    if os.environ.get("HEARTOS_WINAPI_INCLUDE"):
+        includes = ["-I", os.environ["HEARTOS_WINAPI_INCLUDE"]] + includes
     exe = workdir / "stub_dump"
-    subprocess.run(["g++", "-std=c++17", "-I", include, str(ROOT / "tests" / "winapi_stub_dump.cpp"),
+    subprocess.run(["g++", "-std=c++17", *includes, str(ROOT / "tests" / "winapi_stub_dump.cpp"),
                     str(ROOT / "kernel" / "process" / "winapi_compat.cpp"), "-o", str(exe)], check=True)
     subprocess.run([str(exe), str(workdir / "stubs.bin"), str(workdir / "offsets.json")], check=True)
     return (workdir / "stubs.bin").read_bytes(), json.loads((workdir / "offsets.json").read_text())
 
 
-def _build_fixture(workdir, name="MEMTEST.EXE"):
+def _build_fixture(workdir, name="MEMTEST.EXE", hello=None):
     out = workdir / name
-    subprocess.run([sys.executable, str(ROOT / "scripts" / "build_memory_api_pe64.py"), str(out)],
-                   check=True, stdout=subprocess.DEVNULL)
+    cmd = [sys.executable, str(ROOT / "scripts" / "build_memory_api_pe64.py"), str(out)]
+    if hello is not None:
+        hello_path = workdir / (name + ".hello.txt")
+        hello_path.write_bytes(hello)
+        cmd += ["--hello-file", str(hello_path)]
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
     return bytearray(out.read_bytes())
 
 
@@ -184,7 +202,7 @@ class Env:
     def __init__(self, pe, stubs, offsets, files=None):
         self.uc = Uc(UC_ARCH_X86, UC_MODE_64)
         self.stubs, self.off = stubs, offsets
-        self.k = GuestKernel(self.uc, files if files is not None else {"/HELLO.TXT": b"Hello, HeartOS\n"})
+        self.k = GuestKernel(self.uc, files if files is not None else {"/HELLO.TXT": HELLO_TXT})
         uc = self.uc
         uc.mem_map(IMAGE_BASE, 0x3000, UC_PROT_ALL)            # image (loader sets finer perms)
         uc.mem_write(IMAGE_BASE, bytes(pe[:0x200]))
@@ -198,6 +216,7 @@ class Env:
                    "GetProcessHeap": "GetProcessHeap", "HeapAlloc": "HeapAlloc", "HeapFree": "HeapFree",
                    "CreateFileA": "CreateFileA", "ReadFile": "ReadFile", "CloseHandle": "CloseHandle"}
         by_name["SetFilePointer"] = "SetFilePointer"
+        by_name["GetFileSizeEx"] = "GetFileSizeEx"
         for iat_rva, name in _imports(pe):
             uc.mem_write(IMAGE_BASE + iat_rva, struct.pack("<Q", STUB_PAGE + offsets[by_name[name]]))
         uc.hook_add(UC_HOOK_INTR, self.k.on_int)
@@ -314,6 +333,84 @@ class MemtestAndStubTests(unittest.TestCase):
         e = self.env(); h = self._open_hello(e)
         rax, *_ = e.call_stub("ReadFile", rcx=h, rdx=0x40007100, r8=5, r9=0, stack_args=(0,))
         self.assertEqual(rax, 1)
+
+    # ---- MEMTEST GetFileSizeEx checks ----------------------------------------------------
+    def test_memtest_imports_getfilesizeex(self):
+        self.assertIn("GetFileSizeEx", [name for _, name in _imports(self.pe)])
+
+    def test_memtest_exits_11_when_file_size_differs(self):
+        e = self.env(files={"/HELLO.TXT": HELLO_TXT + b"extra"})
+        self.assertEqual(e.run_program(), ("exit", 11))
+
+    def test_memtest_built_from_hello_file_checks_that_size(self):
+        other = b"Never gonna seek you up\n"     # byte 1 = 'e', like the default
+        pe = _build_fixture(self.tmp, "MEMTEST_OTHER.EXE", hello=other)
+        self.assertEqual(self.env(pe, files={"/HELLO.TXT": other}).run_program(), ("exit", 0))
+        self.assertEqual(self.env(pe).run_program(), ("exit", 11))
+
+    def test_memtest_exits_10_when_getfilesizeex_fails(self):
+        pe = bytearray(self.pe)
+        names = [name for _, name in _imports(pe)]
+        e = self.env(pe)
+        iat_rva = dict((n, r) for r, n in _imports(pe))["GetFileSizeEx"]
+        # Point the import at GetLastError (returns 0 == FALSE) to simulate failure.
+        e.uc.mem_write(IMAGE_BASE + iat_rva, struct.pack("<Q", STUB_PAGE + self.off["GetLastError"]))
+        self.assertIn("GetFileSizeEx", names)
+        self.assertEqual(e.run_program(), ("exit", 10))
+
+    # ---- GetFileSizeEx stub contract ----------------------------------------------------
+    def test_getfilesizeex_success_writes_full_signed_qword(self):
+        e = self.env(); h = self._open_hello(e)
+        out = 0x40007300; e.uc.mem_write(out, b"\xAA" * 8)
+        rax, rdi, rsi, _ = e.call_stub("GetFileSizeEx", rcx=h, rdx=out)
+        self.assertEqual(rax, 1)
+        self.assertEqual(struct.unpack("<q", bytes(e.uc.mem_read(out, 8)))[0], len(HELLO_TXT))
+        self.assertEqual((rdi, rsi), (0x1111, 0x2222), "Win64 nonvolatile rdi/rsi must be preserved")
+
+    def test_getfilesizeex_does_not_move_file_position(self):
+        e = self.env(); h = self._open_hello(e)
+        rax, *_ = e.call_stub("SetFilePointer", rcx=h, rdx=1, r8=0, r9=0)
+        self.assertEqual(rax, 1)
+        rax, *_ = e.call_stub("GetFileSizeEx", rcx=h, rdx=0x40007300)
+        self.assertEqual(rax, 1)
+        buf = 0x40007100
+        rax, *_ = e.call_stub("ReadFile", rcx=h, rdx=buf, r8=4, r9=0, stack_args=(0,))
+        self.assertEqual((rax, bytes(e.uc.mem_read(buf, 4))), (1, HELLO_TXT[1:5]))
+
+    def test_getfilesizeex_failures_return_false_without_writing(self):
+        e = self.env(); h = self._open_hello(e)
+        out = 0x40007300
+        for label, rcx, rdx in (("closed/unknown handle", 99, out),
+                                ("INVALID_HANDLE_VALUE", 0xFFFFFFFFFFFFFFFF, out),
+                                ("handle above 32 bits", (1 << 32) | h, out),
+                                ("stdout pseudo-handle", 1, out),
+                                ("NULL lpFileSize", h, 0),
+                                ("unmapped lpFileSize", h, 0x50000000),
+                                ("lpFileSize straddles end of stack", h, STACK_TOP - 4)):
+            e.uc.mem_write(out, b"\xAA" * 8)
+            rax, rdi, rsi, _ = e.call_stub("GetFileSizeEx", rcx=rcx, rdx=rdx)
+            self.assertEqual(rax, 0, label)
+            self.assertEqual((rdi, rsi), (0x1111, 0x2222), label)
+            self.assertEqual(bytes(e.uc.mem_read(out, 8)), b"\xAA" * 8, label)
+
+    def test_getfilesizeex_after_close_fails(self):
+        e = self.env(); h = self._open_hello(e)
+        rax, *_ = e.call_stub("CloseHandle", rcx=h)
+        self.assertEqual(rax, 1)
+        rax, *_ = e.call_stub("GetFileSizeEx", rcx=h, rdx=0x40007300)
+        self.assertEqual(rax, 0)
+
+    def test_getfilesizeex_stub_is_only_a_syscall_bridge(self):
+        # The stub must never store through lpFileSize itself (the kernel does, via copy_to_user).
+        e = self.env(); h = self._open_hello(e); e.k.syscalls.clear()
+        e.call_stub("GetFileSizeEx", rcx=h, rdx=0x40007300)
+        self.assertEqual([n for n, _ in e.k.syscalls], [SYS_GET_FILE_SIZE])
+
+    def test_stub_slots_do_not_overlap(self):
+        # Every non-zero byte run starting at a slot must end before the next slot.
+        slots = sorted(v for k, v in self.off.items() if k not in ("StubPageSize", "WriteConsoleA"))
+        for start, nxt in zip(slots, slots[1:] + [self.off["StubPageSize"]]):
+            self.assertTrue(any(self.stubs[start:nxt]), f"slot {start:#x} is empty")
 
     def test_readfile_at_eof_is_true_with_zero_bytes(self):
         e = self.env(files={"/HELLO.TXT": b""}); h = self._open_hello(e)

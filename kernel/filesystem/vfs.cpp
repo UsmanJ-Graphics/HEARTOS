@@ -662,6 +662,20 @@ namespace VFS
         return 0;
     }
 
+    int64_t file_size(Handle handle)
+    {
+        const uint64_t saved_flags = save_and_disable_interrupts();
+        const int handle_index = find_handle(handle);
+        if (handle_index < 0)
+        {
+            restore_interrupts(saved_flags);
+            return EBADF_VALUE;
+        }
+        const size_t size = files[handles[handle_index].file_index].size;
+        restore_interrupts(saved_flags);
+        return static_cast<int64_t>(size);
+    }
+
     int32_t close(Handle handle)
     {
         const uint64_t saved_flags = save_and_disable_interrupts();
@@ -757,7 +771,12 @@ namespace VFS
                                 &writer) == 0 && writer != 0;
         passed = passed && write(writer, expected, sizeof(expected)) ==
                                 static_cast<int64_t>(sizeof(expected));
+        passed = passed && file_size(writer) ==
+                                static_cast<int64_t>(sizeof(expected));
         passed = passed && seek(writer, 0) == 0;
+        /* Querying the size must not move the handle's position. */
+        passed = passed && file_size(writer) ==
+                                static_cast<int64_t>(sizeof(expected));
         passed = passed && read(writer, received, sizeof(received)) ==
                                 static_cast<int64_t>(sizeof(received));
         for (size_t index = 0; index < sizeof(expected); ++index)
@@ -777,11 +796,14 @@ namespace VFS
                                 EINVAL_VALUE;
         passed = passed && close(writer) == 0;
         passed = passed && read(writer, received, 1) == EBADF_VALUE;
+        passed = passed && file_size(writer) == EBADF_VALUE;
+        passed = passed && file_size(0) == EBADF_VALUE;
         passed = passed && close(reader) == 0;
 
         Handle truncate_handle = 0;
         passed = passed && open("/selftest.bin", READ | WRITE | TRUNCATE,
                                 &truncate_handle) == 0;
+        passed = passed && file_size(truncate_handle) == 0;
         passed = passed && read(truncate_handle, received, 1) == 0;
         passed = passed && close(truncate_handle) == 0;
 

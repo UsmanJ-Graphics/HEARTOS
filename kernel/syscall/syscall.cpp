@@ -807,6 +807,34 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         return 0;
     }
 
+    if (number == Syscall::GET_FILE_SIZE)
+    {
+        /* argument1 = descriptor, argument2 = user int64_t* destination.
+           The kernel performs the store so a bad user pointer becomes
+           -EFAULT instead of a ring-3 fault inside the Win64 stub. */
+        if (argument1 > UINT32_MAX)
+        {
+            number = EINVAL_VALUE;
+            return 0;
+        }
+        if (!argument2 || !Memory::Virtual::user_range_writable(
+                              argument2, sizeof(int64_t)))
+        {
+            number = EFAULT_VALUE;
+            return 0;
+        }
+        const int64_t size = Process::get_file_size(
+            static_cast<uint32_t>(argument1));
+        if (size < 0)
+        {
+            number = static_cast<uint64_t>(size);
+            return 0;
+        }
+        number = Memory::Virtual::copy_to_user(argument2, &size, sizeof(size))
+            ? 0 : EFAULT_VALUE;
+        return 0;
+    }
+
     if (number == Syscall::CLOSE_FILE)
     {
         if (argument1 > UINT32_MAX)

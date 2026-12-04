@@ -1,14 +1,35 @@
 #!/usr/bin/env python3
 """Build a PE32+ fixture for HeartOS's bounded memory and file APIs."""
 
+import argparse
 import pathlib
 import struct
-import sys
+
+# Default contents of /HELLO.TXT that MEMTEST.EXE checks. Keep this equal to the
+# HELLO.TXT that is placed on the boot/test disk, or pass --hello-file so the
+# expected size is taken from that exact file.
+DEFAULT_HELLO_TXT = b"HeartOS disk-backed FAT32 read works.\r\n" * 16
+HELLO_SEEK_OFFSET = 1        # SetFilePointer target
+HELLO_READ_LENGTH = 5        # ReadFile request after the seek
 
 
 def main() -> None:
-    if len(sys.argv) != 2:
-        raise SystemExit(f"usage: {sys.argv[0]} OUTPUT.EXE")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", metavar="OUTPUT.EXE")
+    parser.add_argument("--hello-file", type=pathlib.Path,
+                        help="the HELLO.TXT that ships on the disk image; its "
+                             "size and byte at offset 1 are baked into the "
+                             "fixture's checks")
+    args = parser.parse_args()
+    hello = (args.hello_file.read_bytes() if args.hello_file
+             else DEFAULT_HELLO_TXT)
+    if len(hello) < HELLO_SEEK_OFFSET + HELLO_READ_LENGTH:
+        raise SystemExit("HELLO.TXT must hold at least "
+                         f"{HELLO_SEEK_OFFSET + HELLO_READ_LENGTH} bytes")
+    if len(hello) > 0x7FFFFFFF:
+        raise SystemExit("HELLO.TXT size does not fit the imm32 size check")
+    expected_size = len(hello)
+    expected_byte = hello[HELLO_SEEK_OFFSET]
 
     output = bytearray(0x800)
     pe = 0x80
@@ -90,26 +111,37 @@ def main() -> None:
     emit(b"\x48\x85\xC0")                   # test handle
     branches["open_failed"] = emit(b"\x0F\x88\x00\x00\x00\x00")
     emit(b"\x48\x89\x44\x24\x40")         # save handle
+    # GetFileSizeEx(handle, &size) with size pre-filled to -1, so the check
+    # below proves the kernel stored all 64 bits of the LARGE_INTEGER.
+    emit(b"\x48\xC7\x44\x24\x48\xFF\xFF\xFF\xFF") # qword [rsp+48] = -1
     emit(b"\x48\x8B\x4C\x24\x40")         # rcx = handle
-    emit(b"\xBA\x01\x00\x00\x00")         # seek to byte offset 1
+    emit(b"\x48\x8D\x54\x24\x48")         # rdx = &LARGE_INTEGER
+    call_import("GetFileSizeEx")
+    emit(b"\x84\xC0")                       # test BOOL
+    branches["size_failed"] = emit(b"\x0F\x84\x00\x00\x00\x00")
+    emit(b"\x48\x81\x7C\x24\x48" +         # cmp qword [rsp+48], size
+         struct.pack("<I", expected_size))
+    branches["wrong_size"] = emit(b"\x0F\x85\x00\x00\x00\x00")
+    emit(b"\x48\x8B\x4C\x24\x40")         # rcx = handle
+    emit(b"\xBA" + struct.pack("<I", HELLO_SEEK_OFFSET))  # seek offset
     emit(b"\x45\x31\xC0")                   # high offset = NULL
     emit(b"\x45\x31\xC9")                   # FILE_BEGIN
     call_import("SetFilePointer")
-    emit(b"\x83\xF8\x01")                   # returned offset must be 1
+    emit(b"\x83\xF8" + bytes([HELLO_SEEK_OFFSET]))  # returned offset
     branches["seek_failed"] = emit(b"\x0F\x85\x00\x00\x00\x00")
     # This slot previously held a 64-bit heap pointer. Clear the whole Win64
     # stack argument; a dword store leaves its upper half nonzero.
     emit(b"\x48\xC7\x44\x24\x20\x00\x00\x00\x00") # lpOverlapped = NULL
     emit(b"\x48\x8B\x4C\x24\x40")         # rcx = handle
     emit(b"\x48\x8D\x54\x24\x28")         # rdx = local read buffer
-    emit(b"\x41\xB8\x05\x00\x00\x00")   # request five bytes
+    emit(b"\x41\xB8" + struct.pack("<I", HELLO_READ_LENGTH))  # request
     emit(b"\x4C\x8D\x4C\x24\x30")         # r9 = bytes-read output
     call_import("ReadFile")
     emit(b"\x84\xC0")                       # test BOOL
     branches["read_failed"] = emit(b"\x0F\x84\x00\x00\x00\x00")
-    emit(b"\x83\x7C\x24\x30\x05")         # got five bytes?
+    emit(b"\x83\x7C\x24\x30" + bytes([HELLO_READ_LENGTH]))  # full read?
     branches["short_read"] = emit(b"\x0F\x85\x00\x00\x00\x00")
-    emit(b"\x80\x7C\x24\x28\x65")         # first byte after seek is e?
+    emit(b"\x80\x7C\x24\x28" + bytes([expected_byte]))  # byte after seek
     branches["wrong_data"] = emit(b"\x0F\x85\x00\x00\x00\x00")
     emit(b"\x48\x8B\x4C\x24\x40")         # rcx = handle
     call_import("CloseHandle")
@@ -137,17 +169,26 @@ def main() -> None:
         "wrong_data": 7,
         "close_failed": 8,
         "seek_failed": 9,
+        "read_failed": 5,      # ReadFile BOOL was FALSE
+        "size_failed": 10,     # GetFileSizeEx returned FALSE
+        "wrong_size": 11,      # GetFileSizeEx size != len(HELLO.TXT)
     }
+    # Each failure path loads its exit code and jumps to one shared
+    # ExitProcess call, which keeps code and data inside the 0x200-byte .text.
     failure_offsets = {}
+    exit_jumps = []
     for label, exit_code in failure_codes.items():
         failure_offsets[label] = len(code)
-        emit(b"\xB9" + struct.pack("<I", exit_code))
-        call_import("ExitProcess")
-        emit(b"\x0F\x0B")
-    failure_offsets["read_failed"] = len(code)
-    emit(b"\xB9\x05\x00\x00\x00")         # ReadFile BOOL was FALSE
+        emit(b"\xB9" + struct.pack("<I", exit_code))   # mov ecx, exit_code
+        exit_jumps.append(emit(b"\xEB\x00"))            # jmp short .exit
+    shared_exit = len(code)
     call_import("ExitProcess")
     emit(b"\x0F\x0B")
+    for jump in exit_jumps:
+        displacement = shared_exit - (jump + 2)
+        if not -128 <= displacement <= 127:
+            raise SystemExit("MEMTEST.EXE failure jump out of rel8 range")
+        struct.pack_into("<b", code, jump + 1, displacement)
     message_rva = 0x1000 + len(code)
     code.extend(message)
     path_rva = 0x1000 + len(code)
@@ -168,8 +209,15 @@ def main() -> None:
 
     names = ("GetProcessHeap", "HeapAlloc", "HeapFree", "GetStdHandle",
              "CreateFileA", "ReadFile", "CloseHandle", "SetFilePointer",
-             "WriteFile", "ExitProcess")
-    iat_rvas = {name: 0x20A0 + index * 8
+             "WriteFile", "ExitProcess", "GetFileSizeEx")
+    ilt_rva, iat_rva, module_name_rva, first_name_rva = (
+        0x2040, 0x20A0, 0x21C0, 0x21D0)
+    # Each table holds one 8-byte thunk per import plus a null terminator.
+    if ilt_rva + (len(names) + 1) * 8 > iat_rva:
+        raise SystemExit("MEMTEST.EXE import lookup table overlaps the IAT")
+    if iat_rva + (len(names) + 1) * 8 > module_name_rva:
+        raise SystemExit("MEMTEST.EXE IAT overlaps the module name")
+    iat_rvas = {name: iat_rva + index * 8
                 for index, name in enumerate(names)}
     for name, instructions in iat_calls.items():
         for instruction in instructions:
@@ -178,28 +226,33 @@ def main() -> None:
 
     idata_file = 0x400
     struct.pack_into("<IIIII", output, idata_file,
-                     0x2040, 0, 0, 0x21C0, 0x20A0)
+                     ilt_rva, 0, 0, module_name_rva, iat_rva)
     name_rvas = {}
-    name_cursor = 0x21D0
+    name_cursor = first_name_rva
     for name in names:
         name_rvas[name] = name_cursor
         name_cursor += 2 + len(name) + 1
     for index, name in enumerate(names):
-        struct.pack_into("<Q", output, idata_file + 0x40 + index * 8,
-                         name_rvas[name])
-        struct.pack_into("<Q", output, idata_file + 0xA0 + index * 8,
+        struct.pack_into("<Q", output, idata_file + (ilt_rva - 0x2000) +
+                         index * 8, name_rvas[name])
+        struct.pack_into("<Q", output, idata_file + (iat_rva - 0x2000) +
+                         index * 8,
                          name_rvas[name])
         file_offset = idata_file + name_rvas[name] - 0x2000
         struct.pack_into("<H", output, file_offset, 0)
         output[file_offset + 2:file_offset + 2 + len(name) + 1] = (
             name.encode("ascii") + b"\0"
         )
-    output[idata_file + 0x1C0:idata_file + 0x1C0 + 13] = b"KERNEL32.dll\0"
+    if name_cursor > 0x2000 + 0x400:
+        raise SystemExit("MEMTEST.EXE import names exceed the .idata section")
+    module_at = idata_file + (module_name_rva - 0x2000)
+    output[module_at:module_at + 13] = b"KERNEL32.dll\0"
 
-    path = pathlib.Path(sys.argv[1])
+    path = pathlib.Path(args.output)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(output)
-    print(f"Created {path} ({len(output)} bytes).")
+    print(f"Created {path} ({len(output)} bytes, expects HELLO.TXT "
+          f"size {expected_size}).")
 
 
 if __name__ == "__main__":
