@@ -330,11 +330,12 @@ namespace WinAPI
             0x75, 0x08,                               // jnz .failure
             0xB8, 0x01, 0, 0, 0,                     // mov eax,TRUE
             0x5E, 0x5F, 0xC3,                         // pop rsi; pop rdi; ret
-            0x31, 0xC0,                               // .failure: xor eax,eax
+            0xE8, 0x5F, 0x02, 0, 0,                  // .failure: call errno mapper
+            0x31, 0xC0,                               // FALSE
             0x5E, 0x5F, 0xC3                          // pop rsi; pop rdi; ret
         };
-        static_assert(sizeof(get_file_size_ex) == 33,
-                      "GetFileSizeEx jump displacement assumes 33 bytes");
+        static_assert(sizeof(get_file_size_ex) == 38,
+                      "GetFileSizeEx failure helper displacement changed");
 
         /* GetFileAttributesA(path) returns NORMAL, DIRECTORY, or INVALID. */
         static const uint8_t get_file_attributes_a[] = {
@@ -429,8 +430,32 @@ namespace WinAPI
             0x48, 0x85, 0xC0,                         // test rax,rax
             0x78, 0x03,                               // js .failure
             0x5E, 0x5F, 0xC3,                         // pop rsi; pop rdi; ret
+            0xE8, 0x64, 0, 0, 0,                     // .failure: call errno mapper
             0xB8, 0xFF, 0xFF, 0xFF, 0xFF,           // .failure: INVALID_FILE_SIZE
             0x5E, 0x5F, 0xC3                          // pop rsi; pop rdi; ret
+        };
+
+        /* Convert file-size syscall errno values and store the Win32 error in
+           the current thread's last-error slot. */
+        static const uint8_t set_last_error_from_errno[] = {
+            0x57,                                     // preserve rdi
+            0xB9, 0x1F, 0, 0, 0,                     // default ERROR_GEN_FAILURE (31)
+            0x48, 0x83, 0xF8, 0xF7,                   // cmp rax,-EBADF (-9)
+            0x74, 0x0E,                               // je .invalid_handle
+            0x48, 0x83, 0xF8, 0xF2,                   // cmp rax,-EFAULT (-14)
+            0x74, 0x0F,                               // je .no_access
+            0x48, 0x83, 0xF8, 0xEA,                   // cmp rax,-EINVAL (-22)
+            0x74, 0x10,                               // je .invalid_parameter
+            0xEB, 0x13,                               // jmp .set_error
+            0xB9, 0x06, 0, 0, 0,                     // ERROR_INVALID_HANDLE
+            0xEB, 0x0C,                               // jmp .set_error
+            0xB9, 0xE6, 0x03, 0, 0,                  // ERROR_NOACCESS (998)
+            0xEB, 0x05,                               // jmp .set_error
+            0xB9, 0x57, 0, 0, 0,                     // ERROR_INVALID_PARAMETER (87)
+            0x89, 0xCF,                               // mov edi,ecx
+            0xB8, 0x30, 0, 0, 0,                     // mov eax,SET_LAST_ERROR (48)
+            0xCD, 0x80,                               // int 0x80
+            0x5F, 0xC3                                // pop rdi; ret
         };
 
         /* PE entrypoint return trampoline forwards EAX to ExitProcess. */
@@ -503,7 +528,11 @@ namespace WinAPI
                       SET_LAST_ERROR_OFFSET - GET_FILE_SIZE_OFFSET,
                       "stub overlap");
         static_assert(sizeof(set_last_error) <=
-                      STUB_PAGE_SIZE - SET_LAST_ERROR_OFFSET, "stub overlap");
+                      SET_LAST_ERROR_FROM_ERRNO_OFFSET - SET_LAST_ERROR_OFFSET,
+                      "stub overlap");
+        static_assert(sizeof(set_last_error_from_errno) <=
+                      STUB_PAGE_SIZE - SET_LAST_ERROR_FROM_ERRNO_OFFSET,
+                      "stub overlap");
 
         copy_code(page, EXIT_PROCESS_OFFSET, exit_process,
                   sizeof(exit_process));
@@ -549,6 +578,8 @@ namespace WinAPI
                   sizeof(get_file_size));
         copy_code(page, SET_LAST_ERROR_OFFSET, set_last_error,
                   sizeof(set_last_error));
+        copy_code(page, SET_LAST_ERROR_FROM_ERRNO_OFFSET,
+                  set_last_error_from_errno, sizeof(set_last_error_from_errno));
         copy_code(page, RETURN_TO_EXIT_OFFSET, return_to_exit,
                   sizeof(return_to_exit));
         return true;

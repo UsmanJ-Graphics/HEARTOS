@@ -32,7 +32,7 @@ def main() -> None:
     expected_byte = hello[HELLO_SEEK_OFFSET]
     expected_file_attributes = 0x80  # FILE_ATTRIBUTE_NORMAL
 
-    output = bytearray(0xA00)
+    output = bytearray(0xC00)
     pe = 0x80
     optional = pe + 24
     section_table = optional + 0xF0
@@ -44,7 +44,7 @@ def main() -> None:
                      0x8664, 2, 0, 0, 0, 0xF0, 0x0022)
     struct.pack_into("<H", output, optional, 0x20B)
     output[optional + 2] = 14
-    struct.pack_into("<I", output, optional + 4, 0x200)
+    struct.pack_into("<I", output, optional + 4, 0x600)
     struct.pack_into("<I", output, optional + 16, 0x1000)
     struct.pack_into("<I", output, optional + 20, 0x1000)
     struct.pack_into("<Q", output, optional + 24, 0x140000000)
@@ -64,9 +64,9 @@ def main() -> None:
                          virtual_size, rva, raw_size, raw_offset)
         struct.pack_into("<I", output, offset + 36, flags)
 
-    section(section_table, b".text", 0x400, 0x1000, 0x400, 0x200,
+    section(section_table, b".text", 0x600, 0x1000, 0x600, 0x200,
             0x60000020)
-    section(section_table + 40, b".idata", 0x400, 0x2000, 0x400, 0x600,
+    section(section_table + 40, b".idata", 0x400, 0x2000, 0x400, 0x800,
             0xC0000040)
 
     code = bytearray()
@@ -190,6 +190,29 @@ def main() -> None:
     branches["wrong_size_low"] = emit(b"\x0F\x85\x00\x00\x00\x00")
     emit(b"\x83\x7C\x24\x38\x00")         # high DWORD must be zero
     branches["wrong_size_high"] = emit(b"\x0F\x85\x00\x00\x00\x00")
+
+    # Failures set a mapped Win32 error without disturbing a prior value on
+    # success. Verify invalid-handle behavior for both size APIs.
+    emit(b"\xB9\xEF\xBE\xAD\xDE")           # seed a stale last-error value
+    call_import("SetLastError")
+    emit(b"\xB9\xFF\xFF\xFF\xFF")           # invalid handle
+    emit(b"\x31\xD2")                         # no high-word output
+    call_import("GetFileSize")
+    emit(b"\x83\xF8\xFF")                   # INVALID_FILE_SIZE
+    branches["get_file_size_bad_handle_result"] = emit(b"\x0F\x85\x00\x00\x00\x00")
+    call_import("GetLastError")
+    emit(b"\x83\xF8\x06")                   # ERROR_INVALID_HANDLE
+    branches["get_file_size_bad_handle_error"] = emit(b"\x0F\x85\x00\x00\x00\x00")
+
+    emit(b"\xB9\xEF\xBE\xAD\xDE")           # seed again
+    call_import("SetLastError")
+    emit(b"\xB9\xFF\xFF\xFF\xFF")           # invalid handle
+    emit(b"\x48\x8D\x54\x24\x48")         # valid size output pointer
+    call_import("GetFileSizeEx")
+    branches["get_file_size_ex_bad_handle_result"] = emit(b"\x0F\x85\x00\x00\x00\x00")
+    call_import("GetLastError")
+    emit(b"\x83\xF8\x06")                   # ERROR_INVALID_HANDLE
+    branches["get_file_size_ex_bad_handle_error"] = emit(b"\x0F\x85\x00\x00\x00\x00")
     emit(b"\x48\x8B\x4C\x24\x40")         # rcx = handle
     emit(b"\xBA" + struct.pack("<I", HELLO_SEEK_OFFSET))  # seek offset
     emit(b"\x45\x31\xC0")                   # high offset = NULL
@@ -234,7 +257,7 @@ def main() -> None:
     emit(b"\xB9\xF5\xFF\xFF\xFF")           # stdout handle request
     call_import("GetStdHandle")
     emit(b"\x48\x89\xC1")                     # rcx = stdout
-    message = b"Win64 thread-error/timing/file APIs passed.\r\n"
+    message = b"Win64 file-error/thread-error APIs passed.\r\n"
     lea_message = emit(b"\x48\x8D\x15\x00\x00\x00\x00")
     emit(b"\x41\xB8" + struct.pack("<I", len(message)))
     emit(b"\x4C\x8D\x4C\x24\x28")           # r9 = bytes written
@@ -269,6 +292,10 @@ def main() -> None:
         "wrong_size_high": 22, # optional high DWORD differs
         "last_error_mismatch": 23, # SetLastError/GetLastError round trip
         "last_error_clear_failed": 24, # zero last-error round trip
+        "get_file_size_bad_handle_result": 25,
+        "get_file_size_bad_handle_error": 26,
+        "get_file_size_ex_bad_handle_result": 27,
+        "get_file_size_ex_bad_handle_error": 28,
     }
     # Each failure path loads its exit code and jumps to one shared
     # ExitProcess call, which keeps code and data inside the 0x200-byte .text.
@@ -276,7 +303,7 @@ def main() -> None:
     exit_jumps = []
     for label, exit_code in failure_codes.items():
         failure_offsets[label] = len(code)
-        emit(b"\xB9" + struct.pack("<I", exit_code))   # mov ecx, exit_code
+        emit(b"\x6A" + bytes((exit_code,)) + b"\x59") # push imm8; pop rcx
         exit_jumps.append(emit(b"\xE9\x00\x00\x00\x00")) # jmp near .exit
     shared_exit = len(code)
     call_import("ExitProcess")
@@ -288,7 +315,7 @@ def main() -> None:
     code.extend(message)
     path_rva = 0x1000 + len(code)
     code.extend(b"/HELLO.TXT\0")
-    if len(code) > 0x400:
+    if len(code) > 0x600:
         raise SystemExit("MEMTEST.EXE code and data exceed the .text section")
 
     def patch_rel32(instruction: int, displacement_offset: int,
@@ -326,7 +353,7 @@ def main() -> None:
             patch_rel32(instruction, 2, 6, iat_rvas[name])
     output[0x200:0x200 + len(code)] = code
 
-    idata_file = 0x600
+    idata_file = 0x800
     struct.pack_into("<IIIII", output, idata_file,
                      ilt_rva, 0, 0, module_name_rva, iat_rva)
     name_rvas = {}

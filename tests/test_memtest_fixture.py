@@ -269,13 +269,13 @@ def _imports(pe):
     pe_off = struct.unpack_from("<I", pe, 0x3C)[0]
     opt = pe_off + 24
     imp_rva = struct.unpack_from("<I", pe, opt + 112 + 8)[0]
-    ilt, _, _, _, iat = struct.unpack_from("<IIIII", pe, 0x600 + (imp_rva - 0x2000))
+    ilt, _, _, _, iat = struct.unpack_from("<IIIII", pe, 0x800 + (imp_rva - 0x2000))
     result, i = [], 0
     while True:
-        thunk = struct.unpack_from("<Q", pe, 0x600 + (ilt - 0x2000) + i * 8)[0]
+        thunk = struct.unpack_from("<Q", pe, 0x800 + (ilt - 0x2000) + i * 8)[0]
         if not thunk:
             return result
-        name_off = 0x600 + (thunk - 0x2000) + 2
+        name_off = 0x800 + (thunk - 0x2000) + 2
         name = pe[name_off:pe.index(b"\0", name_off)].decode()
         result.append((iat + i * 8, name)); i += 1
 
@@ -290,8 +290,8 @@ class Env:
         uc = self.uc
         uc.mem_map(IMAGE_BASE, 0x3000, UC_PROT_ALL)            # image (loader sets finer perms)
         uc.mem_write(IMAGE_BASE, bytes(pe[:0x200]))
-        uc.mem_write(IMAGE_BASE + 0x1000, bytes(pe[0x200:0x600]))
-        uc.mem_write(IMAGE_BASE + 0x2000, bytes(pe[0x600:0xA00]))
+        uc.mem_write(IMAGE_BASE + 0x1000, bytes(pe[0x200:0x800]))
+        uc.mem_write(IMAGE_BASE + 0x2000, bytes(pe[0x800:0xC00]))
         uc.mem_map(STUB_PAGE, 0x1000, UC_PROT_ALL)
         uc.mem_write(STUB_PAGE, stubs)
         uc.mem_map(STACK_LOW, STACK_TOP - STACK_LOW, UC_PROT_READ | UC_PROT_WRITE)
@@ -365,7 +365,7 @@ class MemtestAndStubTests(unittest.TestCase):
     def test_memtest_exits_zero_and_prints_success(self):
         e = self.env()
         self.assertEqual(e.run_program(), ("exit", 0))
-        self.assertEqual(bytes(e.k.out), b"Win64 thread-error/timing/file APIs passed.\r\n")
+        self.assertEqual(bytes(e.k.out), b"Win64 file-error/thread-error APIs passed.\r\n")
 
     def test_regression_32bit_store_to_lpOverlapped_slot_gives_exit_5(self):
         """Re-create the original bug: lpOverlapped cleared with a DWORD store leaves the
@@ -382,7 +382,7 @@ class MemtestAndStubTests(unittest.TestCase):
     def test_fixture_stores_full_qword_null_for_lpOverlapped(self):
         # Static guard: exactly one 9-byte `mov qword [rsp+0x20], 0` precedes the ReadFile call
         # (the WriteFile call has the other one).
-        self.assertEqual(bytes(self.pe[0x200:0x600]).count(bytes.fromhex("48C744242000000000")), 2)
+        self.assertEqual(bytes(self.pe[0x200:0x800]).count(bytes.fromhex("48C744242000000000")), 2)
 
     # ---- ReadFile stub contract ---------------------------------------------------------
     def _open_hello(self, e):
@@ -525,6 +525,14 @@ class MemtestAndStubTests(unittest.TestCase):
         self.assertEqual(low, len(HELLO_TXT))
         low, *_ = e.call_stub("GetFileSize", rcx=h, rdx=0xDEADBEEF)
         self.assertEqual(low, 0xFFFFFFFF)
+        self.assertEqual(e.call_stub("GetLastError")[0], 998)
+
+    def test_getfilesize_failure_sets_thread_last_error(self):
+        e = self.env()
+        e.call_stub("SetLastError", rcx=0xDEADBEEF)
+        low, *_ = e.call_stub("GetFileSize", rcx=0xFFFFFFFF, rdx=0)
+        self.assertEqual(low, 0xFFFFFFFF)
+        self.assertEqual(e.call_stub("GetLastError")[0], 6)
 
     def test_last_error_round_trip_and_zero_clear(self):
         e = self.env()
@@ -558,6 +566,14 @@ class MemtestAndStubTests(unittest.TestCase):
         self.assertEqual(rax, 1)
         self.assertEqual(struct.unpack("<q", bytes(e.uc.mem_read(out, 8)))[0], len(HELLO_TXT))
         self.assertEqual((rdi, rsi), (0x1111, 0x2222), "Win64 nonvolatile rdi/rsi must be preserved")
+
+    def test_getfilesizeex_failure_sets_thread_last_error(self):
+        e = self.env()
+        e.call_stub("SetLastError", rcx=0xDEADBEEF)
+        result, *_ = e.call_stub("GetFileSizeEx", rcx=0xFFFFFFFF,
+                                 rdx=0x40007300)
+        self.assertEqual(result, 0)
+        self.assertEqual(e.call_stub("GetLastError")[0], 6)
 
     def test_getfilesizeex_does_not_move_file_position(self):
         e = self.env(); h = self._open_hello(e)
