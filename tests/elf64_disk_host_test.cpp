@@ -150,8 +150,26 @@ int main(int argc, char** argv)
         return 1;
     }
     Process::PE64::ImagePlan memory_plan{};
+    const char* memory_imports[] = {
+        "GetProcessHeap", "HeapAlloc", "HeapFree", "GetStdHandle",
+        "CreateFileA", "ReadFile", "CloseHandle", "SetFilePointer",
+        "SetFilePointerEx", "WriteFile", "ExitProcess", "GetFileSizeEx",
+        "GetFileAttributesA", "GetTickCount64", "GetFileType",
+        "GetCurrentProcessId", "GetCurrentProcess", "GetCurrentThreadId",
+        "Sleep", "GetFileSize", "GetLastError", "SetLastError",
+        "GetTickCount", "QueryPerformanceCounter",
+        "QueryPerformanceFrequency", "GetModuleHandleA",
+        "GetModuleHandleW", "GetModuleFileNameA", "GetModuleFileNameW",
+        "GetFileAttributesW", "GetCommandLineA", "GetCommandLineW",
+        "memcpy", "memmove", "memset", "memcmp", "strlen", "strcmp",
+        "strcpy", "malloc", "free"
+    };
+    constexpr size_t kernel_import_count = 32;
+    constexpr size_t total_memory_import_count =
+        sizeof(memory_imports) / sizeof(memory_imports[0]);
     if (!Process::PE64::inspect(image, image_size, &memory_plan) ||
-        memory_plan.import_count != 9 ||
+        memory_plan.import_count != total_memory_import_count ||
+        memory_plan.import_module_count != 2 ||
         !Process::PE64::materialize(image, image_size, &memory_plan,
                                     mapped_image, sizeof(mapped_image)) ||
         !Process::PE64::bind_imports(mapped_image, sizeof(mapped_image),
@@ -160,35 +178,26 @@ int main(int argc, char** argv)
         std::cerr << "MEMTEST.EXE imports failed PE validation or binding\n";
         return 1;
     }
-    const char* memory_imports[] = {
-        "GetProcessHeap", "HeapAlloc", "HeapFree", "GetStdHandle",
-        "CreateFileA", "ReadFile", "CloseHandle", "WriteFile",
-        "ExitProcess"
-    };
-    const uint32_t memory_stub_offsets[] = {
-        Process::WinAPI::GET_PROCESS_HEAP_OFFSET,
-        Process::WinAPI::HEAP_ALLOC_OFFSET,
-        Process::WinAPI::HEAP_FREE_OFFSET,
-        Process::WinAPI::GET_STD_HANDLE_OFFSET,
-        Process::WinAPI::CREATE_FILE_A_OFFSET,
-        Process::WinAPI::READ_FILE_OFFSET,
-        Process::WinAPI::CLOSE_HANDLE_OFFSET,
-        Process::WinAPI::WRITE_FILE_OFFSET,
-        Process::WinAPI::EXIT_PROCESS_OFFSET
-    };
-    for (size_t index = 0; index < 9; ++index)
+    for (size_t index = 0; index < total_memory_import_count; ++index)
     {
+        const Process::PE64::Import& import = memory_plan.imports[index];
+        const size_t expected_module = index < kernel_import_count ? 0 : 1;
+        uint64_t expected_address = 0;
         uint64_t bound_address = 0;
-        memcpy(&bound_address, mapped_image + 0x20A0 + index * sizeof(uint64_t),
+        memcpy(&bound_address, mapped_image + import.iat_rva,
                sizeof(bound_address));
-        if (strcmp(memory_plan.imports[index].name, memory_imports[index]) != 0 ||
-            bound_address != 0x140003000ULL + memory_stub_offsets[index])
+        if (strcmp(import.name, memory_imports[index]) != 0 ||
+            import.module_index != expected_module ||
+            !Process::WinAPI::resolve_import(
+                memory_plan.import_modules[import.module_index], import,
+                0x140003000ULL, &expected_address) ||
+            bound_address != expected_address)
         {
-            std::cerr << "MEMTEST.EXE import did not bind to expected KERNEL32 stub\n";
+            std::cerr << "MEMTEST.EXE import did not bind to its expected Win64 stub\n";
             return 1;
         }
     }
 
-    std::cout << "PASS: FAT32 VFS loads ELF and PE fixtures; console, memory, and read-only file APIs bind to the Win64 shim\n";
+    std::cout << "PASS: FAT32 VFS loads ELF and PE fixtures; console, CRT, command-line, timing, memory, and read-only file APIs bind to the Win64 shim\n";
     return 0;
 }
