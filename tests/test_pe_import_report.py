@@ -8,9 +8,11 @@ from contextlib import redirect_stdout
 
 from scripts.pe_import_report import (
     IMAGE_FILE_MACHINE_AMD64,
+    MAX_FILE_SIZE,
     PEFormatError,
     UnsupportedPE,
     parse_bytes,
+    parse_file,
     main,
 )
 
@@ -185,6 +187,48 @@ class PEImportReportTests(unittest.TestCase):
     def test_report_is_json_serializable(self):
         report = parse_bytes(build_pe([{"dll": "A.dll", "imports": []}]))
         self.assertIn('"status": "ok"', json.dumps(report))
+
+    def test_parse_file_memory_maps_executables_larger_than_old_limit(self):
+        import tempfile
+        from pathlib import Path
+
+        old_limit = 128 * 1024 * 1024
+        large_size = old_limit + 1
+        with tempfile.TemporaryDirectory() as temp_dir:
+            sample = Path(temp_dir) / "large.exe"
+            sample.write_bytes(build_pe([
+                {"dll": "KERNEL32.dll", "imports": [{"name": "ExitProcess"}]}
+            ]))
+            # Seeking creates a sparse tail on supported filesystems, so this
+            # exercises a large file without allocating a similarly large
+            # test fixture in RAM or consuming disk blocks for the zero tail.
+            with sample.open("r+b") as stream:
+                stream.seek(large_size - 1)
+                stream.write(b"\0")
+
+            report = parse_file(sample)
+
+        self.assertGreater(large_size, old_limit)
+        self.assertLessEqual(large_size, MAX_FILE_SIZE)
+        self.assertEqual(report["status"], "ok")
+        self.assertEqual(report["imports"][0]["imports"][0]["name"],
+                         "ExitProcess")
+
+    def test_parse_file_enforces_size_limit_before_mapping(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            sample = Path(temp_dir) / "oversized.exe"
+            sample.write_bytes(build_pe())
+            with sample.open("r+b") as stream:
+                stream.seek(2048)
+                stream.write(b"\0")
+
+            with patch("scripts.pe_import_report.MAX_FILE_SIZE", 1024):
+                with self.assertRaisesRegex(PEFormatError, "safety limit"):
+                    parse_file(sample)
 
 
 if __name__ == "__main__":

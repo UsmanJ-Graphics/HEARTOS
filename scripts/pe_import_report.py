@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import mmap
 import struct
 import sys
 from dataclasses import dataclass
@@ -21,7 +22,9 @@ from pathlib import Path
 from typing import Any
 
 
-MAX_FILE_SIZE = 128 * 1024 * 1024
+# Large desktop executables can contain substantial resources. Keep a strict
+# cap while mapping the file read-only instead of copying it into Python heap.
+MAX_FILE_SIZE = 1024 * 1024 * 1024
 MAX_SECTIONS = 96
 MAX_IMPORT_DESCRIPTORS = 4096
 MAX_THUNKS_PER_DLL = 65536
@@ -222,7 +225,7 @@ def machine_description(machine: int) -> str:
     return known.get(machine, f"machine 0x{machine:04X}")
 
 
-def parse_bytes(data: bytes) -> dict[str, Any]:
+def parse_bytes(data: bytes | bytearray | mmap.mmap) -> dict[str, Any]:
     """Parse a PE file into a JSON-ready import report."""
     if len(data) > MAX_FILE_SIZE:
         raise PEFormatError(f"file exceeds {MAX_FILE_SIZE}-byte safety limit")
@@ -314,11 +317,17 @@ def parse_file(path: Path) -> dict[str, Any]:
         raise
     if size > MAX_FILE_SIZE:
         raise PEFormatError(f"file exceeds {MAX_FILE_SIZE}-byte safety limit")
+    if size == 0:
+        return parse_bytes(b"")
     with path.open("rb") as stream:
-        data = stream.read(MAX_FILE_SIZE + 1)
-    if len(data) > MAX_FILE_SIZE:
-        raise PEFormatError(f"file exceeds {MAX_FILE_SIZE}-byte safety limit")
-    return parse_bytes(data)
+        # ACCESS_READ keeps the input untouched. mmap reserves virtual address
+        # space for the file but faults in only the header/import ranges that
+        # the bounded parser actually reads.
+        with mmap.mmap(stream.fileno(), length=size, access=mmap.ACCESS_READ) as data:
+            if len(data) > MAX_FILE_SIZE:
+                raise PEFormatError(
+                    f"file exceeds {MAX_FILE_SIZE}-byte safety limit")
+            return parse_bytes(data)
 
 
 def unsupported_report(error: UnsupportedPE) -> dict[str, Any]:
