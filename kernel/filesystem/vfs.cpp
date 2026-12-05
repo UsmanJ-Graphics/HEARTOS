@@ -658,7 +658,9 @@ namespace VFS
         }
 
         File& file = files[open_file.file_index];
-        const size_t available = file.size - open_file.position;
+        /* A seek may leave the cursor beyond EOF; that read returns no bytes. */
+        const size_t available = open_file.position < file.size
+            ? file.size - open_file.position : 0;
         const size_t count = length < available ? length : available;
         uint8_t* output = static_cast<uint8_t*>(buffer);
         for (size_t index = 0; index < count; ++index)
@@ -693,10 +695,19 @@ namespace VFS
             restore_interrupts(saved_flags);
             return EACCES_VALUE;
         }
-        if (length > MAX_FILE_SIZE - open_file.position)
+        /* Check position before subtraction; it may be beyond MAX_FILE_SIZE. */
+        if (open_file.position > MAX_FILE_SIZE ||
+            length > MAX_FILE_SIZE - open_file.position)
         {
             restore_interrupts(saved_flags);
             return ENOSPC_VALUE;
+        }
+        /* Do not expose stale arena bytes in the gap left by a seek. */
+        if (length && open_file.position > file.size)
+        {
+            for (size_t index = file.size; index < open_file.position; ++index)
+                file.bytes[index] = 0;
+            file.size = open_file.position;
         }
         const uint8_t* input = static_cast<const uint8_t*>(buffer);
         for (size_t index = 0; index < length; ++index)
@@ -710,27 +721,16 @@ namespace VFS
 
     int32_t seek(Handle handle, size_t offset)
     {
-        const uint64_t saved_flags = save_and_disable_interrupts();
-        const int handle_index = find_handle(handle);
-        if (handle_index < 0)
-        {
-            restore_interrupts(saved_flags);
-            return EBADF_VALUE;
-        }
-        File& file = files[handles[handle_index].file_index];
-        if (offset > file.size)
-        {
-            restore_interrupts(saved_flags);
+        if (offset > MAX_SEEK_POSITION)
             return EINVAL_VALUE;
-        }
-        handles[handle_index].position = offset;
-        restore_interrupts(saved_flags);
-        return 0;
+        const int64_t result = seek_from(
+            handle, static_cast<int64_t>(offset), SeekOrigin::Begin);
+        return result < 0 ? static_cast<int32_t>(result) : 0;
     }
 
     int64_t seek_from(Handle handle, int64_t offset, SeekOrigin origin)
     {
-        constexpr uint64_t MAX_POSITION = UINT32_MAX;
+        constexpr uint64_t MAX_POSITION = MAX_SEEK_POSITION;
         const uint64_t saved_flags = save_and_disable_interrupts();
         const int handle_index = find_handle(handle);
         if (handle_index < 0)
@@ -921,12 +921,68 @@ namespace VFS
                                 static_cast<int64_t>(sizeof(received));
         passed = passed && read(reader, received, 1) == 0;
         passed = passed && write(reader, expected, 1) == EACCES_VALUE;
-        passed = passed && seek(reader, sizeof(expected) + 1) == EINVAL_VALUE;
+        /* Seeking beyond EOF is valid; reads there return zero bytes. */
+        passed = passed && seek(reader, sizeof(expected) + 1) == 0;
+        passed = passed && read(reader, received, 1) == 0;
+        passed = passed && seek(reader, static_cast<size_t>(MAX_SEEK_POSITION) + 1) ==
+                                EINVAL_VALUE;
+        passed = passed && seek(reader, 0) == 0;
+
+        const int64_t expected_size = static_cast<int64_t>(sizeof(expected));
+        passed = passed && seek_from(reader, 2, SeekOrigin::Begin) == 2;
+        passed = passed && seek_from(reader, 1, SeekOrigin::Current) == 3;
+        passed = passed && seek_from(reader, -2, SeekOrigin::Current) == 1;
+        passed = passed && seek_from(reader, 0, SeekOrigin::Current) == 1;
+        passed = passed && seek_from(reader, -1, SeekOrigin::End) == expected_size - 1;
+        passed = passed && read(reader, received, sizeof(received)) == 1 &&
+                                received[0] == expected[sizeof(expected) - 1];
+        passed = passed && seek_from(reader, 0, SeekOrigin::End) == expected_size;
+        passed = passed && seek_from(reader, 3, SeekOrigin::End) == expected_size + 3;
+        passed = passed && read(reader, received, 1) == 0;
+        passed = passed && seek_from(reader, -expected_size - 3,
+                                     SeekOrigin::Current) == 0;
+        passed = passed && seek_from(reader, MAX_SEEK_POSITION,
+                                     SeekOrigin::Begin) == MAX_SEEK_POSITION;
+        passed = passed && read(reader, received, 1) == 0;
+        /* Failed seeks keep the position unchanged. */
+        passed = passed && seek_from(reader, 1, SeekOrigin::Current) == EINVAL_VALUE;
+        passed = passed && seek_from(reader, 1, SeekOrigin::Begin) == 1;
+        passed = passed && seek_from(reader, -2, SeekOrigin::Current) == EINVAL_VALUE;
+        passed = passed && seek_from(reader, -expected_size - 1,
+                                     SeekOrigin::End) == EINVAL_VALUE;
+        passed = passed && seek_from(reader, -1, SeekOrigin::Begin) == EINVAL_VALUE;
+        passed = passed && seek_from(reader, INT64_MAX,
+                                     SeekOrigin::End) == EINVAL_VALUE;
+        passed = passed && seek_from(reader, INT64_MIN,
+                                     SeekOrigin::Current) == EINVAL_VALUE;
+        passed = passed && seek_from(reader, 0,
+                    static_cast<SeekOrigin>(UINT32_MAX)) == EINVAL_VALUE;
+        passed = passed && seek_from(0, 0, SeekOrigin::Begin) == EBADF_VALUE;
+        passed = passed && read(reader, received, 1) == 1 &&
+                                received[0] == expected[1];
+        passed = passed && seek(reader, 0) == 0;
         passed = passed && open("/missing", READ, &reader) == ENOENT_VALUE;
         passed = passed && open("/bad/name", READ | CREATE, &reader) ==
                                 ENOENT_VALUE;
         passed = passed && open("/bad//name", READ | CREATE, &reader) ==
                                 EINVAL_VALUE;
+
+        /* Writing after a seek beyond EOF zero-fills the gap. */
+        Handle gap_handle = 0;
+        uint8_t gap[sizeof(expected) + 3] = {};
+        passed = passed && open("/gap.bin", READ | WRITE | CREATE, &gap_handle) == 0;
+        passed = passed && seek_from(gap_handle, 2, SeekOrigin::End) == 2;
+        passed = passed && write(gap_handle, expected, 1) == 1;
+        passed = passed && file_size(gap_handle) == 3;
+        passed = passed && seek(gap_handle, 0) == 0;
+        passed = passed && read(gap_handle, gap, 3) == 3;
+        passed = passed && gap[0] == 0 && gap[1] == 0 && gap[2] == expected[0];
+        passed = passed && seek_from(gap_handle, MAX_FILE_SIZE + 1,
+                                     SeekOrigin::Begin) ==
+                                static_cast<int64_t>(MAX_FILE_SIZE) + 1;
+        passed = passed && write(gap_handle, expected, 1) == ENOSPC_VALUE;
+        passed = passed && file_size(gap_handle) == 3;
+        passed = passed && close(gap_handle) == 0;
         passed = passed && close(writer) == 0;
         passed = passed && read(writer, received, 1) == EBADF_VALUE;
         passed = passed && file_size(writer) == EBADF_VALUE;

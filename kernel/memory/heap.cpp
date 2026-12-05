@@ -1,6 +1,8 @@
 #include "heap.hpp"
 
 #include "physical.hpp"
+#include "critical_section.hpp"
+#include "phys_access.hpp"
 
 #include <stdint.h>
 
@@ -52,7 +54,7 @@ namespace
             return nullptr;
 
         Arena* const arena = reinterpret_cast<Arena*>(
-            static_cast<uintptr_t>(page_address));
+            Memory::phys_to_ptr(page_address));
         arena->magic = ARENA_MAGIC;
         arena->previous = nullptr;
         arena->next = arena_list;
@@ -121,6 +123,7 @@ namespace Memory
     {
         bool initialize()
         {
+            IrqGuard irq_guard;
             if (heap_initialized)
                 return true;
             if (Physical::available_pages() == 0)
@@ -134,6 +137,7 @@ namespace Memory
 
         void* allocate(size_t size)
         {
+            IrqGuard irq_guard;
             if (!heap_initialized || size > MAX_ALLOCATION)
                 return nullptr;
             if (size == 0)
@@ -157,6 +161,7 @@ namespace Memory
 
         bool free(void* allocation)
         {
+            IrqGuard irq_guard;
             if (!allocation)
                 return true;
             if (!heap_initialized || allocation_count == 0)
@@ -219,7 +224,8 @@ namespace Memory
             {
                 unlink_arena(arena);
                 arena->magic = 0;
-                if (!Physical::free_page(page_address))
+                if (!Physical::free_page(ptr_to_phys(
+                        reinterpret_cast<const void*>(page_address))))
                 {
                     arena->magic = ARENA_MAGIC;
                     prepend_arena(arena);

@@ -36,7 +36,7 @@ UEFI_USB_IMAGE:=$(BUILD)/heartos-uefi-usb.img
 AHCI_TEST_DISK:=$(BUILD)/heartos-ahci-test.img
 AHCI_LAUNCHER_DISK:=$(BUILD)/heartos-launcher-test.img
 
-.PHONY: all bios uefi usb-image run run-vga run-uefi clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-pe64 test-winapi-compat test-shell-path test-elf64-disk test-valve-manager test-heart-state-machine test-heart-instincts test-heart-ai test-heart-ai-training train-heart-ai test-cpu-accounting test-reproducible-fixtures
+.PHONY: all bios uefi usb-image run run-vga run-uefi clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-pe64 test-winapi-compat test-vfs-seek test-memory test-shell-path test-elf64-disk test-valve-manager test-heart-state-machine test-heart-instincts test-heart-ai test-heart-ai-training train-heart-ai test-cpu-accounting test-reproducible-fixtures
 
 all: bios uefi
 
@@ -110,13 +110,13 @@ $(BUILD)/shell.o: kernel/core/shell.cpp kernel/core/shell.hpp kernel/drivers/key
 $(BUILD)/interrupts.o: kernel/interrupts/interrupts.cpp kernel/interrupts/interrupts.hpp kernel/drivers/serial.hpp kernel/drivers/keyboard.hpp kernel/drivers/mouse.hpp kernel/process/scheduler.hpp kernel/process/process.hpp kernel/memory/physical.hpp kernel/heart/instincts.hpp kernel/heart/state_machine.hpp kernel/telemetry/cpu_accounting.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/physical.o: kernel/memory/physical.cpp kernel/memory/physical.hpp include/heartos_boot.h | $(BUILD)
+$(BUILD)/physical.o: kernel/memory/physical.cpp kernel/memory/physical.hpp kernel/memory/critical_section.hpp kernel/memory/phys_access.hpp include/heartos_boot.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/heap.o: kernel/memory/heap.cpp kernel/memory/heap.hpp kernel/memory/physical.hpp | $(BUILD)
+$(BUILD)/heap.o: kernel/memory/heap.cpp kernel/memory/heap.hpp kernel/memory/physical.hpp kernel/memory/critical_section.hpp kernel/memory/phys_access.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/virtual.o: kernel/memory/virtual.cpp kernel/memory/virtual.hpp kernel/memory/physical.hpp | $(BUILD)
+$(BUILD)/virtual.o: kernel/memory/virtual.cpp kernel/memory/virtual.hpp kernel/memory/physical.hpp kernel/memory/critical_section.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/isr.o: kernel/interrupts/isr.asm | $(BUILD)
@@ -307,6 +307,20 @@ $(BUILD)/winapi_compat_host_test: tests/winapi_compat_host_test.cpp kernel/proce
 test-winapi-compat: $(BUILD)/winapi_compat_host_test
 	$(BUILD)/winapi_compat_host_test
 
+$(BUILD)/vfs_seek_host_test: tests/vfs_seek_host_test.cpp kernel/filesystem/vfs.cpp kernel/filesystem/vfs.hpp | $(BUILD)
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \
+		tests/vfs_seek_host_test.cpp kernel/filesystem/vfs.cpp -o $@
+
+test-vfs-seek: $(BUILD)/vfs_seek_host_test
+	$(BUILD)/vfs_seek_host_test
+
+$(BUILD)/memory_host_test: tests/memory_host_test.cpp kernel/memory/physical.cpp kernel/memory/heap.cpp kernel/memory/physical.hpp kernel/memory/heap.hpp kernel/memory/critical_section.hpp kernel/memory/phys_access.hpp | $(BUILD)
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \
+		tests/memory_host_test.cpp kernel/memory/physical.cpp kernel/memory/heap.cpp -o $@
+
+test-memory: $(BUILD)/memory_host_test
+	$(BUILD)/memory_host_test
+
 $(BUILD)/elf64_disk_host_test: tests/elf64_disk_host_test.cpp kernel/process/elf64.cpp kernel/process/pe64.cpp kernel/process/winapi_compat.cpp kernel/filesystem/fat32.cpp kernel/filesystem/vfs.cpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \
 		tests/elf64_disk_host_test.cpp kernel/process/elf64.cpp \
@@ -340,6 +354,8 @@ test:
 	$(MAKE) test-elf64
 	$(MAKE) test-pe64
 	$(MAKE) test-winapi-compat
+	$(MAKE) test-vfs-seek
+	$(MAKE) test-memory
 	$(MAKE) test-shell-path
 	$(MAKE) test-elf64-disk
 	$(MAKE) test-valve-manager

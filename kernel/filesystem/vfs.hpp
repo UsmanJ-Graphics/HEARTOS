@@ -10,6 +10,8 @@ namespace VFS
     constexpr size_t MAX_PATH_LENGTH = 31;
     constexpr size_t MAX_FILE_SIZE = 4096;
     constexpr size_t MAX_DIRECTORY_LIST_BYTES = 2048;
+    /* Reserve 0xFFFFFFFF as INVALID_SET_FILE_POINTER for the Win32 shim. */
+    constexpr uint32_t MAX_SEEK_POSITION = 0xFFFFFFFEu;
 
     enum OpenFlags : uint32_t
     {

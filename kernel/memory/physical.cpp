@@ -1,5 +1,8 @@
 #include "physical.hpp"
 
+#include "critical_section.hpp"
+#include "phys_access.hpp"
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -58,8 +61,7 @@ namespace
 
     static const uint8_t* memory_map_bytes(const HeartOSBootInfo* boot)
     {
-        return reinterpret_cast<const uint8_t*>(
-            static_cast<uintptr_t>(boot->memory_map));
+        return Memory::phys_to_ptr(boot->memory_map);
     }
 
     static const HeartOSMemoryMap* descriptor_at(
@@ -132,7 +134,7 @@ namespace
     static void zero_page(uint64_t page_address)
     {
         volatile uint64_t* words = reinterpret_cast<volatile uint64_t*>(
-            static_cast<uintptr_t>(page_address));
+            Memory::phys_to_ptr(page_address));
         for (size_t index = 0;
              index < Memory::Physical::PAGE_SIZE / sizeof(uint64_t);
              ++index)
@@ -148,6 +150,7 @@ namespace Memory
     {
         bool initialize(const HeartOSBootInfo* boot_info)
         {
+            IrqGuard irq_guard;
             allocator_initialized = false;
             active_boot_info = nullptr;
             free_page_count = 0;
@@ -248,6 +251,7 @@ namespace Memory
 
         uint64_t allocate_page()
         {
+            IrqGuard irq_guard;
             if (!allocator_initialized || free_page_count == 0)
                 return 0;
 
@@ -281,6 +285,7 @@ namespace Memory
 
         bool free_page(uint64_t physical_address)
         {
+            IrqGuard irq_guard;
             if (!allocator_initialized ||
                 physical_address < FIRST_MANAGED_ADDRESS ||
                 physical_address >= MAX_PHYSICAL_ADDRESS ||

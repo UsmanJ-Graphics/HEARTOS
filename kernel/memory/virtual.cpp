@@ -1,6 +1,7 @@
 #include "virtual.hpp"
 
 #include "physical.hpp"
+#include "critical_section.hpp"
 
 #include <stdint.h>
 
@@ -326,6 +327,7 @@ namespace Memory
                       uint64_t physical_address,
                       bool writable)
         {
+            Memory::IrqGuard irq_guard;
             if (!paging_initialized || !canonical(virtual_address) ||
                 (virtual_address & (PAGE_SIZE - 1)) != 0 ||
                 physical_address >= MAX_PHYSICAL_ADDRESS ||
@@ -398,6 +400,7 @@ namespace Memory
 
         bool unmap_page(uint64_t virtual_address)
         {
+            Memory::IrqGuard irq_guard;
             if (!paging_initialized || !canonical(virtual_address) ||
                 (virtual_address & (PAGE_SIZE - 1)) != 0)
             {
@@ -541,6 +544,7 @@ namespace Memory
 
         bool create_address_space(AddressSpace* address_space)
         {
+            Memory::IrqGuard irq_guard;
             if (!paging_initialized || !address_space)
                 return false;
             address_space->root_physical_address = 0;
@@ -588,6 +592,7 @@ namespace Memory
 
         bool activate_address_space(const AddressSpace* address_space)
         {
+            Memory::IrqGuard irq_guard;
             if (!paging_initialized || !address_space ||
                 !address_space->root_physical_address ||
                 address_space->root_physical_address >= MAX_PHYSICAL_ADDRESS ||
@@ -603,6 +608,7 @@ namespace Memory
 
         bool destroy_address_space(AddressSpace* address_space)
         {
+            Memory::IrqGuard irq_guard;
             if (!paging_initialized || !address_space ||
                 !address_space->root_physical_address)
             {
@@ -643,6 +649,7 @@ namespace Memory
                            uint64_t physical_address,
                            bool writable)
         {
+            Memory::IrqGuard irq_guard;
             if (!paging_initialized || !valid_address_space(address_space) ||
                 virtual_address < USER_MIN_ADDRESS ||
                 virtual_address >= USER_MAX_ADDRESS ||
@@ -714,6 +721,7 @@ namespace Memory
         bool unmap_user_page(AddressSpace* address_space,
                              uint64_t virtual_address)
         {
+            Memory::IrqGuard irq_guard;
             if (!paging_initialized || !valid_address_space(address_space) ||
                 virtual_address < USER_MIN_ADDRESS ||
                 virtual_address >= USER_MAX_ADDRESS ||
