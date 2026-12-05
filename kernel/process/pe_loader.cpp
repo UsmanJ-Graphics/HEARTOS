@@ -105,23 +105,6 @@ namespace
         return true;
     }
 
-    bool section_page_writable(uint64_t page_rva)
-    {
-        for (size_t i = 0; i < pe_plan.section_count; ++i)
-        {
-            const Process::PE64::Section& section = pe_plan.sections[i];
-            const uint32_t section_size = section.virtual_size > section.raw_size
-                ? section.virtual_size : section.raw_size;
-            if ((section.characteristics & 0x80000000u) != 0 &&
-                page_rva < static_cast<uint64_t>(section.virtual_address) +
-                               section_size &&
-                section.virtual_address < page_rva +
-                                               Memory::Virtual::PAGE_SIZE)
-                return true;
-        }
-        return false;
-    }
-
     bool iat_writable(uint64_t iat_rva)
     {
         for (size_t i = 0; i < pe_plan.section_count; ++i)
@@ -141,7 +124,7 @@ namespace
 
     bool map_owned_page(Memory::Virtual::AddressSpace* address_space,
                         size_t* owned_count, uint64_t virtual_address,
-                        bool writable)
+                        Memory::Virtual::UserPagePermissions permissions)
     {
         if (!owned_count || *owned_count >= PE_MAX_OWNED_PAGES)
             return false;
@@ -151,7 +134,7 @@ namespace
         OwnedPage& page = pe_owned_pages[(*owned_count)++];
         page = {virtual_address, physical, false};
         if (!Memory::Virtual::map_user_page(address_space, virtual_address,
-                                            physical, writable))
+                                            physical, permissions))
             return false;
         page.mapped = true;
         return true;
@@ -434,21 +417,25 @@ namespace PE64
         for (size_t i = 0; i < image_page_count; ++i)
         {
             const uint64_t page_rva = i * Memory::Virtual::PAGE_SIZE;
-            if (!map_owned_page(&address_space, &owned_count,
-                                image_base + page_rva,
-                                section_page_writable(page_rva)))
+            Memory::Virtual::UserPagePermissions permissions = 0;
+            if (!Process::PE64::page_permissions(
+                    &pe_plan, static_cast<uint32_t>(page_rva), &permissions) ||
+                !map_owned_page(&address_space, &owned_count,
+                                image_base + page_rva, permissions))
             {
                 release_image(&address_space, owned_count);
                 return launch_error("PE launcher could not map the image pages.");
             }
         }
-        if (!map_owned_page(&address_space, &owned_count, stub_base, false))
+        if (!map_owned_page(&address_space, &owned_count, stub_base,
+                            Memory::Virtual::USER_PAGE_READ_EXECUTE))
         {
             release_image(&address_space, owned_count);
             return launch_error("PE launcher could not map the KERNEL32 stub page.");
         }
         if (!map_owned_page(&address_space, &owned_count,
-                            command_line_page_base, false))
+                            command_line_page_base,
+                            Memory::Virtual::USER_PAGE_READ))
         {
             release_image(&address_space, owned_count);
             return launch_error("PE launcher could not map the command-line page.");
@@ -457,7 +444,7 @@ namespace PE64
         {
             if (!map_owned_page(&address_space, &owned_count,
                                 stack_base + i * Memory::Virtual::PAGE_SIZE,
-                                true))
+                                Memory::Virtual::USER_PAGE_READ_WRITE))
             {
                 release_image(&address_space, owned_count);
                 return launch_error("PE launcher could not map the Windows stack.");

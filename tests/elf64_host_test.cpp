@@ -109,6 +109,17 @@ namespace
 int main()
 {
     using Process::ELF64::Error;
+    Memory::Virtual::UserPagePermissions permissions = 0;
+    if (!Process::ELF64::page_permissions(5, &permissions) ||
+        permissions != Memory::Virtual::USER_PAGE_READ_EXECUTE ||
+        !Process::ELF64::page_permissions(6, &permissions) ||
+        permissions != Memory::Virtual::USER_PAGE_READ_WRITE ||
+        Process::ELF64::page_permissions(7, &permissions) ||
+        Process::ELF64::page_permissions(2, &permissions))
+    {
+        std::fputs("FAIL: derive ELF PT_LOAD permissions and reject W+X\n", stderr);
+        return 1;
+    }
     make_valid_image();
     if (!expect_valid("accept a valid static x86-64 load plan"))
         return 1;

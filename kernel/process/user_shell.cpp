@@ -20,6 +20,8 @@ namespace
     constexpr size_t MAX_USER_IMAGE_SIZE = 0x100000;
     constexpr size_t MAX_USER_IMAGE_PAGES =
         MAX_USER_IMAGE_SIZE / Memory::Virtual::PAGE_SIZE;
+    constexpr uint32_t SHELL_IMAGE_MAGIC = 0x534F4848u;
+    constexpr size_t SHELL_IMAGE_HEADER_SIZE = 24;
 
     static uint64_t image_pages[MAX_USER_IMAGE_PAGES];
     static bool shell_launched = false;
@@ -32,6 +34,14 @@ namespace
                 static_cast<uintptr_t>(physical_page));
         for (size_t index = 0; index < source_bytes; ++index)
             destination[index] = source[index];
+    }
+
+    static uint32_t read_u32(const uint8_t* bytes)
+    {
+        return static_cast<uint32_t>(bytes[0]) |
+            static_cast<uint32_t>(bytes[1]) << 8 |
+            static_cast<uint32_t>(bytes[2]) << 16 |
+            static_cast<uint32_t>(bytes[3]) << 24;
     }
 
     static void cleanup_image(Memory::Virtual::AddressSpace* space,
@@ -83,6 +93,25 @@ namespace UserShell
         }
 
         const size_t image_size = static_cast<size_t>(image_end - image_start);
+        const uint8_t* const image = _binary_user_shell_bin_start;
+        if (image_size < SHELL_IMAGE_HEADER_SIZE ||
+            read_u32(image) != SHELL_IMAGE_MAGIC || read_u32(image + 4) != 1)
+            return false;
+        const size_t code_start = read_u32(image + 8);
+        const size_t code_end = read_u32(image + 12);
+        const size_t code_page_end =
+            (code_end + Memory::Virtual::PAGE_SIZE - 1) &
+            ~(Memory::Virtual::PAGE_SIZE - 1);
+        const size_t writable_start = read_u32(image + 16);
+        const size_t declared_image_size = read_u32(image + 20);
+        if (declared_image_size != image_size ||
+            code_start < SHELL_IMAGE_HEADER_SIZE ||
+            code_start >= code_end || code_end > writable_start ||
+            writable_start >= image_size ||
+            (code_start & (Memory::Virtual::PAGE_SIZE - 1)) != 0 ||
+            (writable_start & (Memory::Virtual::PAGE_SIZE - 1)) != 0 ||
+            code_page_end > writable_start)
+            return false;
         const size_t page_count = (image_size +
             Memory::Virtual::PAGE_SIZE - 1) / Memory::Virtual::PAGE_SIZE;
         Memory::Virtual::AddressSpace space{};
@@ -92,7 +121,6 @@ namespace UserShell
         size_t mapped_pages = 0;
         uint64_t stack_pages[USER_STACK_PAGES]{};
         size_t mapped_stack_pages = 0;
-        const uint8_t* const image = _binary_user_shell_bin_start;
         for (; mapped_pages < page_count; ++mapped_pages)
         {
             image_pages[mapped_pages] = Memory::Physical::allocate_page();
@@ -106,10 +134,15 @@ namespace UserShell
                 ? remaining : Memory::Virtual::PAGE_SIZE;
             copy_page(image_pages[mapped_pages], image + offset, bytes);
 
-            /* The embedded shell is one flat segment with writable globals. */
+            const Memory::Virtual::UserPagePermissions permissions =
+                offset >= code_start && offset < code_page_end
+                        ? Memory::Virtual::USER_PAGE_READ_EXECUTE
+                        : offset >= writable_start
+                            ? Memory::Virtual::USER_PAGE_READ_WRITE
+                            : Memory::Virtual::USER_PAGE_READ;
             if (!Memory::Virtual::map_user_page(
                     &space, USER_IMAGE_BASE + offset,
-                    image_pages[mapped_pages], true))
+                    image_pages[mapped_pages], permissions))
             {
                 break;
             }
@@ -127,7 +160,8 @@ namespace UserShell
                         &space,
                         USER_STACK_BASE - mapped_stack_pages *
                                               Memory::Virtual::PAGE_SIZE,
-                        stack_pages[mapped_stack_pages], true))
+                        stack_pages[mapped_stack_pages],
+                        Memory::Virtual::USER_PAGE_READ_WRITE))
                 {
                     if (stack_pages[mapped_stack_pages])
                         Memory::Physical::free_page(
@@ -142,7 +176,7 @@ namespace UserShell
         const bool created = mapped_pages == page_count &&
             mapped_stack_pages == USER_STACK_PAGES &&
             Process::create_user_process(
-                &space, USER_IMAGE_BASE,
+                &space, USER_IMAGE_BASE + code_start,
                 USER_STACK_BASE + Memory::Virtual::PAGE_SIZE - 8,
                 &process_id, Process::UserProcessKind::InteractiveShell);
         if (!created)

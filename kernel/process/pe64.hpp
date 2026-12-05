@@ -2,6 +2,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "../memory/user_permissions.hpp"
 
 namespace Process
 {
@@ -102,5 +103,8 @@ namespace PE64
                         uint64_t load_base, uint64_t* relocated_value);
     bool bind_imports(uint8_t* mapped_image, size_t mapped_size,
                       const ImagePlan* plan, uint64_t stub_page);
+    /* Returns the effective permission union for one image page, rejecting W+X. */
+    bool page_permissions(const ImagePlan* plan, uint32_t page_rva,
+                          Memory::Virtual::UserPagePermissions* permissions);
 }
 }

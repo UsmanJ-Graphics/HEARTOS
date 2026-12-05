@@ -441,6 +441,36 @@ namespace PE64
         return true;
     }
 
+    bool page_permissions(const ImagePlan* plan, uint32_t page_rva,
+                          Memory::Virtual::UserPagePermissions* permissions)
+    {
+        constexpr uint32_t PAGE_SIZE = 0x1000;
+        if (!plan || !permissions || (page_rva & (PAGE_SIZE - 1)) != 0 ||
+            page_rva >= plan->image_size ||
+            PAGE_SIZE > plan->image_size - page_rva)
+            return false;
+        uint8_t result = Memory::Virtual::UserPageRead;
+        const uint64_t page_end = static_cast<uint64_t>(page_rva) + PAGE_SIZE;
+        for (size_t index = 0; index < plan->section_count; ++index)
+        {
+            const Section& section = plan->sections[index];
+            const uint32_t section_size = section.virtual_size > section.raw_size
+                ? section.virtual_size : section.raw_size;
+            const uint64_t section_end =
+                static_cast<uint64_t>(section.virtual_address) + section_size;
+            if (page_rva >= section_end || section.virtual_address >= page_end)
+                continue;
+            if (section.characteristics & IMAGE_SCN_MEM_WRITE)
+                result |= Memory::Virtual::UserPageWrite;
+            if (section.characteristics & IMAGE_SCN_MEM_EXECUTE)
+                result |= Memory::Virtual::UserPageExecute;
+        }
+        if (!Memory::Virtual::valid_user_page_permissions(result))
+            return false;
+        *permissions = result;
+        return true;
+    }
+
     bool materialize(const uint8_t* file, size_t file_size,
                      const ImagePlan* plan, uint8_t* mapped_image,
                      size_t mapped_capacity)

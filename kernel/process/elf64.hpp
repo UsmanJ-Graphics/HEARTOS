@@ -2,6 +2,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "../memory/user_permissions.hpp"
 
 namespace Process
 {
@@ -47,5 +48,7 @@ namespace ELF64
     /* Validates a deliberately small, static x86-64 ET_EXEC subset. */
     bool inspect(const uint8_t* image, size_t image_size, ImagePlan* plan,
                  Error* error = nullptr);
+    bool page_permissions(uint32_t segment_flags,
+                          Memory::Virtual::UserPagePermissions* permissions);
 }
 }

@@ -130,10 +130,12 @@ namespace Cpu
                                         &ignored_translation);
         const bool code_mapped = space_created && code_page &&
             initially_isolated && Memory::Virtual::map_user_page(
-                &test_space, USER_CODE_ADDRESS, code_page, false);
+                &test_space, USER_CODE_ADDRESS, code_page,
+                Memory::Virtual::USER_PAGE_READ_EXECUTE);
         const bool stack_mapped = space_created && stack_page &&
             Memory::Virtual::map_user_page(
-                &test_space, USER_STACK_ADDRESS, stack_page, true);
+                &test_space, USER_STACK_ADDRESS, stack_page,
+                Memory::Virtual::USER_PAGE_READ_WRITE);
 
         bool trap_valid = false;
         bool returned_to_kernel = false;

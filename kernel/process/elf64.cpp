@@ -52,6 +52,28 @@ namespace Process
 {
 namespace ELF64
 {
+    bool page_permissions(
+        uint32_t segment_flags,
+        Memory::Virtual::UserPagePermissions* permissions)
+    {
+        constexpr uint32_t PF_X_FLAG = 1;
+        constexpr uint32_t PF_W_FLAG = 2;
+        constexpr uint32_t PF_R_FLAG = 4;
+        if (!permissions || (segment_flags & ~(PF_R_FLAG | PF_W_FLAG |
+                                                PF_X_FLAG)) != 0 ||
+            (segment_flags & PF_R_FLAG) == 0)
+            return false;
+        uint8_t result = Memory::Virtual::UserPageRead;
+        if (segment_flags & PF_W_FLAG)
+            result |= Memory::Virtual::UserPageWrite;
+        if (segment_flags & PF_X_FLAG)
+            result |= Memory::Virtual::UserPageExecute;
+        if (!Memory::Virtual::valid_user_page_permissions(result))
+            return false;
+        *permissions = result;
+        return true;
+    }
+
     bool inspect(const uint8_t* image, size_t image_size, ImagePlan* plan,
                  Error* error)
     {

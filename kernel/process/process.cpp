@@ -416,11 +416,13 @@ namespace
 
         test_process->code_mapped = Memory::Virtual::map_user_page(
             &test_process->address_space, USER_CODE_ADDRESS,
-            test_process->code_page, false);
+            test_process->code_page,
+            Memory::Virtual::USER_PAGE_READ_EXECUTE);
         test_process->stack_mapped = test_process->code_mapped &&
             Memory::Virtual::map_user_page(
                 &test_process->address_space, USER_STACK_ADDRESS,
-                test_process->stack_page, true);
+                test_process->stack_page,
+                Memory::Virtual::USER_PAGE_READ_WRITE);
         test_process->created = test_process->stack_mapped &&
             Process::create_user_process(
                 &test_process->address_space, USER_CODE_ADDRESS,
@@ -661,10 +663,12 @@ namespace
 
         const bool code_mapped = user_space_created && code_page &&
             Memory::Virtual::map_user_page(&user_space, USER_CODE_ADDRESS,
-                                            code_page, false);
+                                            code_page,
+                                            Memory::Virtual::USER_PAGE_READ_EXECUTE);
         const bool stack_mapped = code_mapped && stack_page &&
             Memory::Virtual::map_user_page(&user_space, USER_STACK_ADDRESS,
-                                            stack_page, true);
+                                            stack_page,
+                                            Memory::Virtual::USER_PAGE_READ_WRITE);
         uint64_t user_process_id = 0;
         const bool user_created = stack_mapped &&
             Process::create_user_process(
@@ -1032,7 +1036,8 @@ namespace Process
         {
             const uint64_t physical = Memory::Physical::allocate_page();
             if (!physical || !Memory::Virtual::map_user_page(
-                    &space, base + mapped * PAGE_SIZE, physical, true))
+                    &space, base + mapped * PAGE_SIZE, physical,
+                    Memory::Virtual::USER_PAGE_READ_WRITE))
             {
                 if (physical)
                     Memory::Physical::free_page(physical);

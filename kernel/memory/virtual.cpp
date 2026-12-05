@@ -2,6 +2,7 @@
 
 #include "physical.hpp"
 #include "critical_section.hpp"
+#include "nx.hpp"
 
 #include <stdint.h>
 
@@ -10,6 +11,7 @@ namespace
     constexpr uint64_t PRESENT = 1ULL;
     constexpr uint64_t WRITABLE = 1ULL << 1;
     constexpr uint64_t USER_ACCESSIBLE = 1ULL << 2;
+    constexpr uint64_t NO_EXECUTE = 1ULL << 63;
     constexpr uint64_t LARGE_PAGE = 1ULL << 7;
     constexpr uint64_t OWNED_TABLE = 1ULL << 9;
     constexpr uint64_t ADDRESS_MASK = 0x000FFFFFFFFFF000ULL;
@@ -21,6 +23,50 @@ namespace
 
     uint64_t root_table_address = 0;
     bool paging_initialized = false;
+    bool nx_active = false;
+
+    static bool enable_cpu_nx()
+    {
+        uint32_t maximum_leaf = 0;
+        uint32_t ignored_b = 0;
+        uint32_t ignored_c = 0;
+        uint32_t ignored_d = 0;
+        __asm__ __volatile__("cpuid"
+            : "=a"(maximum_leaf), "=b"(ignored_b), "=c"(ignored_c),
+              "=d"(ignored_d)
+            : "a"(0x80000000u), "c"(0));
+        if (maximum_leaf < Memory::Virtual::CPUID_EXTENDED_FEATURES_LEAF)
+            return false;
+
+        uint32_t features_a = 0;
+        uint32_t features_b = 0;
+        uint32_t features_c = 0;
+        uint32_t features_d = 0;
+        __asm__ __volatile__("cpuid"
+            : "=a"(features_a), "=b"(features_b), "=c"(features_c),
+              "=d"(features_d)
+            : "a"(Memory::Virtual::CPUID_EXTENDED_FEATURES_LEAF), "c"(0));
+        (void)features_a;
+        (void)features_b;
+        (void)features_c;
+        if (!Memory::Virtual::cpu_reports_nx(maximum_leaf, features_d))
+            return false;
+
+        uint32_t efer_low = 0;
+        uint32_t efer_high = 0;
+        __asm__ __volatile__("rdmsr" : "=a"(efer_low), "=d"(efer_high)
+                             : "c"(static_cast<uint32_t>(
+                                 Memory::Virtual::EFER_MSR)));
+        uint64_t efer = static_cast<uint64_t>(efer_low) |
+                        (static_cast<uint64_t>(efer_high) << 32);
+        efer = Memory::Virtual::enable_nx_in_efer(efer);
+        __asm__ __volatile__("wrmsr" : : "c"(static_cast<uint32_t>(
+                                 Memory::Virtual::EFER_MSR)),
+                             "a"(static_cast<uint32_t>(efer)),
+                             "d"(static_cast<uint32_t>(efer >> 32))
+                             : "memory");
+        return Memory::Virtual::nx_is_enabled(efer);
+    }
 
     static uint64_t current_cr3()
     {
@@ -306,6 +352,13 @@ namespace Memory
     {
         bool initialize()
         {
+            nx_active = enable_cpu_nx();
+            if (!nx_active)
+            {
+                paging_initialized = false;
+                root_table_address = 0;
+                return false;
+            }
             const uint64_t root = current_cr3();
             if (root == 0 || root >= MAX_PHYSICAL_ADDRESS)
                 return false;
@@ -321,6 +374,11 @@ namespace Memory
                 return false;
             }
             return true;
+        }
+
+        bool nx_enabled()
+        {
+            return nx_active;
         }
 
         bool map_page(uint64_t virtual_address,
@@ -647,10 +705,12 @@ namespace Memory
         bool map_user_page(AddressSpace* address_space,
                            uint64_t virtual_address,
                            uint64_t physical_address,
-                           bool writable)
+                           UserPagePermissions permissions)
         {
             Memory::IrqGuard irq_guard;
-            if (!paging_initialized || !valid_address_space(address_space) ||
+            if (!paging_initialized || !nx_active ||
+                !valid_user_page_permissions(permissions) ||
+                !valid_address_space(address_space) ||
                 virtual_address < USER_MIN_ADDRESS ||
                 virtual_address >= USER_MAX_ADDRESS ||
                 !canonical(virtual_address) ||
@@ -711,7 +771,10 @@ namespace Memory
             }
 
             pt[pt_index] = physical_address | PRESENT | USER_ACCESSIBLE |
-                           (writable ? WRITABLE : 0);
+                (user_page_permission_has(permissions, UserPageWrite)
+                    ? WRITABLE : 0) |
+                (user_page_permission_has(permissions, UserPageExecute)
+                    ? 0 : NO_EXECUTE);
             root[0] |= USER_ACCESSIBLE | WRITABLE;
             if (current_cr3() == address_space->root_physical_address)
                 invalidate(virtual_address);
@@ -826,6 +889,52 @@ namespace Memory
             return true;
         }
 
+        bool user_page_permissions_in_address_space(
+            const AddressSpace* address_space, uint64_t virtual_address,
+            UserPagePermissions* permissions)
+        {
+            if (!permissions || !valid_address_space(address_space) ||
+                virtual_address < USER_MIN_ADDRESS ||
+                virtual_address >= USER_MAX_ADDRESS ||
+                !canonical(virtual_address))
+                return false;
+            const unsigned int pml4_index =
+                static_cast<unsigned int>((virtual_address >> 39) & 0x1FF);
+            const unsigned int pdpt_index =
+                static_cast<unsigned int>((virtual_address >> 30) & 0x1FF);
+            const unsigned int pd_index =
+                static_cast<unsigned int>((virtual_address >> 21) & 0x1FF);
+            const unsigned int pt_index =
+                static_cast<unsigned int>((virtual_address >> 12) & 0x1FF);
+            volatile uint64_t* const root =
+                table_at(address_space->root_physical_address);
+            const uint64_t pml4e = root[pml4_index];
+            if ((pml4e & (PRESENT | USER_ACCESSIBLE)) !=
+                (PRESENT | USER_ACCESSIBLE) || (pml4e & LARGE_PAGE))
+                return false;
+            volatile uint64_t* const pdpt = table_at(pml4e);
+            const uint64_t pdpte = pdpt[pdpt_index];
+            if ((pdpte & (PRESENT | USER_ACCESSIBLE)) !=
+                (PRESENT | USER_ACCESSIBLE) || (pdpte & LARGE_PAGE))
+                return false;
+            volatile uint64_t* const pd = table_at(pdpte);
+            const uint64_t pde = pd[pd_index];
+            if ((pde & (PRESENT | USER_ACCESSIBLE)) !=
+                (PRESENT | USER_ACCESSIBLE) || (pde & LARGE_PAGE))
+                return false;
+            volatile uint64_t* const pt = table_at(pde);
+            const uint64_t pte = pt[pt_index];
+            if ((pte & (PRESENT | USER_ACCESSIBLE)) !=
+                (PRESENT | USER_ACCESSIBLE))
+                return false;
+            *permissions = UserPageRead;
+            if (pte & WRITABLE)
+                *permissions |= UserPageWrite;
+            if (!(pte & NO_EXECUTE))
+                *permissions |= UserPageExecute;
+            return true;
+        }
+
         uint64_t active_root()
         {
             return current_cr3();
@@ -887,11 +996,16 @@ namespace Memory
                 !translate(test_virtual_address, &translated);
             const bool mapping_created = passed && test_page != 0 &&
                 kernel_initially_unmapped &&
-                map_user_page(&test_space, test_virtual_address, test_page, true);
+                map_user_page(&test_space, test_virtual_address, test_page,
+                              USER_PAGE_READ_WRITE);
+            UserPagePermissions actual_permissions = 0;
             const bool isolated_translation = mapping_created &&
                 translate_in_address_space(&test_space, test_virtual_address,
                                           &translated) && translated == test_page &&
-                !translate(test_virtual_address, &translated);
+                !translate(test_virtual_address, &translated) &&
+                user_page_permissions_in_address_space(
+                    &test_space, test_virtual_address, &actual_permissions) &&
+                actual_permissions == USER_PAGE_READ_WRITE;
 
             bool activated = false;
             if (isolated_translation && activate_address_space(&test_space))
@@ -919,7 +1033,7 @@ namespace Memory
                 : 0;
             const bool child_mapping_created = child_page != 0 &&
                 map_user_page(&child_space, test_virtual_address, child_page,
-                              true);
+                              USER_PAGE_READ_WRITE);
             uint64_t parent_translation = 0;
             uint64_t child_translation = 0;
             const bool child_mapping_isolated = child_mapping_created &&
@@ -930,6 +1044,24 @@ namespace Memory
                 parent_translation == test_page &&
                 child_translation == child_page &&
                 parent_translation != child_translation;
+
+            const bool invalid_wx_rejected = !map_user_page(
+                &child_space, test_virtual_address + PAGE_SIZE, child_page,
+                USER_PAGE_READ_WRITE | UserPageExecute);
+            const uint64_t executable_page = child_created
+                ? Memory::Physical::allocate_page()
+                : 0;
+            const bool executable_mapping_created = executable_page != 0 &&
+                map_user_page(&child_space, test_virtual_address + PAGE_SIZE,
+                              executable_page, USER_PAGE_READ_EXECUTE);
+            UserPagePermissions executable_permissions = 0;
+            const bool executable_flags_verified = executable_mapping_created &&
+                user_page_permissions_in_address_space(
+                    &child_space, test_virtual_address + PAGE_SIZE,
+                    &executable_permissions) &&
+                executable_permissions == USER_PAGE_READ_EXECUTE;
+            const bool executable_mapping_removed = executable_mapping_created &&
+                unmap_user_page(&child_space, test_virtual_address + PAGE_SIZE);
 
             const bool mapping_removed = mapping_created &&
                 unmap_user_page(&test_space, test_virtual_address) &&
@@ -952,11 +1084,15 @@ namespace Memory
                 Memory::Physical::free_page(test_page);
             const bool child_page_freed = child_page != 0 &&
                 Memory::Physical::free_page(child_page);
+            const bool executable_page_freed = executable_page != 0 &&
+                Memory::Physical::free_page(executable_page);
             return passed && kernel_initially_unmapped && mapping_created &&
                    isolated_translation && activated && child_created &&
-                   child_mapping_isolated && mapping_removed &&
+                   child_mapping_isolated && invalid_wx_rejected &&
+                   executable_flags_verified && executable_mapping_removed &&
+                   mapping_removed &&
                    space_destroyed && child_space_destroyed && page_freed &&
-                   child_page_freed &&
+                   child_page_freed && executable_page_freed &&
                    Memory::Physical::available_pages() == original_free_pages;
         }
     }

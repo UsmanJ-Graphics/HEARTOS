@@ -36,7 +36,7 @@ UEFI_USB_IMAGE:=$(BUILD)/heartos-uefi-usb.img
 AHCI_TEST_DISK:=$(BUILD)/heartos-ahci-test.img
 AHCI_LAUNCHER_DISK:=$(BUILD)/heartos-launcher-test.img
 
-.PHONY: all bios uefi usb-image run run-vga run-uefi clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-pe64 test-winapi-compat test-vfs-seek test-memory test-shell-path test-elf64-disk test-valve-manager test-heart-state-machine test-heart-instincts test-heart-ai test-heart-ai-training train-heart-ai test-cpu-accounting test-reproducible-fixtures
+.PHONY: all bios uefi usb-image run run-vga run-uefi clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-pe64 test-winapi-compat test-vfs-seek test-memory test-nx-permissions test-shell-path test-elf64-disk test-valve-manager test-heart-state-machine test-heart-instincts test-heart-ai test-heart-ai-training train-heart-ai test-cpu-accounting test-reproducible-fixtures
 
 all: bios uefi
 
@@ -116,7 +116,7 @@ $(BUILD)/physical.o: kernel/memory/physical.cpp kernel/memory/physical.hpp kerne
 $(BUILD)/heap.o: kernel/memory/heap.cpp kernel/memory/heap.hpp kernel/memory/physical.hpp kernel/memory/critical_section.hpp kernel/memory/phys_access.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/virtual.o: kernel/memory/virtual.cpp kernel/memory/virtual.hpp kernel/memory/physical.hpp kernel/memory/critical_section.hpp | $(BUILD)
+$(BUILD)/virtual.o: kernel/memory/virtual.cpp kernel/memory/virtual.hpp kernel/memory/user_permissions.hpp kernel/memory/nx.hpp kernel/memory/physical.hpp kernel/memory/critical_section.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/isr.o: kernel/interrupts/isr.asm | $(BUILD)
@@ -149,19 +149,19 @@ $(BUILD)/scheduler.o: kernel/process/scheduler.cpp kernel/process/scheduler.hpp 
 $(BUILD)/process.o: kernel/process/process.cpp kernel/process/process.hpp kernel/process/scheduler.hpp kernel/memory/virtual.hpp kernel/memory/physical.hpp kernel/cpu/user_mode.hpp kernel/interrupts/interrupts.hpp kernel/syscall/syscall.hpp kernel/core/logger.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp kernel/security/capabilities.hpp include/heartos_ipc.h include/heartos_syscall.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/elf64.o: kernel/process/elf64.cpp kernel/process/elf64.hpp | $(BUILD)
+$(BUILD)/elf64.o: kernel/process/elf64.cpp kernel/process/elf64.hpp kernel/memory/user_permissions.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/pe64.o: kernel/process/pe64.cpp kernel/process/pe64.hpp kernel/process/winapi_compat.hpp | $(BUILD)
+$(BUILD)/pe64.o: kernel/process/pe64.cpp kernel/process/pe64.hpp kernel/memory/user_permissions.hpp kernel/process/winapi_compat.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/winapi_compat.o: kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/pe64.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/pe_loader.o: kernel/process/pe_loader.cpp kernel/process/pe_loader.hpp kernel/process/pe64.hpp kernel/process/winapi_compat.hpp kernel/process/process.hpp kernel/filesystem/vfs.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp | $(BUILD)
+$(BUILD)/pe_loader.o: kernel/process/pe_loader.cpp kernel/process/pe_loader.hpp kernel/process/pe64.hpp kernel/process/winapi_compat.hpp kernel/process/process.hpp kernel/filesystem/vfs.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp kernel/memory/user_permissions.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/elf_loader.o: kernel/process/elf_loader.cpp kernel/process/elf_loader.hpp kernel/process/elf64.hpp kernel/process/process.hpp kernel/core/logger.hpp kernel/filesystem/vfs.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp include/heartos_syscall.h | $(BUILD)
+$(BUILD)/elf_loader.o: kernel/process/elf_loader.cpp kernel/process/elf_loader.hpp kernel/process/elf64.hpp kernel/process/process.hpp kernel/core/logger.hpp kernel/filesystem/vfs.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp kernel/memory/user_permissions.hpp include/heartos_syscall.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/valve_manager.o: kernel/security/valve_manager.cpp kernel/security/valve_manager.hpp kernel/security/capabilities.hpp | $(BUILD)
@@ -220,7 +220,7 @@ $(BUILD)/partition_table.o: kernel/filesystem/partition_table.cpp kernel/filesys
 $(BUILD)/fat32.o: kernel/filesystem/fat32.cpp kernel/filesystem/fat32.hpp kernel/filesystem/vfs.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/user_shell_loader.o: kernel/process/user_shell.cpp kernel/process/user_shell.hpp kernel/process/process.hpp kernel/core/logger.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp kernel/security/capabilities.hpp | $(BUILD)
+$(BUILD)/user_shell_loader.o: kernel/process/user_shell.cpp kernel/process/user_shell.hpp kernel/process/process.hpp kernel/core/logger.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp kernel/memory/user_permissions.hpp kernel/security/capabilities.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c kernel/process/user_shell.cpp -o $@
 
 $(BUILD)/HELLO.ELF: scripts/build_hello_elf.py | $(BUILD)
@@ -288,7 +288,7 @@ $(BUILD)/fat32_copy_host_test: tests/fat32_copy_host_test.cpp kernel/filesystem/
 test-fat32-copy: $(BUILD)/fat32_copy_host_test prepare-ahci-test-disk
 	$(BUILD)/fat32_copy_host_test $(AHCI_TEST_DISK)
 
-$(BUILD)/elf64_host_test: tests/elf64_host_test.cpp kernel/process/elf64.cpp kernel/process/elf64.hpp | $(BUILD)
+$(BUILD)/elf64_host_test: tests/elf64_host_test.cpp kernel/process/elf64.cpp kernel/process/elf64.hpp kernel/memory/user_permissions.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. \
 		tests/elf64_host_test.cpp kernel/process/elf64.cpp -o $@
 
@@ -320,6 +320,12 @@ $(BUILD)/memory_host_test: tests/memory_host_test.cpp kernel/memory/physical.cpp
 
 test-memory: $(BUILD)/memory_host_test
 	$(BUILD)/memory_host_test
+
+$(BUILD)/nx_permissions_host_test: tests/nx_permissions_host_test.cpp kernel/memory/nx.hpp kernel/memory/user_permissions.hpp | $(BUILD)
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. $< -o $@
+
+test-nx-permissions: $(BUILD)/nx_permissions_host_test
+	$(BUILD)/nx_permissions_host_test
 
 $(BUILD)/elf64_disk_host_test: tests/elf64_disk_host_test.cpp kernel/process/elf64.cpp kernel/process/pe64.cpp kernel/process/winapi_compat.cpp kernel/filesystem/fat32.cpp kernel/filesystem/vfs.cpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \
@@ -356,6 +362,7 @@ test:
 	$(MAKE) test-winapi-compat
 	$(MAKE) test-vfs-seek
 	$(MAKE) test-memory
+	$(MAKE) test-nx-permissions
 	$(MAKE) test-shell-path
 	$(MAKE) test-elf64-disk
 	$(MAKE) test-valve-manager

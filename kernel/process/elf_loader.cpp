@@ -23,7 +23,6 @@ namespace
         Process::ELF64::USER_IMAGE_BASE + 0x00200000ULL;
     constexpr uint64_t USER_STACK_TOP =
         USER_STACK_BASE + Memory::Virtual::PAGE_SIZE - 8;
-    constexpr uint32_t PF_W = 2;
 
     struct OwnedPage
     {
@@ -289,9 +288,15 @@ namespace ELF64
                     page_index * Memory::Virtual::PAGE_SIZE;
                 OwnedPage& owned = owned_pages[owned_count++];
                 owned = {virtual_address, physical, false};
+                Memory::Virtual::UserPagePermissions permissions = 0;
+                if (!Process::ELF64::page_permissions(
+                        segment.flags, &permissions))
+                {
+                    release_image(&address_space, owned_count);
+                    return launch_error("ELF segment has unsafe page permissions.");
+                }
                 if (!Memory::Virtual::map_user_page(
-                        &address_space, virtual_address, physical,
-                        (segment.flags & PF_W) != 0))
+                        &address_space, virtual_address, physical, permissions))
                 {
                     release_image(&address_space, owned_count);
                     return launch_error("ELF launcher could not map an image page.");
@@ -324,7 +329,8 @@ namespace ELF64
             OwnedPage& owned = owned_pages[owned_count++];
             owned = {virtual_address, physical, false};
             if (!Memory::Virtual::map_user_page(
-                    &address_space, virtual_address, physical, true))
+                    &address_space, virtual_address, physical,
+                    Memory::Virtual::USER_PAGE_READ_WRITE))
             {
                 release_image(&address_space, owned_count);
                 return launch_error("ELF launcher could not map a user stack page.");

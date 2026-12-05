@@ -2,6 +2,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "user_permissions.hpp"
 
 namespace Memory
 {
@@ -16,6 +17,7 @@ namespace Memory
 
         /* Operates on the active x86_64 page tables; maps 4 KiB pages only. */
         bool initialize();
+        bool nx_enabled();
         bool map_page(uint64_t virtual_address,
                       uint64_t physical_address,
                       bool writable);
@@ -35,7 +37,7 @@ namespace Memory
         bool map_user_page(AddressSpace* address_space,
                            uint64_t virtual_address,
                            uint64_t physical_address,
-                           bool writable);
+                           UserPagePermissions permissions);
         bool unmap_user_page(AddressSpace* address_space,
                              uint64_t virtual_address);
         bool translate_in_address_space(const AddressSpace* address_space,
@@ -44,6 +46,9 @@ namespace Memory
         bool translate_user_in_address_space(
             const AddressSpace* address_space, uint64_t virtual_address,
             uint64_t* physical_address, bool require_writable = false);
+        bool user_page_permissions_in_address_space(
+            const AddressSpace* address_space, uint64_t virtual_address,
+            UserPagePermissions* permissions);
         uint64_t active_root();
         bool address_space_self_test();
         bool user_mapping_self_test();

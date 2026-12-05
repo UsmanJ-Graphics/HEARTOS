@@ -20,15 +20,33 @@ table root by copying the kernel PML4 and cloning its low-address PDPT, switch
 CR3 to that root, and destroy the clone. Existing lower-level kernel mappings
 remain shared. User pages can be mapped above 4 GiB and below 512 GiB within
 the isolated PML4 entry, then unmapped. User mappings carry the x86 user
-permission bit while shared kernel mappings remain supervisor-only. This does
-not yet enforce NX/W^X permissions. The PE and ELF loaders use these address
-spaces for ring-3 processes. Boot-time tests check kernel identity mapping
-across a CR3 switch, user-page visibility only in the cloned address space,
-mapped-memory aliasing, and page reclamation.
+permission bit while shared kernel mappings remain supervisor-only. User-page
+permissions enforce read/write/execute policy with x86 NX. Initialization
+checks CPUID extended leaf `0x80000001`, EDX bit 20, then sets EFER.NXE only
+when the CPU advertises NX. If NX is unavailable, virtual-memory initialization
+fails and user mappings/process launches are refused; writable user data is
+never silently left executable. User permissions require read access; the PTE
+writable bit controls writes and NX is set for every non-executable page.
+Writable+executable permission requests are rejected. The PE loader derives
+permissions from section characteristics and rejects a page-level W+X union,
+including section-boundary conflicts. The ELF loader uses each PT_LOAD's flags;
+its parser rejects W+X segments and page-overlapping loads. Stacks, user heaps
+and ordinary writable data are RW/NX. Image bytes, imports, and relocations are
+copied through kernel physical aliases while user PTEs already have their final
+permissions, before the process enters ring 3. The embedded shell has a
+linker-generated layout header so code, read-only data, and writable data
+occupy distinct page ranges.
+
+Boot-time tests query actual user PTEs and verify writable data is NX, code is
+executable and read-only, W+X requests fail, and kernel mappings remain
+supervisor-only. The `test-nx-permissions` host test covers permission
+validation and NX capability/EFER bit logic; PE and ELF host tests cover their
+loader permission plans.
 
 Host tests (`make test-memory`) run the real allocator and heap on a simulated
 16 MiB of RAM (`phys_access.hpp` translates physical addresses) with
 exhaustion, reuse, double-free, invalid-free, coalescing, randomized-model, and
 critical-section-balance checks. Paging code is covered by the boot self-tests,
-not the host tests. Still open: NX/W^X page policy, SMP locking, and
-general-purpose virtual-memory management.
+not the host tests. Still open: SMP locking and general-purpose virtual-memory
+management. The IRQ guard is single-CPU protection only and does not provide
+SMP safety.

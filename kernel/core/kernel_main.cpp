@@ -338,6 +338,10 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                     const uint64_t virtual_initial_pages =
                         Memory::Physical::available_pages();
                     bool virtual_test_passed = Memory::Virtual::initialize();
+                    if (Memory::Virtual::nx_enabled())
+                        Log::info("CPU NX supported; EFER.NXE enabled.");
+                    else
+                        Log::error("CPU NX unavailable; user mappings are disabled.");
                     uint64_t previous_mapping = 0;
                     const bool test_address_was_unmapped =
                         !Memory::Virtual::translate(test_virtual_address,
@@ -409,7 +413,7 @@ extern "C" void kmain(HeartOSBootInfo* boot)
         const bool user_mapping_test_passed = address_space_test_passed &&
             Memory::Virtual::user_mapping_self_test();
         if (user_mapping_test_passed)
-            Log::info("User-page mapping isolation self-test passed.");
+            Log::info("User-page isolation and NX/W^X permission self-test passed.");
         else
             Log::error("User-page mapping isolation self-test failed.");
 

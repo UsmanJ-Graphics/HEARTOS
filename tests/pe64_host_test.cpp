@@ -136,6 +136,27 @@ int main()
         std::fputs("FAIL: inspect valid PE32+ x86-64 image\n", stderr);
         return 1;
     }
+    Memory::Virtual::UserPagePermissions page_permissions = 0;
+    if (!Process::PE64::page_permissions(&plan, 0, &page_permissions) ||
+        page_permissions != Memory::Virtual::USER_PAGE_READ ||
+        !Process::PE64::page_permissions(&plan, 0x1000, &page_permissions) ||
+        page_permissions != Memory::Virtual::USER_PAGE_READ_EXECUTE ||
+        !Process::PE64::page_permissions(&plan, 0x2000, &page_permissions) ||
+        page_permissions != Memory::Virtual::USER_PAGE_READ_WRITE ||
+        Process::PE64::page_permissions(&plan, 0x3000, &page_permissions))
+    {
+        std::fputs("FAIL: derive safe PE header/code/data page permissions\n", stderr);
+        return 1;
+    }
+    Process::PE64::ImagePlan overlapping_page_plan = plan;
+    overlapping_page_plan.sections[1].virtual_address = 0x1800;
+    if (Process::PE64::page_permissions(&overlapping_page_plan, 0x1000,
+                                       &page_permissions))
+    {
+        std::fputs("FAIL: reject a PE page whose overlapping sections create W+X\n",
+                   stderr);
+        return 1;
+    }
 
     make_relocated_image();
     if (!Process::PE64::inspect(image, sizeof(image), &plan, &error) ||
