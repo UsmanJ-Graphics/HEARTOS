@@ -29,6 +29,7 @@ namespace
     uint32_t next_search_frame = static_cast<uint32_t>(
         FIRST_MANAGED_ADDRESS / Memory::Physical::PAGE_SIZE);
     bool allocator_initialized = false;
+    Memory::IrqSpinLock allocator_lock;
 
     static bool overlaps(uint64_t page_address, uint64_t base, uint64_t size)
     {
@@ -150,7 +151,7 @@ namespace Memory
     {
         bool initialize(const HeartOSBootInfo* boot_info)
         {
-            IrqGuard irq_guard;
+            IrqSpinLockGuard lock_guard(allocator_lock);
             allocator_initialized = false;
             active_boot_info = nullptr;
             free_page_count = 0;
@@ -251,7 +252,7 @@ namespace Memory
 
         uint64_t allocate_page()
         {
-            IrqGuard irq_guard;
+            IrqSpinLockGuard lock_guard(allocator_lock);
             if (!allocator_initialized || free_page_count == 0)
                 return 0;
 
@@ -285,7 +286,7 @@ namespace Memory
 
         bool free_page(uint64_t physical_address)
         {
-            IrqGuard irq_guard;
+            IrqSpinLockGuard lock_guard(allocator_lock);
             if (!allocator_initialized ||
                 physical_address < FIRST_MANAGED_ADDRESS ||
                 physical_address >= MAX_PHYSICAL_ADDRESS ||
@@ -309,11 +310,13 @@ namespace Memory
 
         uint64_t available_pages()
         {
+            IrqSpinLockGuard lock_guard(allocator_lock);
             return allocator_initialized ? free_page_count : 0;
         }
 
         uint64_t total_pages()
         {
+            IrqSpinLockGuard lock_guard(allocator_lock);
             return allocator_initialized ? managed_page_count : 0;
         }
     }

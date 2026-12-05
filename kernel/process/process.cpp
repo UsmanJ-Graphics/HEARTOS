@@ -3,6 +3,7 @@
 #include "scheduler.hpp"
 #include "../memory/virtual.hpp"
 #include "../memory/physical.hpp"
+#include "../memory/critical_section.hpp"
 #include "../cpu/user_mode.hpp"
 #include "../interrupts/interrupts.hpp"
 #include "../syscall/syscall.hpp"
@@ -147,6 +148,7 @@ namespace
     ProcessControlBlock processes[Process::MAX_PROCESSES];
     uint64_t next_process_id = 1;
     bool process_table_initialized = false;
+    Memory::IrqSpinLock user_memory_lock;
 
     static uint64_t save_and_disable_interrupts()
     {
@@ -195,14 +197,20 @@ namespace
             allocation->page_count == 0)
             return false;
 
+        /* Sparse anonymous regions have pages that have never faulted in. */
         for (uint32_t page = 0; page < allocation->page_count; ++page)
         {
-            uint64_t ignored_physical = 0;
-            if (!Memory::Virtual::translate_user_in_address_space(
+            uint64_t physical = 0;
+            if (Memory::Virtual::translate_user_in_address_space(
                     space, allocation->base +
                         static_cast<uint64_t>(page) *
                             Memory::Virtual::PAGE_SIZE,
-                    &ignored_physical, true))
+                    &physical, false) &&
+                !Memory::Virtual::translate_user_in_address_space(
+                    space, allocation->base +
+                        static_cast<uint64_t>(page) *
+                            Memory::Virtual::PAGE_SIZE,
+                    nullptr, true))
                 return false;
         }
         for (uint32_t page = 0; page < allocation->page_count; ++page)
@@ -211,8 +219,9 @@ namespace
                 static_cast<uint64_t>(page) * Memory::Virtual::PAGE_SIZE;
             uint64_t physical = 0;
             if (!Memory::Virtual::translate_user_in_address_space(
-                    space, address, &physical, true) ||
-                !Memory::Virtual::unmap_user_page(space, address) ||
+                    space, address, &physical, false))
+                continue;
+            if (!Memory::Virtual::unmap_user_page(space, address) ||
                 !Memory::Physical::free_page(physical &
                     ~(Memory::Virtual::PAGE_SIZE - 1)))
                 return false;
@@ -223,6 +232,7 @@ namespace
 
     static bool release_process_user_allocations(ProcessControlBlock* process)
     {
+        Memory::IrqSpinLockGuard lock_guard(user_memory_lock);
         if (!process || !process->address_space_root)
             return false;
         Memory::Virtual::AddressSpace space = {
@@ -1051,7 +1061,7 @@ namespace Process
             size > SIZE_MAX - (PAGE_SIZE - 1))
             return 0;
         const size_t page_count = (size + PAGE_SIZE - 1) / PAGE_SIZE;
-        const uint64_t flags = save_and_disable_interrupts();
+        Memory::IrqSpinLockGuard lock_guard(user_memory_lock);
         ProcessControlBlock* const process = find_process(
             Scheduler::current_process_id());
         if (!process || !process->user_mode ||
@@ -1061,7 +1071,6 @@ namespace Process
                 process->address_space_root ||
             page_count > USER_HEAP_MAX_PAGES)
         {
-            restore_interrupts(flags);
             return 0;
         }
 
@@ -1076,7 +1085,6 @@ namespace Process
         }
         if (!allocation)
         {
-            restore_interrupts(flags);
             return 0;
         }
 
@@ -1087,14 +1095,34 @@ namespace Process
         for (size_t candidate = 0;
              candidate + page_count <= USER_HEAP_MAX_PAGES; ++candidate)
         {
+            const uint64_t candidate_base = USER_HEAP_BASE + candidate * PAGE_SIZE;
+            const uint64_t candidate_end = candidate_base + page_count * PAGE_SIZE;
+            bool overlaps_reservation = false;
+            for (size_t existing_index = 0;
+                 existing_index < MAX_USER_ALLOCATIONS; ++existing_index)
+            {
+                const UserAllocation& existing =
+                    process->user_allocations[existing_index];
+                if (!existing.used)
+                    continue;
+                const uint64_t existing_end = existing.base +
+                    static_cast<uint64_t>(existing.page_count) * PAGE_SIZE;
+                if (candidate_base < existing_end && existing.base < candidate_end)
+                {
+                    overlaps_reservation = true;
+                    break;
+                }
+            }
+            if (overlaps_reservation)
+                continue;
             size_t page = 0;
             while (page < page_count)
             {
                 uint64_t ignored_physical = 0;
                 const uint64_t address = USER_HEAP_BASE +
                     (candidate + page) * PAGE_SIZE;
-                if (Memory::Virtual::translate_user_in_address_space(
-                        &space, address, &ignored_physical, false))
+                if (Memory::Virtual::translate_in_address_space(
+                        &space, address, &ignored_physical))
                     break;
                 ++page;
             }
@@ -1107,43 +1135,11 @@ namespace Process
         }
         if (first_page == USER_HEAP_MAX_PAGES)
         {
-            restore_interrupts(flags);
             return 0;
         }
 
         const uint64_t base = USER_HEAP_BASE + first_page * PAGE_SIZE;
-        size_t mapped = 0;
-        for (; mapped < page_count; ++mapped)
-        {
-            const uint64_t physical = Memory::Physical::allocate_page();
-            if (!physical || !Memory::Virtual::map_user_page(
-                    &space, base + mapped * PAGE_SIZE, physical,
-                    Memory::Virtual::USER_PAGE_READ_WRITE))
-            {
-                if (physical)
-                    Memory::Physical::free_page(physical);
-                break;
-            }
-        }
-        if (mapped != page_count)
-        {
-            while (mapped != 0)
-            {
-                --mapped;
-                const uint64_t address = base + mapped * PAGE_SIZE;
-                uint64_t physical = 0;
-                if (Memory::Virtual::translate_user_in_address_space(
-                        &space, address, &physical, true) &&
-                    Memory::Virtual::unmap_user_page(&space, address))
-                    Memory::Physical::free_page(
-                        physical & ~(PAGE_SIZE - 1));
-            }
-            restore_interrupts(flags);
-            return 0;
-        }
-
         *allocation = {base, static_cast<uint32_t>(page_count), true};
-        restore_interrupts(flags);
         return base;
     }
 
@@ -1151,7 +1147,7 @@ namespace Process
     {
         if (!process_table_initialized || base == 0)
             return false;
-        const uint64_t flags = save_and_disable_interrupts();
+        Memory::IrqSpinLockGuard lock_guard(user_memory_lock);
         ProcessControlBlock* const process = find_process(
             Scheduler::current_process_id());
         if (!process || !process->user_mode ||
@@ -1159,7 +1155,6 @@ namespace Process
             process->state == State::Exited ||
             Memory::Virtual::active_root() != process->address_space_root)
         {
-            restore_interrupts(flags);
             return false;
         }
         Memory::Virtual::AddressSpace space = {
@@ -1172,11 +1167,69 @@ namespace Process
             {
                 const bool released = release_user_allocation(&space,
                                                                &allocation);
-                restore_interrupts(flags);
                 return released;
             }
         }
-        restore_interrupts(flags);
+        return false;
+    }
+
+    bool resolve_user_memory_fault(uint64_t address, uint64_t error_code)
+    {
+        /* x86 #PF: only non-present user data reads/writes are demand-zero.
+           Protection, reserved-bit, and instruction-fetch faults stay fatal. */
+        constexpr uint64_t PF_PRESENT = 1ULL << 0;
+        constexpr uint64_t PF_USER = 1ULL << 2;
+        constexpr uint64_t PF_RESERVED = 1ULL << 3;
+        constexpr uint64_t PF_INSTRUCTION = 1ULL << 4;
+        if (!process_table_initialized || (error_code & PF_PRESENT) ||
+            !(error_code & PF_USER) ||
+            (error_code & (PF_RESERVED | PF_INSTRUCTION)))
+            return false;
+
+        const uint64_t page_address = address &
+            ~(Memory::Virtual::PAGE_SIZE - 1);
+        Memory::IrqSpinLockGuard lock_guard(user_memory_lock);
+        ProcessControlBlock* const process = find_process(
+            Scheduler::current_process_id());
+        if (!process || !process->user_mode ||
+            !process->untrusted_application ||
+            process->state == State::Exited ||
+            Memory::Virtual::active_root() != process->address_space_root)
+            return false;
+
+        bool reserved = false;
+        for (size_t index = 0; index < MAX_USER_ALLOCATIONS; ++index)
+        {
+            const UserAllocation& allocation = process->user_allocations[index];
+            if (!allocation.used)
+                continue;
+            const uint64_t bytes =
+                static_cast<uint64_t>(allocation.page_count) *
+                Memory::Virtual::PAGE_SIZE;
+            if (address >= allocation.base && address - allocation.base < bytes)
+            {
+                reserved = true;
+                break;
+            }
+        }
+        if (!reserved)
+            return false;
+
+        Memory::Virtual::AddressSpace space = {
+            process->address_space_root
+        };
+        uint64_t ignored = 0;
+        if (Memory::Virtual::translate_user_in_address_space(
+                &space, page_address, &ignored, false))
+            return false;
+
+        const uint64_t physical = Memory::Physical::allocate_page();
+        if (!physical)
+            return false;
+        if (Memory::Virtual::map_user_page(&space, page_address, physical,
+                Memory::Virtual::USER_PAGE_READ_WRITE))
+            return true;
+        Memory::Physical::free_page(physical);
         return false;
     }
 

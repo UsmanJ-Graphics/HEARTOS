@@ -6,13 +6,12 @@ boot info, memory map, framebuffer, and the first MiB. Allocated pages are zeroe
 and can be returned with `Memory::Physical::free_page`. A first-fit kernel heap
 uses one physical page for each 4 KiB arena, splits and coalesces blocks, and
 returns empty arenas to the physical allocator. Its current maximum request is
-4032 bytes. The allocator, heap, and the page-table mutators in `virtual.cpp`
-(`map_page`, `unmap_page`, `create/activate/destroy_address_space`,
-`map_user_page`, `unmap_user_page`) run inside `Memory::IrqGuard`
-(`critical_section.hpp`), which saves RFLAGS and disables interrupts, so a
-timer-driven context switch or interrupt handler cannot interleave with them.
-Guards nest. This is single-CPU protection only, not an SMP lock. BIOS memory-map support and general virtual memory management
-remain future work. The initial x86_64 virtual-memory layer walks the active
+4032 bytes. The allocator, heap, and page-table operations use IRQ-save
+spinlocks from `critical_section.hpp`. The guards disable local interrupts
+while acquiring the atomic lock, preventing same-CPU interrupt deadlock and
+concurrent mutation of protected metadata. This is not an end-to-end SMP claim;
+see the concurrency and limits sections below. BIOS memory-map support remains
+future work. The initial x86_64 virtual-memory layer walks the active
 UEFI page tables, translates addresses, and maps or unmaps 4 KiB pages in
 previously unused virtual ranges. It preserves existing 2 MiB and 1 GiB mappings
 and reclaims its own empty page-table pages. It can also create a private page-
@@ -45,8 +44,90 @@ loader permission plans.
 
 Host tests (`make test-memory`) run the real allocator and heap on a simulated
 16 MiB of RAM (`phys_access.hpp` translates physical addresses) with
-exhaustion, reuse, double-free, invalid-free, coalescing, randomized-model, and
-critical-section-balance checks. Paging code is covered by the boot self-tests,
-not the host tests. Still open: SMP locking and general-purpose virtual-memory
-management. The IRQ guard is single-CPU protection only and does not provide
-SMP safety.
+exhaustion, reuse, double-free, invalid-free, coalescing, randomized-model,
+critical-section-balance, reserved-range, memory-map edge-case, spinlock
+contention, and concurrent allocator checks. Paging code is covered by the boot
+self-tests, not the host tests. The bounded anonymous demand-zero manager is
+covered by the ring-3 `VirtualAlloc` path and needs QEMU verification. File
+mapping, swap, COW, ASLR, full SMP startup, and TLB shootdown remain open.
+
+## Phase 3 scope and evidence (compact roadmap)
+
+The compact roadmap's Phase 3 checklist is implemented for the current scope:
+single CPU, UEFI memory map, physical memory below 4 GiB. Each item maps to
+source, host tests, and a boot-time check as follows. Boot messages appear only
+on a UEFI boot (`make run-uefi`); the BIOS image skips them with "Physical page
+allocator requires a UEFI memory map."
+
+| Roadmap item | Implementation | Host tests | Boot-time check |
+|---|---|---|---|
+| Physical frame allocator | `physical.cpp`: bitmap with one bit per 4 KiB frame below 4 GiB (128 KiB), built from `EfiConventionalMemory`. Pages are zeroed on allocation. Free rejects unaligned, out-of-range, reserved, non-conventional, and already-free frames. | `make test-memory`: exhaustion, reuse, zeroing, invalid and double free, 300000-step randomized model against the counters | `Physical page allocate/free self-test passed.` |
+| Page-frame manager | Same file: per-frame free/used/reserved state, managed and free counters, reserved ranges (first MiB, kernel, boot stack, framebuffer, memory map, boot info), next-fit search hint that frees move back. There is no per-frame metadata such as reference counts or owners. | `make test-memory`: reserved-range exclusion, only conventional memory managed, overlapping descriptors counted once, 4 GiB clamp, malformed-map rejection, re-initialization | `Free physical pages below 4 GiB` (count logged at boot) |
+| Virtual memory manager | `virtual.cpp`: walk and edit the active page tables, `map_page`/`unmap_page`/`translate` for 4 KiB pages, preservation of 2 MiB and 1 GiB mappings, rollback of tables created by a failed map, reclamation of owned empty tables, NX detection and `EFER.NXE`. | `make test-nx-permissions` covers the NX feature-gating and EFER logic only. The page-table walking code needs real paging hardware and has no host test. | `CPU NX supported; EFER.NXE enabled.` then `Virtual page map/unmap self-test passed.` |
+| Kernel heap | `heap.cpp`: first-fit arenas of one physical page each, split and coalesce, empty arenas returned to the frame allocator, header magic checks reject foreign, interior, and double frees. | `make test-memory`: size limits, alignment, invalid and double free, all six coalescing orders, randomized overlap and pattern checks, exhaustion and recovery | `Kernel heap allocate/free self-test passed.` |
+| User address spaces | `virtual.cpp`: cloned roots, per-page RWX/NX mappings, bounded user copies and page-table spinlock. `process.cpp`: fixed-capacity anonymous RW/NX reservations, fault-on-demand zero pages, and sparse free/reap. | `make test-nx-permissions`, `make test-elf64`, `make test-pe64` cover permission validation/load plans. Actual page faults require ring-3/QEMU verification. | `Kernel address-space clone/switch self-test passed.` then `User-page isolation and NX/W^X permission self-test passed.` |
+
+The user-isolation boot test reads the real PTEs: writable data is NX, code is
+executable and read-only, a W+X request fails, a second address space started
+while the first is active does not inherit its mappings, and the free-page
+count returns to its starting value after teardown.
+
+### Concurrency model: IRQ-save spinlocks, SMP boot still unsupported
+
+`Memory::IrqSpinLockGuard` disables local maskable interrupts, acquires an
+atomic spinlock, then releases it and restores the saved interrupt state. The
+physical allocator and counters, heap and counters, and virtual page-table
+mutators and walkers use separate locks. Lock order is heap or page tables
+before physical allocator; the physical allocator never calls back into either
+subsystem. The host memory test exercises concurrent lock contention and
+parallel physical allocate/free operations.
+
+These locks serialize the memory data structures if multiple CPUs call them,
+but HeartOS still has no application processor startup or cross-CPU TLB
+shootdown. `invlpg` and CR3 activation affect only the local CPU, so
+multi-CPU execution and concurrent use of one address space across CPUs remain
+unsupported. This is not an end-to-end SMP claim. `Virtual::initialize` stays
+boot-only. NMI handlers must not enter memory subsystems while a lock may be
+held.
+
+### Known limits and future work (outside the Phase 3 checklist)
+
+- Physical memory: UEFI memory map only (BIOS boot is rejected), frames below
+  4 GiB only, no zones or NUMA, no reclaim of boot-services memory, no
+  per-frame reference counts or ownership (so no shared or copy-on-write pages).
+- Kernel heap: a single allocation is limited to 4032 bytes, search is a linear
+  first-fit walk, and a block reused after `free` is not zeroed (only frames
+  from the frame allocator are).
+- Virtual memory: 4 KiB mappings only. User virtual addresses must be at least
+  4 GiB and below 512 GiB (one isolated PML4 entry). Anonymous RW/NX regions
+  requested through user-memory syscalls reserve bounded virtual ranges;
+  zero-filled pages are committed on valid user read/write faults and reclaimed
+  at free or process exit. File-backed `mmap`, swapping, copy-on-write, ASLR,
+  guard-page or stack-growth policy, huge pages, and general allocation policy
+  remain unsupported. Kernel `map_page` leaves are
+  writable when requested and are not NX; kernel W^X is not enforced, and its
+  only caller in the audited sources is the boot self-test. Kernel mappings that need
+  a new PML4 or PDPT entry after an address space is cloned are not propagated
+  to that clone.
+- Concurrency: SMP locking and TLB shootdown, as described above.
+
+### Verification
+
+Host (no hardware needed):
+
+    make test-memory
+    make test-nx-permissions
+    make test-elf64
+    make test-pe64
+
+The allocator has one guard that only a sanitizer can observe: the 4 GiB clamp
+in `Physical::initialize`. Without it the bitmap index runs past the array.
+Run the memory test under sanitizers once after changing `physical.cpp`:
+
+    g++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+        -DHEARTOS_HOST_TEST -I. tests/memory_host_test.cpp kernel/memory/physical.cpp \
+        kernel/memory/heap.cpp -o build/memory_asan && build/memory_asan
+
+Freestanding: `make` builds the kernel with `-ffreestanding` and
+`-mgeneral-regs-only`. Boot: `make run-uefi` and confirm the messages in the
+table above appear without a preceding `... self-test failed.` line.

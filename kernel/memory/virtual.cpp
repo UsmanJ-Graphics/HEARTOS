@@ -24,6 +24,7 @@ namespace
     uint64_t root_table_address = 0;
     bool paging_initialized = false;
     bool nx_active = false;
+    Memory::IrqSpinLock page_table_lock;
 
     static bool enable_cpu_nx()
     {
@@ -157,17 +158,13 @@ namespace
         return true;
     }
 
-    static bool translate_user_root(uint64_t root_table,
-                                    uint64_t virtual_address,
-                                    uint64_t* physical_address)
+    static bool translate_user_root_with_permissions(
+        uint64_t root_table, uint64_t virtual_address,
+        uint64_t* physical_address, bool require_writable)
     {
-        if (!root_table || !physical_address || !canonical(virtual_address) ||
-            virtual_address < USER_MIN_ADDRESS ||
-            virtual_address >= USER_MAX_ADDRESS)
-        {
+        if (!root_table || virtual_address < USER_MIN_ADDRESS ||
+            virtual_address >= USER_MAX_ADDRESS || !canonical(virtual_address))
             return false;
-        }
-
         const unsigned int pml4_index =
             static_cast<unsigned int>((virtual_address >> 39) & 0x1FF);
         const unsigned int pdpt_index =
@@ -176,57 +173,37 @@ namespace
             static_cast<unsigned int>((virtual_address >> 21) & 0x1FF);
         const unsigned int pt_index =
             static_cast<unsigned int>((virtual_address >> 12) & 0x1FF);
-
         volatile uint64_t* const pml4 = table_at(root_table);
-        const uint64_t pml4_entry = pml4[pml4_index];
-        if ((pml4_entry & (PRESENT | USER_ACCESSIBLE)) !=
-                (PRESENT | USER_ACCESSIBLE) || (pml4_entry & LARGE_PAGE))
-        {
+        const uint64_t pml4e = pml4[pml4_index];
+        if ((pml4e & (PRESENT | USER_ACCESSIBLE)) !=
+                (PRESENT | USER_ACCESSIBLE) ||
+            (require_writable && !(pml4e & WRITABLE)) ||
+            (pml4e & LARGE_PAGE))
             return false;
-        }
-        volatile uint64_t* const pdpt = table_at(pml4_entry);
-
-        const uint64_t pdpt_entry = pdpt[pdpt_index];
-        if ((pdpt_entry & (PRESENT | USER_ACCESSIBLE)) !=
-            (PRESENT | USER_ACCESSIBLE))
-        {
+        volatile uint64_t* const pdpt = table_at(pml4e);
+        const uint64_t pdpte = pdpt[pdpt_index];
+        if ((pdpte & (PRESENT | USER_ACCESSIBLE)) !=
+                (PRESENT | USER_ACCESSIBLE) ||
+            (require_writable && !(pdpte & WRITABLE)) ||
+            (pdpte & LARGE_PAGE))
             return false;
-        }
-        if (pdpt_entry & LARGE_PAGE)
-        {
-            constexpr uint64_t page_1g_mask = (1ULL << 30) - 1;
-            *physical_address =
-                (pdpt_entry & ADDRESS_MASK & ~page_1g_mask) |
-                (virtual_address & page_1g_mask);
-            return true;
-        }
-        volatile uint64_t* const pd = table_at(pdpt_entry);
-
-        const uint64_t pd_entry = pd[pd_index];
-        if ((pd_entry & (PRESENT | USER_ACCESSIBLE)) !=
-            (PRESENT | USER_ACCESSIBLE))
-        {
+        volatile uint64_t* const pd = table_at(pdpte);
+        const uint64_t pde = pd[pd_index];
+        if ((pde & (PRESENT | USER_ACCESSIBLE)) !=
+                (PRESENT | USER_ACCESSIBLE) ||
+            (require_writable && !(pde & WRITABLE)) ||
+            (pde & LARGE_PAGE))
             return false;
-        }
-        if (pd_entry & LARGE_PAGE)
-        {
-            constexpr uint64_t page_2m_mask = (1ULL << 21) - 1;
-            *physical_address = (pd_entry & ADDRESS_MASK & ~page_2m_mask) |
-                                (virtual_address & page_2m_mask);
-            return true;
-        }
-        volatile uint64_t* const pt = table_at(pd_entry);
-
-        const uint64_t pt_entry = pt[pt_index];
-        if ((pt_entry & (PRESENT | USER_ACCESSIBLE)) !=
-            (PRESENT | USER_ACCESSIBLE))
-        {
+        volatile uint64_t* const pt = table_at(pde);
+        const uint64_t pte = pt[pt_index];
+        if ((pte & (PRESENT | USER_ACCESSIBLE)) !=
+                (PRESENT | USER_ACCESSIBLE) ||
+            (require_writable && !(pte & WRITABLE)))
             return false;
-        }
-
-        *physical_address = (pt_entry & ADDRESS_MASK) |
-                            (virtual_address &
-                             (Memory::Virtual::PAGE_SIZE - 1));
+        if (physical_address)
+            *physical_address = (pte & ADDRESS_MASK) |
+                                (virtual_address &
+                                 (Memory::Virtual::PAGE_SIZE - 1));
         return true;
     }
 
@@ -385,7 +362,7 @@ namespace Memory
                       uint64_t physical_address,
                       bool writable)
         {
-            Memory::IrqGuard irq_guard;
+            Memory::IrqSpinLockGuard lock_guard(page_table_lock);
             if (!paging_initialized || !canonical(virtual_address) ||
                 (virtual_address & (PAGE_SIZE - 1)) != 0 ||
                 physical_address >= MAX_PHYSICAL_ADDRESS ||
@@ -458,7 +435,7 @@ namespace Memory
 
         bool unmap_page(uint64_t virtual_address)
         {
-            Memory::IrqGuard irq_guard;
+            Memory::IrqSpinLockGuard lock_guard(page_table_lock);
             if (!paging_initialized || !canonical(virtual_address) ||
                 (virtual_address & (PAGE_SIZE - 1)) != 0)
             {
@@ -508,6 +485,7 @@ namespace Memory
         bool translate(uint64_t virtual_address,
                        uint64_t* physical_address)
         {
+            Memory::IrqSpinLockGuard lock_guard(page_table_lock);
             return paging_initialized &&
                    translate_root(root_table_address, virtual_address,
                                   physical_address);
@@ -516,6 +494,7 @@ namespace Memory
         bool copy_from_user(void* destination, uint64_t source,
                             size_t length)
         {
+            Memory::IrqSpinLockGuard lock_guard(page_table_lock);
             if (length == 0)
                 return true;
             if (!paging_initialized || !destination ||
@@ -530,8 +509,8 @@ namespace Memory
             for (;;)
             {
                 uint64_t translated = 0;
-                if (!translate_user_root(current_cr3(), page_address,
-                                         &translated))
+                if (!translate_user_root_with_permissions(
+                        current_cr3(), page_address, &translated, false))
                 {
                     return false;
                 }
@@ -553,6 +532,7 @@ namespace Memory
 
         bool user_range_writable(uint64_t destination, size_t length)
         {
+            Memory::IrqSpinLockGuard lock_guard(page_table_lock);
             if (length == 0)
                 return true;
             if (!paging_initialized ||
@@ -567,8 +547,9 @@ namespace Memory
             const uint64_t final_page = final_address & ~(PAGE_SIZE - 1);
             for (;;)
             {
-                if (!translate_user_in_address_space(
-                        &active_space, page_address, nullptr, true))
+                if (!translate_user_root_with_permissions(
+                        active_space.root_physical_address, page_address,
+                        nullptr, true))
                 {
                     return false;
                 }
@@ -585,10 +566,25 @@ namespace Memory
         bool copy_to_user(uint64_t destination, const void* source,
                           size_t length)
         {
+            Memory::IrqSpinLockGuard lock_guard(page_table_lock);
             if (length == 0)
                 return true;
-            if (!source || !user_range_writable(destination, length))
+            if (!source || destination > UINT64_MAX - (length - 1))
                 return false;
+
+            const uint64_t final_page =
+                (destination + length - 1) & ~(PAGE_SIZE - 1);
+            uint64_t page_address = destination & ~(PAGE_SIZE - 1);
+            const uint64_t active_root = current_cr3();
+            for (;;)
+            {
+                if (!translate_user_root_with_permissions(active_root,
+                        page_address, nullptr, true))
+                    return false;
+                if (page_address == final_page)
+                    break;
+                page_address += PAGE_SIZE;
+            }
 
             const uint8_t* const kernel_bytes =
                 static_cast<const uint8_t*>(source);
@@ -602,7 +598,7 @@ namespace Memory
 
         bool create_address_space(AddressSpace* address_space)
         {
-            Memory::IrqGuard irq_guard;
+            Memory::IrqSpinLockGuard lock_guard(page_table_lock);
             if (!paging_initialized || !address_space)
                 return false;
             address_space->root_physical_address = 0;
@@ -650,7 +646,7 @@ namespace Memory
 
         bool activate_address_space(const AddressSpace* address_space)
         {
-            Memory::IrqGuard irq_guard;
+            Memory::IrqSpinLockGuard lock_guard(page_table_lock);
             if (!paging_initialized || !address_space ||
                 !address_space->root_physical_address ||
                 address_space->root_physical_address >= MAX_PHYSICAL_ADDRESS ||
@@ -666,7 +662,7 @@ namespace Memory
 
         bool destroy_address_space(AddressSpace* address_space)
         {
-            Memory::IrqGuard irq_guard;
+            Memory::IrqSpinLockGuard lock_guard(page_table_lock);
             if (!paging_initialized || !address_space ||
                 !address_space->root_physical_address)
             {
@@ -707,7 +703,7 @@ namespace Memory
                            uint64_t physical_address,
                            UserPagePermissions permissions)
         {
-            Memory::IrqGuard irq_guard;
+            Memory::IrqSpinLockGuard lock_guard(page_table_lock);
             if (!paging_initialized || !nx_active ||
                 !valid_user_page_permissions(permissions) ||
                 !valid_address_space(address_space) ||
@@ -784,7 +780,7 @@ namespace Memory
         bool unmap_user_page(AddressSpace* address_space,
                              uint64_t virtual_address)
         {
-            Memory::IrqGuard irq_guard;
+            Memory::IrqSpinLockGuard lock_guard(page_table_lock);
             if (!paging_initialized || !valid_address_space(address_space) ||
                 virtual_address < USER_MIN_ADDRESS ||
                 virtual_address >= USER_MAX_ADDRESS ||
@@ -831,6 +827,7 @@ namespace Memory
                                        uint64_t virtual_address,
                                        uint64_t* physical_address)
         {
+            Memory::IrqSpinLockGuard lock_guard(page_table_lock);
             return paging_initialized && address_space &&
                    address_space->root_physical_address &&
                    translate_root(address_space->root_physical_address,
@@ -841,58 +838,18 @@ namespace Memory
             const AddressSpace* address_space, uint64_t virtual_address,
             uint64_t* physical_address, bool require_writable)
         {
-            if (!paging_initialized || !address_space ||
-                !address_space->root_physical_address ||
-                virtual_address < USER_MIN_ADDRESS ||
-                virtual_address >= USER_MAX_ADDRESS ||
-                !canonical(virtual_address))
-            {
-                return false;
-            }
-
-            const unsigned int pml4_index =
-                static_cast<unsigned int>((virtual_address >> 39) & 0x1FF);
-            const unsigned int pdpt_index =
-                static_cast<unsigned int>((virtual_address >> 30) & 0x1FF);
-            const unsigned int pd_index =
-                static_cast<unsigned int>((virtual_address >> 21) & 0x1FF);
-            const unsigned int pt_index =
-                static_cast<unsigned int>((virtual_address >> 12) & 0x1FF);
-
-            volatile uint64_t* const pml4 =
-                table_at(address_space->root_physical_address);
-            const uint64_t pml4_entry = pml4[pml4_index];
-            if (!(pml4_entry & PRESENT) || !(pml4_entry & USER_ACCESSIBLE) ||
-                (require_writable && !(pml4_entry & WRITABLE)))
-                return false;
-            volatile uint64_t* const pdpt = table_at(pml4_entry);
-            const uint64_t pdpt_entry = pdpt[pdpt_index];
-            if (!(pdpt_entry & PRESENT) || !(pdpt_entry & USER_ACCESSIBLE) ||
-                (require_writable && !(pdpt_entry & WRITABLE)) ||
-                (pdpt_entry & LARGE_PAGE))
-                return false;
-            volatile uint64_t* const pd = table_at(pdpt_entry);
-            const uint64_t pd_entry = pd[pd_index];
-            if (!(pd_entry & PRESENT) || !(pd_entry & USER_ACCESSIBLE) ||
-                (require_writable && !(pd_entry & WRITABLE)) ||
-                (pd_entry & LARGE_PAGE))
-                return false;
-            volatile uint64_t* const pt = table_at(pd_entry);
-            const uint64_t pt_entry = pt[pt_index];
-            if (!(pt_entry & PRESENT) || !(pt_entry & USER_ACCESSIBLE) ||
-                (require_writable && !(pt_entry & WRITABLE)))
-                return false;
-
-            if (physical_address)
-                *physical_address = (pt_entry & ADDRESS_MASK) |
-                                    (virtual_address & (PAGE_SIZE - 1));
-            return true;
+            Memory::IrqSpinLockGuard lock_guard(page_table_lock);
+            return paging_initialized && address_space &&
+                translate_user_root_with_permissions(
+                    address_space->root_physical_address, virtual_address,
+                    physical_address, require_writable);
         }
 
         bool user_page_permissions_in_address_space(
             const AddressSpace* address_space, uint64_t virtual_address,
             UserPagePermissions* permissions)
         {
+            Memory::IrqSpinLockGuard lock_guard(page_table_lock);
             if (!permissions || !valid_address_space(address_space) ||
                 virtual_address < USER_MIN_ADDRESS ||
                 virtual_address >= USER_MAX_ADDRESS ||
@@ -937,6 +894,7 @@ namespace Memory
 
         uint64_t active_root()
         {
+            Memory::IrqSpinLockGuard lock_guard(page_table_lock);
             return current_cr3();
         }
 

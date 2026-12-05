@@ -84,5 +84,8 @@ namespace Process
     /* Bounded private RW pages for untrusted applications; free by base. */
     uint64_t allocate_user_memory(size_t size);
     bool free_user_memory(uint64_t base);
+    /* Resolve a valid non-present read/write fault in the current process's
+       reserved anonymous memory region. */
+    bool resolve_user_memory_fault(uint64_t address, uint64_t error_code);
     bool self_test();
 }

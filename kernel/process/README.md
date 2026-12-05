@@ -228,3 +228,15 @@ it is a host-side check, not a substitute for booting in QEMU. This is a
 narrow compatibility slice: DLL loading, CRT imports,
 threads, file APIs, GUI APIs, graphics, and most Win32 behavior remain
 unsupported, so this does not imply broad Windows application compatibility.
+
+Untrusted applications can reserve bounded anonymous memory through the
+existing `USER_MEMORY_ALLOCATE` and `USER_MEMORY_FREE` syscalls. Allocation
+records a non-overlapping range in the process address space without eagerly
+consuming physical pages. A non-present ring-3 read or write fault inside that
+range commits one zero-filled, writable, non-executable page and retries the
+instruction. Protection faults, instruction-fetch faults, reserved-bit faults,
+and accesses outside a reserved range continue through the user-fault path.
+Free and process reaping unmap and release resident pages; untouched pages need
+no physical cleanup. This remains a bounded anonymous memory manager rather
+than complete general-purpose VM: file mappings, swapping, copy-on-write, page
+sharing, stack growth, and TLB shootdown are not implemented.

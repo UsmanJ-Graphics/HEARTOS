@@ -41,6 +41,7 @@ namespace
     Arena* arena_list = nullptr;
     uint64_t allocation_count = 0;
     bool heap_initialized = false;
+    Memory::IrqSpinLock heap_lock;
 
     static size_t align_size(size_t size)
     {
@@ -123,7 +124,7 @@ namespace Memory
     {
         bool initialize()
         {
-            IrqGuard irq_guard;
+            IrqSpinLockGuard lock_guard(heap_lock);
             if (heap_initialized)
                 return true;
             if (Physical::available_pages() == 0)
@@ -137,7 +138,7 @@ namespace Memory
 
         void* allocate(size_t size)
         {
-            IrqGuard irq_guard;
+            IrqSpinLockGuard lock_guard(heap_lock);
             if (!heap_initialized || size > MAX_ALLOCATION)
                 return nullptr;
             if (size == 0)
@@ -161,7 +162,7 @@ namespace Memory
 
         bool free(void* allocation)
         {
-            IrqGuard irq_guard;
+            IrqSpinLockGuard lock_guard(heap_lock);
             if (!allocation)
                 return true;
             if (!heap_initialized || allocation_count == 0)
@@ -237,6 +238,7 @@ namespace Memory
 
         uint64_t live_allocations()
         {
+            IrqSpinLockGuard lock_guard(heap_lock);
             return allocation_count;
         }
     }

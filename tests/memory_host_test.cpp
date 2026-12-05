@@ -2,10 +2,10 @@
 //
 // RAM is simulated by a page-aligned buffer (Memory::host_phys_base), so the
 // real physical.cpp and heap.cpp run unmodified apart from the address
-// translation hooks in phys_access.hpp. The host IrqGuard counts critical
-// sections instead of touching RFLAGS; the tests check every guarded entry
-// point enters and leaves one in balance. Page-table code (virtual.cpp) needs
-// real paging hardware and is covered by the boot self-tests instead.
+// translation hooks in phys_access.hpp. The host lock guard uses atomic spin
+// operations and thread-local IRQ-depth accounting; the tests check guarded
+// calls, contention, and concurrent allocator operations. Page-table code
+// (virtual.cpp) needs real paging hardware and is covered by boot tests.
 #include "kernel/memory/critical_section.hpp"
 #include "kernel/memory/heap.hpp"
 #include "kernel/memory/phys_access.hpp"
@@ -16,6 +16,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <atomic>
+#include <thread>
 #include <set>
 #include <vector>
 
@@ -260,6 +262,142 @@ static void test_physical_calls_are_guarded()
     CHECK(Memory::host_irq_entries > d && Memory::host_irq_depth == 0);
 }
 
+static void install_map(const HeartOSMemoryMap* entries, size_t count)
+{
+    HeartOSMemoryMap* map = reinterpret_cast<HeartOSMemoryMap*>(
+        Memory::phys_to_ptr(MAP_ADDRESS));
+    for (size_t index = 0; index < count; ++index)
+        map[index] = entries[index];
+    boot.memory_map_size = count * sizeof(HeartOSMemoryMap);
+}
+
+static bool range_overlaps(uint64_t page, uint64_t base, uint64_t size)
+{
+    return size != 0 && page < base + size && page + PAGE > base;
+}
+
+// Roadmap Phase 3 evidence: the page-frame bookkeeping reserves every range the
+// README promises (boot stack, framebuffer, kernel, memory map, first MiB),
+// manages only EfiConventionalMemory below 4 GiB, never double counts
+// overlapping descriptors, and refuses malformed maps without leaving a
+// half-initialized allocator behind. The boot-info structure's own reservation
+// uses its real address and is checked by the boot self-test, not here.
+static void test_reserved_ranges_and_descriptor_edge_cases()
+{
+    constexpr uint64_t STACK_BASE = 0x400000;
+    constexpr uint64_t STACK_SIZE = 8 * PAGE;
+    constexpr uint64_t FB_BASE = 0x600800;             // unaligned: spans 2 pages
+    constexpr uint64_t FB_SIZE = 0x1000;
+    constexpr uint64_t DATA_BASE = 0x900000;           // BootServicesData hole
+
+    // 1. Stack and framebuffer ranges are excluded and cannot be freed.
+    build_boot_info(true);
+    boot.stack_base = STACK_BASE;
+    boot.stack_size = STACK_SIZE;
+    boot.framebuffer.base = FB_BASE;
+    boot.framebuffer.size = FB_SIZE;
+    CHECK(Memory::Physical::initialize(&boot));
+    CHECK(Memory::Physical::total_pages() == EXPECTED_TOTAL - 8 - 2);
+    CHECK(!Memory::Physical::free_page(STACK_BASE));
+    CHECK(!Memory::Physical::free_page(FB_BASE & ~(PAGE - 1)));
+    CHECK(!Memory::Physical::free_page((FB_BASE & ~(PAGE - 1)) + PAGE));
+    std::vector<uint64_t> pages;
+    CHECK(alloc_all(pages) == EXPECTED_TOTAL - 8 - 2);
+    bool none_reserved = true;
+    for (uint64_t page : pages)
+        none_reserved = none_reserved &&
+            !range_overlaps(page, STACK_BASE, STACK_SIZE) &&
+            !range_overlaps(page, FB_BASE, FB_SIZE) &&
+            !range_overlaps(page, KERNEL_BASE, KERNEL_SIZE);
+    CHECK(none_reserved);
+    for (uint64_t page : pages)
+        CHECK(Memory::Physical::free_page(page));
+    CHECK(Memory::Physical::available_pages() == EXPECTED_TOTAL - 8 - 2);
+
+    // 2. Only EfiConventionalMemory is managed: other types, descriptors with
+    //    zero pages, and conventional memory below 1 MiB are all ignored, and
+    //    a descriptor listed twice (overlap) is counted once.
+    build_boot_info(false);
+    const HeartOSMemoryMap typed_map[] = {
+        {7, 0, 0x0,        0, 0x100000 / PAGE, 0},    // below 1 MiB: unmanaged
+        {7, 0, 0x100000,   0, 0x300000 / PAGE, 0},    // 768 pages managed
+        {7, 0, 0x200000,   0, 0x100000 / PAGE, 0},    // overlaps the entry above
+        {4, 0, DATA_BASE,  0, 16, 0},                 // BootServicesData
+        {7, 0, 0xA00000,   0, 0, 0},                  // zero pages
+        {0, 0, 0xB00000,   0, 16, 0},                 // reserved type
+        {9, 0, 0xC00000,   0, 16, 0},                 // ACPI reclaim
+    };
+    install_map(typed_map, sizeof(typed_map) / sizeof(typed_map[0]));
+    boot.kernel_size = 0;                              // no kernel carve-out here
+    CHECK(Memory::Physical::initialize(&boot));
+    constexpr uint64_t MANAGED = 0x300000 / PAGE;
+    CHECK(Memory::Physical::total_pages() == MANAGED);
+    CHECK(Memory::Physical::available_pages() == MANAGED);
+    CHECK(!Memory::Physical::free_page(DATA_BASE));
+    CHECK(!Memory::Physical::free_page(0xC00000));
+    CHECK(!Memory::Physical::free_page(0x80000));      // below 1 MiB
+    pages.clear();
+    CHECK(alloc_all(pages) == MANAGED);
+    for (uint64_t page : pages)
+        CHECK(Memory::Physical::free_page(page));
+
+    // 3. A descriptor that straddles 4 GiB is clamped, one entirely above it
+    //    is ignored. Only counts are checked; the frames are not simulated.
+    const HeartOSMemoryMap high_map[] = {
+        {7, 0, 0x100000,    0, 0x100000 / PAGE, 0},   // 256 pages
+        {7, 0, 0xFFFF0000ULL, 0, 0x20, 0},            // 16 pages below 4 GiB
+        {7, 0, 0x100000000ULL, 0, 64, 0},             // at 4 GiB: ignored
+        {7, 0, 0x300000000ULL, 0, 64, 0},             // above: ignored
+    };
+    install_map(high_map, sizeof(high_map) / sizeof(high_map[0]));
+    CHECK(Memory::Physical::initialize(&boot));
+    CHECK(Memory::Physical::total_pages() == 256 + 16);
+    CHECK(Memory::Physical::available_pages() == 256 + 16);
+
+    // 4. Malformed maps are rejected and leave the allocator unusable. Every
+    //    bad descriptor sits beside a valid one, so initialization can only
+    //    fail because that specific check fired, not because nothing was
+    //    left to manage. Start and end alignment are each isolated: clamping
+    //    to 4 GiB hides a bad end, clamping to 1 MiB hides a bad start.
+    const HeartOSMemoryMap good = {7, 0, 0x100000, 0, 16, 0};
+    const HeartOSMemoryMap bad_maps[][2] = {
+        {good, {7, 0, 0x200800, 0, 16, 0}},              // start and end unaligned
+        {good, {7, 0, 0xFFFFF800ULL, 0, 1, 0}},          // bad start, end clamped
+        {good, {7, 0, 0xF0800, 0, 0x20, 0}},             // bad end, start clamped
+        {good, {7, 0, 0xFFFFFFFFFFFFF000ULL, 0, 4, 0}},  // start + size wraps
+        {good, {7, 0, 0x300000, 0, UINT64_MAX / PAGE + 1, 0}}, // size in bytes wraps
+    };
+    for (const auto& pair : bad_maps)
+    {
+        install_map(pair, 2);
+        CHECK(!Memory::Physical::initialize(&boot));
+        CHECK(Memory::Physical::allocate_page() == 0);
+        CHECK(Memory::Physical::available_pages() == 0);
+        CHECK(Memory::Physical::total_pages() == 0);
+        CHECK(Memory::host_irq_depth == 0);
+    }
+    install_map(&good, 1);                               // the valid half alone works
+    CHECK(Memory::Physical::initialize(&boot));
+    CHECK(Memory::Physical::total_pages() == 16);
+
+    // 5. Memory that is entirely reserved leaves nothing to manage.
+    const HeartOSMemoryMap all_reserved[] = {
+        {7, 0, KERNEL_BASE, 0, KERNEL_SIZE / PAGE, 0}};
+    install_map(all_reserved, 1);
+    boot.kernel_base = KERNEL_BASE;
+    boot.kernel_size = KERNEL_SIZE;
+    CHECK(!Memory::Physical::initialize(&boot));
+    CHECK(Memory::Physical::allocate_page() == 0);
+
+    // 6. Re-initializing with the standard map fully restores the allocator,
+    //    so a failed or unusual earlier map cannot poison later state.
+    build_boot_info(true);
+    CHECK(Memory::Physical::initialize(&boot));
+    CHECK(Memory::Physical::total_pages() == EXPECTED_TOTAL);
+    CHECK(Memory::Physical::available_pages() == EXPECTED_TOTAL);
+    CHECK(Memory::host_irq_depth == 0);
+}
+
 static void test_heap_basics_and_invalid_frees()
 {
     CHECK(Memory::Heap::initialize());
@@ -405,6 +543,40 @@ static void test_heap_calls_are_guarded()
     CHECK(Memory::host_irq_entries > c && Memory::host_irq_depth == 0);
 }
 
+static void test_smp_spinlock_and_allocator_contention()
+{
+    Memory::IrqSpinLock lock;
+    uint64_t protected_counter = 0;
+    std::atomic<bool> failed{false};
+    constexpr unsigned THREADS = 4;
+    constexpr unsigned ITERATIONS = 20000;
+    std::thread workers[THREADS];
+    const uint64_t pages_before = Memory::Physical::available_pages();
+    for (unsigned index = 0; index < THREADS; ++index)
+    {
+        workers[index] = std::thread([&]() {
+            for (unsigned step = 0; step < ITERATIONS; ++step)
+            {
+                {
+                    Memory::IrqSpinLockGuard guard(lock);
+                    ++protected_counter;
+                }
+                const uint64_t page = Memory::Physical::allocate_page();
+                if (!page || !Memory::Physical::free_page(page))
+                    failed.store(true, std::memory_order_relaxed);
+            }
+            if (Memory::host_irq_depth != 0)
+                failed.store(true, std::memory_order_relaxed);
+        });
+    }
+    for (std::thread& worker : workers)
+        worker.join();
+    CHECK(!failed.load(std::memory_order_relaxed));
+    CHECK(protected_counter == static_cast<uint64_t>(THREADS) * ITERATIONS);
+    CHECK(Memory::Physical::available_pages() == pages_before);
+    CHECK(Memory::host_irq_depth == 0);
+}
+
 int main()
 {
     // std::aligned_alloc is missing in some MinGW C runtimes. Over-allocate a
@@ -419,17 +591,19 @@ int main()
     test_physical_exhaustion_and_reuse();
     test_physical_random_stress();
     test_physical_calls_are_guarded();
+    test_reserved_ranges_and_descriptor_edge_cases();
     test_heap_basics_and_invalid_frees();
     test_heap_coalescing();
     test_heap_random_stress_with_pattern_checks();
     test_heap_exhaustion_and_recovery();
     test_heap_calls_are_guarded();
+    test_smp_spinlock_and_allocator_contention();
 
     if (failures)
     {
         std::fprintf(stderr, "%d memory test check(s) failed\n", failures);
         return 1;
     }
-    std::puts("PASS: physical allocator and heap stress, fault, and critical-section checks");
+    std::puts("PASS: physical allocator, heap, IRQ spinlock contention, and fault checks");
     return 0;
 }

@@ -1,0 +1,158 @@
+# HeartOS Development Roadmap
+
+## Phase 0 — Environment
+- Ubuntu VM
+- NASM
+- GCC/G++
+- binutils
+- QEMU
+- VirtualBox shared folder
+
+## Phase 1 — HeartBoot
+- [x] 512-byte Stage 1
+- [x] Stage 2 loader
+- [x] A20 enable
+- [x] CPUID / Long Mode check
+- [x] Protected Mode
+- [x] 4-level paging
+- [x] Long Mode
+- [x] 64-bit kernel handoff
+
+## Phase 2 — CPU
+- IDT
+- Exceptions
+- PIC/APIC
+- PIT/HPET
+- CPU abstraction
+
+## Phase 3 — Memory
+Status: checklist implemented for the current scope (single CPU, UEFI memory
+map, physical memory below 4 GiB). Source, host-test, and boot-message evidence
+for each item is mapped in `kernel/memory/README.md`.
+
+- [x] Physical frame allocator (bitmap built from UEFI conventional memory)
+- [x] Page-frame manager (frame state, reserved ranges, and counters; no
+  per-frame reference counts or owners)
+- [x] Virtual memory manager (4 KiB map/unmap/translate, NX gating)
+- [x] Kernel heap (first-fit; single allocations up to 4032 bytes)
+- [x] User address spaces (isolated clone, per-page permissions, NX/W^X)
+
+Future work, not part of this checklist: SMP locking and TLB shootdown (memory
+code uses single-CPU IRQ guards only), BIOS memory maps, memory above 4 GiB,
+per-frame reference counts, demand paging, `mmap`, swapping, copy-on-write,
+ASLR, huge pages, larger heap allocations, and kernel-side W^X.
+
+Verification still required: a UEFI boot (`make run-uefi`) of the current tree
+showing the physical, heap, NX, address-space, and user-isolation self-tests
+passing, and a host test seam for the page-table code in `virtual.cpp`.
+
+## Phase 4 — Processes
+- Process/thread structures
+- Context switching
+- Scheduler
+- Synchronization primitives
+
+## Phase 5 — Drivers
+- PS/2 keyboard
+- serial logging
+- PCI
+- storage
+- framebuffer
+- timer
+
+## Phase 6 — Storage and syscalls
+- VFS
+- filesystem
+- file descriptors
+- syscall ABI
+- user/kernel separation
+
+## Phase 7 — User space
+- HeartShell
+- basic utilities
+- process launcher: restricted static ELF64 launcher implemented (`Hrun`,
+  including initial `argc`/`argv`); dynamic linking remains unsupported
+- [x] session-level shell identity configuration (`Hconfig user`, `Hwhoami`)
+- configuration persistence, user accounts and authentication
+
+## Phase 8 — GUI
+- [x] GOP framebuffer primitives for ring-3 applications
+- [x] Bounded ring-3 pixel-row transfer for software surfaces
+- [x] PS/2 mouse packet events exposed through a bounded syscall queue
+- [x] Bounded ring-3 pixel-row transfer and caller-owned software-surface compositor foundation
+- [x] Early `Hdesktop` with a real VFS browser and HeartMonitor shortcut
+- [x] Files and HeartMonitor windows can stay open together; keyboard focus, pointer selection, and lightweight drag behavior are implemented
+- [x] HeartShell-backed Terminal window with shared path/name state, command history, and Page Up/Down output scrolling; QEMU-verified
+- [x] Tab cycles through visible app windows; hiding an app transfers focus; active window borders and minimize/close behavior are distinct; dock stays accessible above windows for restore
+- [x] Mouse pointer rendering and sidebar click navigation in HeartMonitor
+- [x] Nonblocking dock focus pulse; timer updates redraw only the dock band, and QEMU input checks remain responsive
+- [x] Session-only Settings page toggles dock motion and reports live GOP resolution and font-cell size
+- [ ] Tick-driven 120 ms window-border transitions on open, minimize, and close: elapsed-PIT-tick timing and border geometry are host-tested (`make test-gui-transition`); QEMU verification pending
+
+## Phase 9 — HeartAI / BrainAI
+- AI bridge
+- ValveManager
+- model/voice integration
+- permissions and isolation
+
+## Phase 10 — Hardening
+- [x] ValveManager SAFE/CONFIRM/BLOCK policy evaluator and syscall confirmation gate
+- [x] Kernel-assigned launch and test-disk mutation capability checks
+- [x] Read-only `Hcaps` self-inspection of the current process capability mask
+- [x] Ring-3 invalid-pointer fault injection for syscall buffers and file paths
+- [x] One serial `make test` entry point for existing host regression checks
+- User authentication, capability delegation, and object-level permissions remain
+- tests
+- fault injection
+- boot diagnostics
+- [x] Byte-for-byte reproducibility check for generated ELF fixtures and disposable GPT/FAT32 launcher image
+- documentation
+
+## Phase 11 — HeartTelemetry foundation
+- [x] Versioned ring-3 snapshot syscall for PIT ticks, free pages, and live process count
+- [x] HeartOS `status` command
+- [x] Idle, kernel, and process-attributed PIT tick counters in the snapshot
+- [x] Requesting process's own accumulated scheduler ticks
+- Precise CPU utilization, cross-process accounting, device health, and tracing remain
+
+## Phase 12 — Heart state machine
+- [x] Deterministic NORMAL, ALERT, PROTECT, and RECOVERY transition engine
+- [x] ValveManager decisions consume the live state
+- Security breach signal escalates directly to PROTECT
+- Sensor-driven breach detection and nonessential-service containment remain
+
+## Phase 13 — HeartAI neural inference foundation
+- [x] Compact fixed-point feed-forward inference for six inputs and five advisory labels
+- [x] Host scenarios for normal, load, memory, anomaly, and critical inputs
+- Training/export, real sensor features, and user-space service integration remain
+
+## Phase 14 — HeartAI learning pipeline
+- [x] Labeled CSV input validation and stratified train/validation split
+- [x] Offline fixed-point weight training/export; inference consumes exported header
+- Real telemetry dataset, reviewed labels, and trained-model validation remain
+
+## Phase 15 — Heart Instinct Engine
+- [x] Kernel-only typed observation-to-state response path
+- [x] Security breach and severe memory pressure escalate to PROTECT
+- [x] PROTECT reuses ValveManager gates to deny program launches and guarded disk changes
+- [x] Repeated unsupported syscall probe detector with QEMU fixture
+- [x] Once-per-second low-free-memory monitor with hysteresis
+- [x] Run-queue pressure monitor with ALERT/recovery hysteresis
+- [x] PIT containment for running ELF-launched applications while protected
+- Broader trusted sensors and kernel-service containment remain
+
+## Phase 16 — Heart records
+- [x] Bounded volatile history of accepted Heart signals and state transitions
+- [x] Read-only ring-3 access and `Hrecords` shell display
+- Persistent records and richer cardiac data remain
+
+## Phase 17 — Windows application compatibility
+- [x] Bounded PE32+ x86-64 executable header/section inspection and malformed-image rejection
+- [x] PE image mapping into a separate ring-3 process at its preferred base
+- [x] Windows x64 entry stack and process-return handling
+- [x] Bounded KERNEL32 console output and process-exit import bridge
+- [x] Relocation-aware runtime placement at a free 64 KiB-aligned base with bounded DIR64 fixups
+- [ ] Broader user-space Windows runtime (memory, files, threads, and more APIs)
+- [ ] Command-line arguments and a broader executable fixture suite
+- GUI subsystem and window/message APIs
+- Dynamic linking and broader Win32 compatibility

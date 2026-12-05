@@ -340,7 +340,7 @@ test-vfs-seek: $(BUILD)/vfs_seek_host_test
 
 $(BUILD)/memory_host_test: tests/memory_host_test.cpp kernel/memory/physical.cpp kernel/memory/heap.cpp kernel/memory/physical.hpp kernel/memory/heap.hpp kernel/memory/critical_section.hpp kernel/memory/phys_access.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \
-		tests/memory_host_test.cpp kernel/memory/physical.cpp kernel/memory/heap.cpp -o $@
+		tests/memory_host_test.cpp kernel/memory/physical.cpp kernel/memory/heap.cpp -pthread -o $@
 
 test-memory: $(BUILD)/memory_host_test
 	$(BUILD)/memory_host_test
