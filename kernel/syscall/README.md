@@ -90,8 +90,12 @@ capability bitmask in `RAX`. `HEARTOS_CAPABILITY_LAUNCH_PROGRAM` and
 `HEARTOS_CAPABILITY_MUTATE_TEST_DISK` identify the launch and guarded-disk
 permissions. The read-only `Hcaps` shell command displays these bits. The
 interactive shell receives both; ELF-launched applications receive neither.
-`Hconfig user` changes only the shell's displayed session name and does not
-authenticate a user or change capabilities.
+`Hconfig user` changes only the shell's displayed name. `Hconfig save` and
+`Hconfig load` store or read that non-secret label in `/HSHELL.CFG`; save uses
+the existing guarded test-disk overwrite syscall and its capability,
+ValveManager confirmation, and disposable-disk restrictions. These commands do
+not authenticate a user or change capabilities, and no syscall for account
+identity was added.
 `OPEN_FILE` (number `7`) takes a NUL-terminated absolute path in `RDI` and open
 flags in `RSI`, returning a process-local descriptor in `RAX`. The flags are
 `HEARTOS_FILE_OPEN_READ`, `HEARTOS_FILE_OPEN_WRITE`,

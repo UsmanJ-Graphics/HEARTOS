@@ -9,6 +9,7 @@
 #include "../monitor/monitor.h"
 #include "../gui/desktop.h"
 #include "shell_api.h"
+#include "shell_config.h"
 
 enum
 {
@@ -196,33 +197,126 @@ static void write_prompt(const char* current_directory,
 }
 
 static int starts_with(const char* text, const char* prefix);
+static int string_equals(const char* left, const char* right);
 
 static int set_shell_username(char* shell_username, const char* name)
 {
-    const size_t name_length = string_length(name);
-    if (!shell_username || name_length == 0 ||
-        name_length >= USERNAME_CAPACITY)
+    if (!shell_username || !heart_shell_config_name_valid(name))
         return 0;
-    for (size_t index = 0; index < name_length; ++index)
-    {
-        const char character = name[index];
-        if (!((character >= 'A' && character <= 'Z') ||
-              (character >= 'a' && character <= 'z') ||
-              (character >= '0' && character <= '9') ||
-              character == '_' || character == '-'))
-            return 0;
-    }
+    const size_t name_length = string_length(name);
     for (size_t index = 0; index <= name_length; ++index)
         shell_username[index] = name[index];
     return 1;
 }
 
+static int32_t open_file(const char* path, uint32_t flags);
+static void close_file(uint32_t descriptor);
+
+/* Read the config record through the normal read-only VFS path.
+   Returns the byte count, or -1 if missing/unreadable/oversized. */
+static int read_shell_config_file(char* buffer, size_t capacity)
+{
+    const int32_t descriptor = open_file(HEART_SHELL_CONFIG_PATH,
+                                         FILE_OPEN_READ);
+    if (descriptor < 0)
+        return -1;
+    size_t total = 0;
+    int ok = 1;
+    for (;;)
+    {
+        if (total >= capacity)
+        {
+            /* Probe for more data: anything beyond capacity is rejected. */
+            char extra;
+            const uint64_t more = syscall3(
+                SYS_READ_FILE, (uint32_t)descriptor,
+                (uint64_t)(uintptr_t)&extra, 1);
+            if (more != 0)
+                ok = 0;
+            break;
+        }
+        const uint64_t count = syscall3(
+            SYS_READ_FILE, (uint32_t)descriptor,
+            (uint64_t)(uintptr_t)(buffer + total), capacity - total);
+        if (count == 0)
+            break;
+        if (count > capacity - total || count > (uint64_t)-4096)
+        {
+            ok = 0;
+            break;
+        }
+        total += (size_t)count;
+    }
+    close_file((uint32_t)descriptor);
+    return ok ? (int)total : -1;
+}
+
+/* Apply a stored display name. Returns 1 only for a valid record. */
+static int load_shell_config(char* shell_username)
+{
+    char data[HEART_SHELL_CONFIG_MAX_SIZE];
+    char name[HEART_SHELL_CONFIG_NAME_CAPACITY];
+    const int length = read_shell_config_file(data, sizeof(data));
+    if (length < 0 || !heart_shell_config_parse(data, (size_t)length, name))
+        return 0;
+    return set_shell_username(shell_username, name);
+}
+
+/* Persist only through the existing guarded test-disk overwrite syscall:
+   capability check, ValveManager confirmation, and disposable-disk guard all
+   apply in the kernel. The file must already exist; nothing is auto-saved. */
+static void save_shell_config(const char* shell_username)
+{
+    char data[HEART_SHELL_CONFIG_MAX_SIZE];
+    const size_t length = heart_shell_config_serialize(
+        shell_username, data, sizeof(data));
+    if (length == 0)
+    {
+        write_text("Hconfig save failed: current name is not valid.\r\n");
+        return;
+    }
+    const uint64_t result = syscall3(
+        SYS_GUARDED_FAT32_OVERWRITE,
+        (uint64_t)(uintptr_t)HEART_SHELL_CONFIG_PATH,
+        (uint64_t)(uintptr_t)data, length);
+    if (result != length)
+    {
+        write_text("Hconfig save failed or was declined. It needs the guarded test disk, an existing /HSHELL.CFG (create it with Hcreate HSHELL.CFG), and confirmation.\r\n");
+        return;
+    }
+    char name[HEART_SHELL_CONFIG_NAME_CAPACITY];
+    char readback[HEART_SHELL_CONFIG_MAX_SIZE];
+    const int read_length = read_shell_config_file(readback, sizeof(readback));
+    if (read_length < 0 ||
+        !heart_shell_config_parse(readback, (size_t)read_length, name) ||
+        string_length(name) != string_length(shell_username) ||
+        !strings_equal_n(name, shell_username, string_length(name)))
+    {
+        write_text("Hconfig save wrote the file but read-back verification failed.\r\n");
+        return;
+    }
+    write_text("Display name saved to /HSHELL.CFG. This is not an account or login.\r\n");
+}
+
 static void execute_config(const char* arguments, char* shell_username)
 {
     static const char user_option[] = "user ";
+    if (string_equals(arguments, "save"))
+    {
+        save_shell_config(shell_username);
+        return;
+    }
+    if (string_equals(arguments, "load"))
+    {
+        if (load_shell_config(shell_username))
+            write_text("Display name loaded from /HSHELL.CFG.\r\n");
+        else
+            write_text("No valid /HSHELL.CFG; name unchanged.\r\n");
+        return;
+    }
     if (!starts_with(arguments, user_option))
     {
-        write_text("Usage: Hconfig user <name>\r\n");
+        write_text("Usage: Hconfig user <name> | Hconfig save | Hconfig load\r\n");
         return;
     }
 
@@ -232,7 +326,7 @@ static void execute_config(const char* arguments, char* shell_username)
         write_text("Name must be 1 to 15 letters, digits, '_' or '-'.\r\n");
         return;
     }
-    write_text("Shell name updated for this session.\r\n");
+    write_text("Shell name updated for this session (use Hconfig save to persist it; this is not authentication).\r\n");
 }
 
 static void execute_whoami(const char* shell_username)
@@ -955,6 +1049,10 @@ static void execute_program(const char* input_path,
         {
             write_text("Program stopped by Heart protection.\r\n");
         }
+        else if (exit_code == HEARTOS_EXIT_USER_FAULT)
+        {
+            write_text("Program stopped after a CPU fault. See the serial log for details.\r\n");
+        }
         else
         {
             write_text("Program completed with exit code ");
@@ -1225,7 +1323,7 @@ static void execute_command(const char* command, char* current_directory,
 
     if (string_equals(command, "help"))
     {
-        write_text("Commands: help, status, Hdesktop, Hmonitor, Hmouse, Hrecords, Hcaps, ticks, mem, echo text, Hwhoami, Hconfig user name, Hpwd, Hcd path, Hls [path], Htree [path], Hrun path [arguments], Htouch name, Hcreate path/name, Hmkdir path/name, Hrmdir path/name, Hrename old => new, Hcopy source => new, Hrm path/name, write name text, Hcat path, Hwrite path text\r\n");
+        write_text("Commands: help, status, Hdesktop, Hmonitor, Hmouse, Hrecords, Hcaps, ticks, mem, echo text, Hwhoami, Hconfig user name|save|load, Hpwd, Hcd path, Hls [path], Htree [path], Hrun path [arguments], Htouch name, Hcreate path/name, Hmkdir path/name, Hrmdir path/name, Hrename old => new, Hcopy source => new, Hrm path/name, write name text, Hcat path, Hwrite path text\r\n");
         write_text("Console: Page Up/Down scrolls recent output; new output returns to the live prompt.\r\n");
     }
     else if (string_equals(command, "Hcaps"))
@@ -1238,7 +1336,7 @@ static void execute_command(const char* command, char* current_directory,
         write_text((capabilities & HEARTOS_CAPABILITY_MUTATE_TEST_DISK)
                        ? "yes\r\n" : "no\r\n");
         write_text("ValveManager may still require confirmation or block an action based on system state.\r\n");
-        write_text("Hconfig user changes the displayed session name only; it does not authenticate an account.\r\n");
+        write_text("Hconfig user/save/load manage the displayed name only; they do not authenticate an account or change capabilities.\r\n");
     }
     else if (string_equals(command, "Hwhoami"))
     {
@@ -1465,6 +1563,9 @@ __attribute__((noreturn, section(".text.entry"), used)) void _start(void)
     write_text(heart_records_syscall_self_test()
         ? "[INFO] User Heart record syscall self-test passed.\r\n"
         : "[ERROR] User Heart record syscall self-test failed.\r\n");
+    write_text(load_shell_config(shell_session_username)
+        ? "[INFO] Display name loaded from /HSHELL.CFG (not authenticated).\r\n"
+        : "[INFO] No valid /HSHELL.CFG; using guest.\r\n");
     write_text("HeartOS user shell ready.\r\n");
 
     for (;;)

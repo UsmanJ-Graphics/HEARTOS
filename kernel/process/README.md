@@ -84,7 +84,8 @@ path used by `EXIT` and PROTECT termination. The parent reaps it with
 the excluded vectors still print a diagnostic and halt. The startup self-test
 runs three faulting programs (`ud2`, a null store, and ring-3 `cli`) and checks
 the exit status, reaping, active root, and page counts. `Hrun` and the shell do
-not yet print a dedicated message for status `-126`. This is a single-CPU
+print `Program stopped after a CPU fault. See the serial log for details.` for
+status `-126`. This is a single-CPU
 change: it does not add SMP safety, orphan reparenting, or release of a mutex
 held by an exiting thread.
 

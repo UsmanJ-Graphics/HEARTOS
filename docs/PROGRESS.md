@@ -2,7 +2,7 @@
 
 **Reviewed:** 2026-12-05
 
-**Current work:** Phase 17 — exact Win64 command-line verification
+**Current work:** Compact roadmap review through Phase 7; Phase 17 work is preserved while earlier phases are closed out.
 
 **Latest prior GUI QEMU result:** A fresh UEFI build booted with zero errors and zero
 warnings. QEMU interaction confirmed visible-window focus cycling, focused
@@ -24,6 +24,44 @@ display metrics. Opening, minimizing, and closing windows now has a
 checks; their visual behavior still needs a fresh QEMU run.
 
 ## Windows executable compatibility increment
+
+## Compact roadmap checkpoint: Phases 3–7
+
+The compact roadmap has a different numbering scheme from the comprehensive
+milestones below. On the compact roadmap, the Phase 3–6 foundation checklist is
+implemented:
+
+- **Phase 3 — Memory:** physical page allocation, page-table mapping and
+  address spaces, kernel heap, and user address spaces are present. NX/W^X is
+  enforced and was confirmed by the user's QEMU boot log. General-purpose
+  virtual-memory policy and SMP-safe memory locking remain future work.
+- **Phase 4 — Processes:** process/thread structures, context switching,
+  scheduling, synchronization primitives, process wait/reap, and ring-3 fault
+  isolation are present. The user's QEMU log confirms #UD, #PF, and #GP from
+  ring 3 terminate only the offending process and the kernel continues. This
+  remains a single-CPU design; SMP scheduling, orphan reparenting, and robust
+  owner-death mutex recovery are not claimed.
+- **Phase 5 — Drivers:** serial logging, PS/2 keyboard, PCI enumeration, AHCI
+  storage, GOP framebuffer, and PIT timer support are present. The user's QEMU
+  boot output reports these devices and the timer/scheduler checks passing.
+- **Phase 6 — Storage and syscalls:** VFS, FAT32/GPT access, process-private
+  file descriptors, the `int 0x80` syscall ABI, bounded user-memory copies,
+  and ring-3/kernel isolation are implemented. The boot output confirms GPT,
+  FAT32, VFS, and user syscall checks. Normal disk mounts remain read-only;
+  guarded mutations are restricted to disposable test-disk flows, RAM files
+  are volatile, and there is no write journal or general-purpose persistent
+  storage policy.
+- **Phase 7 — User space:** HeartShell, basic utilities, restricted static
+  ELF64 launching with arguments, and session display-name configuration are
+  implemented. An optional non-secret `/HSHELL.CFG` label can be saved only
+  through the guarded disposable-test-disk path and loaded through read-only
+  VFS access. The new startup fallback was observed in QEMU; save/reboot/load
+  still needs an interactive QEMU round-trip. Accounts and authentication are
+  intentionally not implemented: secure entropy, password hashing, protected
+  persistent credentials, and kernel-bound session identity are absent.
+
+These phase labels mean the compact roadmap's listed foundations are complete;
+they do not mean the broader HeartOS vision or every future extension is done.
 
 `Hrun` now routes `.exe` paths to a bounded PE32+ x86-64 loader. It maps an
 image into a separate ring-3 address space at its preferred base when that
@@ -151,7 +189,7 @@ ValveManager, which remains the project's safety boundary.
   long-name lookup, VFS descriptors, and guarded write operations for the
   disposable test disk.
 - HeartOS ring-3 shell with command history and cursor editing, file and
-  directory commands, session-only `Hconfig user`, `Hwhoami`, and `Hrun` for
+  directory commands, `Hconfig user/save/load`, `Hwhoami`, and `Hrun` for
   restricted static ELF64 files.
 - Ring-3 2D HeartMonitor dashboard using a read-only kernel telemetry snapshot
   and user-space framebuffer primitives. Source now refreshes telemetry once

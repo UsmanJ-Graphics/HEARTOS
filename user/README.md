@@ -42,10 +42,28 @@ returns to the shell without starting the child. The interactive shell
 continues after the child exits. Guarded FAT32 mutations use the same prompt in
 the write-enabled test build.
 
-`Hwhoami` displays the shell's current session name. `Hconfig user <name>`
+`Hwhoami` displays the shell's current display name. `Hconfig user <name>`
 changes that name in the prompt; names are limited to 15 ASCII letters, digits,
-underscores, or hyphens. The setting is session-only and returns to `guest`
-after reboot. HeartOS user accounts and authentication are not implemented.
+underscores, or hyphens. By itself the change is session-only and returns to
+`guest` after reboot. The name is a label, not an identity: it is never
+authenticated and does not change capabilities.
+
+Optional persistence of that non-secret name is explicit and uses only the
+existing guarded test-disk path. `Hconfig save` serializes
+`HSHELL1\nname=<name>\n` and writes it to the already-existing `/HSHELL.CFG`
+through `GUARDED_FAT32_OVERWRITE`, so the usual capability check, ValveManager
+confirmation, and disposable-disk guard apply; it then reads the file back and
+verifies it. Create the file once with `Hcreate HSHELL.CFG` on the test disk.
+On the normal read-only mount `Hconfig save` fails and nothing is written.
+`Hconfig load` and shell startup read `/HSHELL.CFG` through the ordinary
+read-only VFS and apply it only if it matches the strict format; otherwise the
+name stays `guest`. Nothing is saved automatically, and RAM files named
+`HSHELL.CFG` are volatile. The file holds no secrets and is not trusted for
+anything beyond the prompt label.
+
+HeartOS user accounts, passwords, and login are not implemented. They require
+an entropy source, a salted slow password hash, protected credential storage,
+and a kernel identity model. Do not store credentials in `/HSHELL.CFG`.
 
 The GOP text console renders upper- and lowercase characters. The interactive
 shell waits for keyboard input through the blocking `WAIT_CHAR` syscall, so it

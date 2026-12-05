@@ -36,7 +36,7 @@ UEFI_USB_IMAGE:=$(BUILD)/heartos-uefi-usb.img
 AHCI_TEST_DISK:=$(BUILD)/heartos-ahci-test.img
 AHCI_LAUNCHER_DISK:=$(BUILD)/heartos-launcher-test.img
 
-.PHONY: all bios uefi usb-image run run-vga run-uefi clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-pe64 test-winapi-compat test-vfs-seek test-memory test-nx-permissions test-shell-path test-elf64-disk test-valve-manager test-heart-state-machine test-heart-instincts test-heart-ai test-heart-ai-training train-heart-ai test-cpu-accounting test-reproducible-fixtures
+.PHONY: all bios uefi usb-image run run-vga run-uefi clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-pe64 test-winapi-compat test-vfs-seek test-memory test-nx-permissions test-shell-path test-shell-config test-elf64-disk test-valve-manager test-heart-state-machine test-heart-instincts test-heart-ai test-heart-ai-training train-heart-ai test-cpu-accounting test-reproducible-fixtures
 
 all: bios uefi
 
@@ -68,7 +68,7 @@ $(BUILD)/kernel_main.o: kernel/core/kernel_main.cpp kernel/core/logger.hpp kerne
 $(BUILD)/kernel_main_uefi.o: kernel/core/kernel_main.cpp kernel/core/logger.hpp kernel/core/shell.hpp kernel/cpu/segments.hpp kernel/cpu/user_mode.hpp kernel/interrupts/interrupts.hpp kernel/drivers/keyboard.hpp kernel/drivers/mouse.hpp kernel/drivers/pci.hpp kernel/drivers/ahci.hpp kernel/memory/physical.hpp kernel/memory/heap.hpp kernel/memory/virtual.hpp kernel/process/scheduler.hpp kernel/process/process.hpp kernel/process/user_shell.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp kernel/filesystem/partition_table.hpp kernel/filesystem/fat32.hpp kernel/security/valve_manager.hpp kernel/heart/state_machine.hpp kernel/heart/instincts.hpp kernel/telemetry/cpu_accounting.hpp include/heartos_ipc.h include/heartos_boot.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -DHEARTOS_ENABLE_USER_SHELL -c $< -o $@
 
-$(BUILD)/user_shell.o: user/shell/main.c user/shell/shell_api.h user/monitor/monitor.h user/gui/desktop.h include/heartos_syscall.h include/heartos_keyboard.h include/heartos_mouse.h include/heartos_ipc.h include/heartos_telemetry.h include/heartos_heart.h | $(BUILD)
+$(BUILD)/user_shell.o: user/shell/main.c user/shell/shell_api.h user/shell/shell_config.h user/monitor/monitor.h user/gui/desktop.h include/heartos_syscall.h include/heartos_keyboard.h include/heartos_mouse.h include/heartos_ipc.h include/heartos_telemetry.h include/heartos_heart.h | $(BUILD)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
 $(BUILD)/gui_toolkit.o: user/gui/toolkit.c user/gui/toolkit.h include/heartos_syscall.h include/heartos_keyboard.h include/heartos_telemetry.h | $(BUILD)
@@ -336,12 +336,18 @@ $(BUILD)/elf64_disk_host_test: tests/elf64_disk_host_test.cpp kernel/process/elf
 test-elf64-disk: $(BUILD)/elf64_disk_host_test prepare-ahci-launcher-disk
 	$(BUILD)/elf64_disk_host_test $(AHCI_LAUNCHER_DISK)
 
-$(BUILD)/shell_path_host_test: tests/shell_path_host_test.c user/shell/main.c include/heartos_syscall.h include/heartos_ipc.h include/heartos_telemetry.h include/heartos_heart.h | $(BUILD)
+$(BUILD)/shell_path_host_test: tests/shell_path_host_test.c user/shell/main.c user/shell/shell_config.h include/heartos_syscall.h include/heartos_ipc.h include/heartos_telemetry.h include/heartos_heart.h | $(BUILD)
 	$(CC) -std=c11 -O2 -Wall -Wextra -D_start=heartos_shell_entry \
 		-Iinclude -no-pie $< -o $@
 
 test-shell-path: $(BUILD)/shell_path_host_test
 	$(BUILD)/shell_path_host_test
+
+$(BUILD)/shell_config_host_test: tests/shell_config_host_test.c user/shell/shell_config.h | $(BUILD)
+	$(CC) -std=c11 -O2 -Wall -Wextra -Iuser/shell $< -o $@
+
+test-shell-config: $(BUILD)/shell_config_host_test
+	$(BUILD)/shell_config_host_test
 
 $(BUILD)/cpu_accounting_host_test: tests/cpu_accounting_host_test.cpp kernel/telemetry/cpu_accounting.cpp kernel/telemetry/cpu_accounting.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. $< kernel/telemetry/cpu_accounting.cpp -o $@
@@ -364,6 +370,7 @@ test:
 	$(MAKE) test-memory
 	$(MAKE) test-nx-permissions
 	$(MAKE) test-shell-path
+	$(MAKE) test-shell-config
 	$(MAKE) test-elf64-disk
 	$(MAKE) test-valve-manager
 	$(MAKE) test-heart-state-machine

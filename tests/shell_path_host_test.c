@@ -5,6 +5,12 @@
 #include "../user/shell/main.c"
 #undef _start
 
+/* The path tests include the shell translation unit, but do not link the
+ * interactive GUI applications. These entry points are only exercised by
+ * shell commands that are outside this host test's scope. */
+void heart_monitor_run(void) {}
+void heart_desktop_run(void) {}
+
 static int expect_path(const char* input, const char* current_directory,
                        const char* expected)
 {
