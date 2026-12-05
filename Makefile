@@ -15,6 +15,7 @@ IMAGE:=$(BUILD)/heartos.img
 CFLAGS := -Iinclude -ffreestanding -fno-stack-protector -fno-pic -fno-pie -mno-red-zone -m64 -O2 -Wall -Wextra -mno-sse -mno-sse2 -mno-mmx -mno-80387 -mgeneral-regs-only
 CXXFLAGS:=$(CFLAGS) -fno-exceptions -fno-rtti -fno-use-cxa-atexit
 USER_CFLAGS:=$(CFLAGS) -mcmodel=large -fno-builtin -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables
+USER_CXXFLAGS:=$(USER_CFLAGS) -fno-exceptions -fno-rtti -fno-use-cxa-atexit
 ifeq ($(IDT_SELF_TEST),1)
 CXXFLAGS += -DHEARTOS_IDT_SELF_TEST
 endif
@@ -36,7 +37,7 @@ UEFI_USB_IMAGE:=$(BUILD)/heartos-uefi-usb.img
 AHCI_TEST_DISK:=$(BUILD)/heartos-ahci-test.img
 AHCI_LAUNCHER_DISK:=$(BUILD)/heartos-launcher-test.img
 
-.PHONY: all bios uefi usb-image run run-vga run-uefi clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-pe64 test-winapi-compat test-vfs-seek test-memory test-nx-permissions test-shell-path test-shell-config test-elf64-disk test-valve-manager test-heart-state-machine test-heart-instincts test-heart-ai test-heart-ai-bridge heart-ai-bridge-freestanding test-heart-ai-training train-heart-ai test-cpu-accounting test-gui-transition test-reproducible-fixtures
+.PHONY: all bios uefi usb-image run run-vga run-uefi clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-pe64 test-winapi-compat test-vfs-seek test-memory test-nx-permissions test-shell-path test-shell-hai check-shell-hai-production test-shell-config test-elf64-disk test-valve-manager test-heart-state-machine test-heart-instincts test-heart-ai test-heart-ai-bridge heart-ai-bridge-freestanding test-heart-ai-training train-heart-ai test-cpu-accounting test-gui-transition test-reproducible-fixtures
 
 all: bios uefi
 
@@ -68,7 +69,7 @@ $(BUILD)/kernel_main.o: kernel/core/kernel_main.cpp kernel/core/logger.hpp kerne
 $(BUILD)/kernel_main_uefi.o: kernel/core/kernel_main.cpp kernel/core/logger.hpp kernel/core/shell.hpp kernel/cpu/segments.hpp kernel/cpu/user_mode.hpp kernel/interrupts/interrupts.hpp kernel/drivers/keyboard.hpp kernel/drivers/mouse.hpp kernel/drivers/pci.hpp kernel/drivers/ahci.hpp kernel/memory/physical.hpp kernel/memory/heap.hpp kernel/memory/virtual.hpp kernel/process/scheduler.hpp kernel/process/process.hpp kernel/process/user_shell.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp kernel/filesystem/partition_table.hpp kernel/filesystem/fat32.hpp kernel/security/valve_manager.hpp kernel/heart/state_machine.hpp kernel/heart/instincts.hpp kernel/telemetry/cpu_accounting.hpp include/heartos_ipc.h include/heartos_boot.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -DHEARTOS_ENABLE_USER_SHELL -c $< -o $@
 
-$(BUILD)/user_shell.o: user/shell/main.c user/shell/shell_api.h user/shell/shell_config.h user/monitor/monitor.h user/gui/desktop.h include/heartos_syscall.h include/heartos_keyboard.h include/heartos_mouse.h include/heartos_ipc.h include/heartos_telemetry.h include/heartos_heart.h | $(BUILD)
+$(BUILD)/user_shell.o: user/shell/main.c heart/HeartAI/bridge_shell.h user/shell/shell_api.h user/shell/shell_config.h user/monitor/monitor.h user/gui/desktop.h include/heartos_syscall.h include/heartos_keyboard.h include/heartos_mouse.h include/heartos_ipc.h include/heartos_telemetry.h include/heartos_heart.h | $(BUILD)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
 $(BUILD)/gui_toolkit.o: user/gui/toolkit.c user/gui/toolkit.h include/heartos_syscall.h include/heartos_keyboard.h include/heartos_telemetry.h | $(BUILD)
@@ -83,8 +84,19 @@ $(BUILD)/desktop_app.o: user/gui/desktop.c user/gui/desktop.h user/gui/transitio
 $(BUILD)/monitor_app.o: user/monitor/monitor.c user/monitor/monitor.h user/gui/toolkit.h include/heartos_keyboard.h include/heartos_mouse.h include/heartos_telemetry.h | $(BUILD)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
-$(BUILD)/user_shell.elf: $(BUILD)/user_shell.o $(BUILD)/gui_toolkit.o $(BUILD)/gui_surface.o $(BUILD)/desktop_app.o $(BUILD)/monitor_app.o user/shell/linker.ld
-	$(LD) -nostdlib -z max-page-size=0x1000 -T user/shell/linker.ld -o $@ $(BUILD)/user_shell.o $(BUILD)/gui_toolkit.o $(BUILD)/gui_surface.o $(BUILD)/desktop_app.o $(BUILD)/monitor_app.o
+HEARTAI_USER_OBJECTS := $(BUILD)/heartai_classifier_user.o $(BUILD)/heartai_bridge_user.o $(BUILD)/heartai_bridge_shell_user.o
+
+$(BUILD)/heartai_classifier_user.o: heart/HeartAI/classifier.cpp heart/HeartAI/classifier.hpp heart/HeartAI/starter_model.hpp $(wildcard heart/HeartAI/trained_model.hpp) | $(BUILD)
+	$(CXX) $(USER_CXXFLAGS) -c $< -o $@
+
+$(BUILD)/heartai_bridge_user.o: heart/HeartAI/bridge.cpp heart/HeartAI/bridge.hpp heart/HeartAI/classifier.hpp include/heartos_telemetry.h | $(BUILD)
+	$(CXX) $(USER_CXXFLAGS) -c $< -o $@
+
+$(BUILD)/heartai_bridge_shell_user.o: heart/HeartAI/bridge_shell.cpp heart/HeartAI/bridge_shell.h heart/HeartAI/bridge.hpp include/heartos_telemetry.h | $(BUILD)
+	$(CXX) $(USER_CXXFLAGS) -c $< -o $@
+
+$(BUILD)/user_shell.elf: $(BUILD)/user_shell.o $(BUILD)/gui_toolkit.o $(BUILD)/gui_surface.o $(BUILD)/desktop_app.o $(BUILD)/monitor_app.o $(HEARTAI_USER_OBJECTS) user/shell/linker.ld
+	$(LD) -nostdlib -z max-page-size=0x1000 -T user/shell/linker.ld -o $@ $(BUILD)/user_shell.o $(BUILD)/gui_toolkit.o $(BUILD)/gui_surface.o $(BUILD)/desktop_app.o $(BUILD)/monitor_app.o $(HEARTAI_USER_OBJECTS)
 
 $(BUILD)/user_shell.bin: $(BUILD)/user_shell.elf
 	$(OBJCOPY) -O binary $< $@
@@ -207,6 +219,7 @@ test-heart-ai-bridge: $(BUILD)/heart_ai_bridge_host_test
 heart-ai-bridge-freestanding: | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c heart/HeartAI/classifier.cpp -o $(BUILD)/heart_ai_classifier_fs.o
 	$(CXX) $(CXXFLAGS) -c heart/HeartAI/bridge.cpp -o $(BUILD)/heart_ai_bridge_fs.o
+	$(CXX) $(CXXFLAGS) -c heart/HeartAI/bridge_shell.cpp -o $(BUILD)/heart_ai_bridge_shell_fs.o
 
 test-heart-ai-training:
 	$(PYTHON) tests/heart_ai_training_test.py
@@ -347,9 +360,36 @@ $(BUILD)/elf64_disk_host_test: tests/elf64_disk_host_test.cpp kernel/process/elf
 test-elf64-disk: $(BUILD)/elf64_disk_host_test prepare-ahci-launcher-disk
 	$(BUILD)/elf64_disk_host_test $(AHCI_LAUNCHER_DISK)
 
-$(BUILD)/shell_path_host_test: tests/shell_path_host_test.c user/shell/main.c user/shell/shell_config.h include/heartos_syscall.h include/heartos_ipc.h include/heartos_telemetry.h include/heartos_heart.h | $(BUILD)
+HEARTAI_HOST_SOURCES := heart/HeartAI/bridge_shell.cpp heart/HeartAI/bridge.cpp heart/HeartAI/classifier.cpp
+HEARTAI_HOST_DEPS := $(HEARTAI_HOST_SOURCES) heart/HeartAI/bridge_shell.h heart/HeartAI/bridge.hpp heart/HeartAI/classifier.hpp heart/HeartAI/starter_model.hpp $(wildcard heart/HeartAI/trained_model.hpp)
+
+$(BUILD)/heartai_host_objects.a: $(HEARTAI_HOST_DEPS) | $(BUILD)
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. -c heart/HeartAI/bridge_shell.cpp -o $(BUILD)/heartai_host_bridge_shell.o
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. -c heart/HeartAI/bridge.cpp -o $(BUILD)/heartai_host_bridge.o
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. -c heart/HeartAI/classifier.cpp -o $(BUILD)/heartai_host_classifier.o
+	rm -f $@
+	ar rcs $@ $(BUILD)/heartai_host_bridge_shell.o $(BUILD)/heartai_host_bridge.o $(BUILD)/heartai_host_classifier.o
+
+# main.c now references the HeartAI bridge, so the shell host tests link it.
+$(BUILD)/shell_path_host_test: tests/shell_path_host_test.c user/shell/main.c user/shell/shell_config.h include/heartos_syscall.h include/heartos_ipc.h include/heartos_telemetry.h include/heartos_heart.h $(BUILD)/heartai_host_objects.a | $(BUILD)
 	$(CC) -std=c11 -O2 -Wall -Wextra -D_start=heartos_shell_entry \
-		-Iinclude -no-pie $< -o $@
+		-Iinclude -c $< -o $(BUILD)/shell_path_host_test.o
+	$(CXX) -no-pie $(BUILD)/shell_path_host_test.o $(BUILD)/heartai_host_objects.a -o $@
+
+$(BUILD)/shell_hai_host_test: tests/shell_hai_host_test.c user/shell/main.c user/shell/shell_config.h include/heartos_syscall.h include/heartos_ipc.h include/heartos_telemetry.h include/heartos_heart.h $(BUILD)/heartai_host_objects.a | $(BUILD)
+	$(CC) -std=c11 -O2 -Wall -Wextra -DHEARTOS_SHELL_HOST_TEST \
+		-D_start=heartos_shell_entry -Iinclude -c $< -o $(BUILD)/shell_hai_host_test.o
+	$(CXX) -no-pie $(BUILD)/shell_hai_host_test.o $(BUILD)/heartai_host_objects.a -o $@
+
+test-shell-hai: $(BUILD)/shell_hai_host_test
+	$(BUILD)/shell_hai_host_test
+
+# Production check: the freestanding shell object must use the real syscall
+# path and contain no host-only test seam or unexpected libc references.
+check-shell-hai-production: $(BUILD)/user_shell.o $(HEARTAI_USER_OBJECTS)
+	@if nm $(BUILD)/user_shell.o | grep -q heartos_shell_test; then echo "FAIL: host test seam present in production shell"; exit 1; fi
+	@if nm -u $(HEARTAI_USER_OBJECTS) | grep -E ' (mem[a-z]+|str[a-z_]+|__stack_chk_fail|__cxa_[a-z_]+|_Unwind_[A-Za-z_]+|__gxx_[a-z_0-9]+|_Zn[wa][a-z]|_GLOBAL_OFFSET_TABLE_)$$'; then echo "FAIL: HeartAI user objects reference libc/C++ runtime symbols"; exit 1; fi
+	@echo "PASS: production shell has no host test seam; HeartAI user objects need no libc/C++ runtime"
 
 test-shell-path: $(BUILD)/shell_path_host_test
 	$(BUILD)/shell_path_host_test
@@ -387,6 +427,7 @@ test:
 	$(MAKE) test-memory
 	$(MAKE) test-nx-permissions
 	$(MAKE) test-shell-path
+	$(MAKE) test-shell-hai
 	$(MAKE) test-shell-config
 	$(MAKE) test-elf64-disk
 	$(MAKE) test-valve-manager

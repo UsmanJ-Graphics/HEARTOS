@@ -8,7 +8,14 @@ PIT ticks, estimated uptime at the configured 100 Hz PIT rate, free physical
 pages below 4 GiB, active process count, and the current safety state. CPU
 utilization, per-process resource usage, and storage health are not measured
 yet. `Hrecords` displays the newest 32 kernel-recorded Heart signals with their
-state transitions. Eight unsupported syscall numbers within one PIT second
+state transitions. `hai` prints a read-only HeartAI advisory built from the
+same telemetry snapshot syscall: CPU load (after a second `hai` run supplies a
+baseline), memory pressure, and process load, with I/O, temperature, and
+security-threat shown as unavailable. It never prints a classification today,
+is labeled advisory and unvalidated (the starter model is hand-authored), and
+cannot change Heart state, capabilities, programs, files, or ValveManager
+decisions. See `heart/HeartAI/README.md` for its limits.
+Eight unsupported syscall numbers within one PIT second
 trigger the initial probe detector; the disposable QEMU disk includes
 `PROBE.ELF` for testing. `Heart::report` is kernel-only, so the shell can inspect
 records but cannot create events or set safety state.

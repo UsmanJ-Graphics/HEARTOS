@@ -55,9 +55,9 @@ and export checks.
 
 `bridge.hpp`/`bridge.cpp` add a pure, allocation-free, syscall-free adapter from
 two `GET_TELEMETRY` v5 snapshots to HeartAI features. It is not linked into the
-kernel or the shell yet; a user-space caller reads the snapshots and passes them
-in. It is advisory only and cannot change Heart state, capabilities, launches,
-files, or ValveManager decisions.
+kernel. A user-space caller reads the snapshots and passes them in; the HeartShell
+`hai` command (below) is the first such caller. It is advisory only and cannot
+change Heart state, capabilities, launches, files, or ValveManager decisions.
 
 Derived from live telemetry (each carries its own validity bit):
 
@@ -80,6 +80,41 @@ Run `make test-heart-ai-bridge` for host tests and
 `make heart-ai-bridge-freestanding` for a compile-only check with the kernel's
 freestanding flags.
 
+### HeartShell `hai` command
+
+`bridge_shell.h`/`bridge_shell.cpp` expose one C-callable function,
+`heartai_shell_report`, which runs the bridge's own `derive_from_telemetry`,
+`advise`, and `render_report` on snapshots the shell already read. It makes no
+syscalls and has no write path. The shell command (`user/shell/main.c`) reads
+one snapshot with the existing `GET_TELEMETRY` syscall; no syscall was added.
+`hai` works in the shell and the desktop Terminal, takes no arguments, and
+prints the advisory report: three derived features, three named-unavailable
+features, `classification: unavailable`, and a footer stating that no state,
+capability, launch, file, or ValveManager action is taken.
+
+Limits to keep in mind:
+
+- `hai` keeps its own CPU baseline, separate from `status`, so neither command
+  disturbs the other's sampling. The first `hai` after boot reports
+  `cpu_load: unavailable (no baseline ...)`; run it again for a CPU sample. The
+  window is the time since the previous `hai`, and the shell's own work counts
+  as non-idle, so very short windows are noisy.
+- A snapshot that fails validation, or a failed `GET_TELEMETRY` call, prints an
+  "unavailable" message and no feature values; a rejected snapshot does not
+  replace the baseline.
+- Live telemetry cannot supply I/O load, temperature pressure, or security
+  threat, so `hai` never prints a classification. If a classification path is
+  ever enabled, scores are raw and uncalibrated, not probabilities.
+- Heart state is shown as context only and is not an input.
+- The desktop Terminal's output buffer is bounded; the report is about 650 to
+  700 bytes and is truncated safely if the buffer is smaller.
+
+Run `make test-shell-hai` for the shell integration test (host-only telemetry
+seam, enabled by `HEARTOS_SHELL_HOST_TEST`), and `make check-shell-hai-production`
+to confirm the freestanding shell contains no test seam and the HeartAI user
+objects need no libc or C++ runtime symbols.
+
 Phase 9 is **not complete**. Remaining: sensors for I/O, temperature, and a
-trusted security signal; a labeled dataset and model validation; a shell or
-desktop consumer of the bridge; voice integration; BrainAI orchestration.
+trusted security signal; a labeled dataset and model validation; any use of
+classifications beyond this advisory display; voice integration; BrainAI
+orchestration.

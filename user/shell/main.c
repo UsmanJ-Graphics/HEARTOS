@@ -10,6 +10,7 @@
 #include "../gui/desktop.h"
 #include "shell_api.h"
 #include "shell_config.h"
+#include "../../heart/HeartAI/bridge_shell.h"
 
 enum
 {
@@ -59,6 +60,9 @@ static char shell_current_directory[PATH_CAPACITY] = "/";
 static char shell_session_username[USERNAME_CAPACITY] = "guest";
 static HeartOSTelemetrySnapshot shell_cpu_baseline;
 static int shell_have_cpu_baseline;
+/* `hai` keeps its own baseline so it never disturbs `status` sampling. */
+static HeartOSTelemetrySnapshot shell_hai_baseline;
+static int shell_hai_have_baseline;
 static char* shell_capture_output;
 static size_t shell_capture_capacity;
 static size_t shell_capture_length;
@@ -1313,6 +1317,58 @@ static int file_syscall_self_test(void)
     return passed && close_result == 0 && stale_result == (uint64_t)-9;
 }
 
+#ifdef HEARTOS_SHELL_HOST_TEST
+/* Host-only seam: lets tests script GET_TELEMETRY results. It is not compiled
+ * into the freestanding shell, which always uses the real syscall below. */
+uint64_t (*heartos_shell_test_telemetry_hook)(HeartOSTelemetrySnapshot*);
+#endif
+
+static uint64_t hai_read_telemetry(HeartOSTelemetrySnapshot* snapshot)
+{
+#ifdef HEARTOS_SHELL_HOST_TEST
+    /* Never fall back to int 0x80 on a host; fail closed instead. */
+    return heartos_shell_test_telemetry_hook
+        ? heartos_shell_test_telemetry_hook(snapshot) : (uint64_t)-1;
+#else
+    return syscall1(SYS_GET_TELEMETRY, (uint64_t)(uintptr_t)snapshot);
+#endif
+}
+
+/* Read-only HeartAI advisory. Uses only GET_TELEMETRY plus the bridge's own
+ * validation and rendering; it changes no Heart state, capability, program,
+ * file, or ValveManager decision. */
+static void execute_hai(void)
+{
+    HeartOSTelemetrySnapshot snapshot = {0};
+    char report[HEARTAI_SHELL_REPORT_CAPACITY];
+    size_t length = 0;
+
+    if (hai_read_telemetry(&snapshot) != 0)
+    {
+        write_text("HeartAI advisory unavailable: HeartTelemetry snapshot could not be read.\r\n");
+        return;
+    }
+
+    const int status = heartai_shell_report(
+        shell_hai_have_baseline ? &shell_hai_baseline : NULL, &snapshot,
+        report, sizeof(report), &length);
+    if (status == HEARTAI_SHELL_OK)
+    {
+        write_bytes(report, length);
+        shell_hai_baseline = snapshot;
+        shell_hai_have_baseline = 1;
+    }
+    else if (status == HEARTAI_SHELL_INVALID_CURRENT)
+    {
+        write_text("HeartAI advisory unavailable: telemetry snapshot failed validation; no features were derived.\r\n");
+    }
+    else
+    {
+        shell_hai_have_baseline = 0;
+        write_text("HeartAI advisory unavailable: internal check failed; baseline discarded.\r\n");
+    }
+}
+
 static void execute_command(const char* command, char* current_directory,
                             char* shell_username,
                             HeartOSTelemetrySnapshot* cpu_baseline,
@@ -1323,7 +1379,7 @@ static void execute_command(const char* command, char* current_directory,
 
     if (string_equals(command, "help"))
     {
-        write_text("Commands: help, status, Hdesktop, Hmonitor, Hmouse, Hrecords, Hcaps, ticks, mem, echo text, Hwhoami, Hconfig user name|save|load, Hpwd, Hcd path, Hls [path], Htree [path], Hrun path [arguments], Htouch name, Hcreate path/name, Hmkdir path/name, Hrmdir path/name, Hrename old => new, Hcopy source => new, Hrm path/name, write name text, Hcat path, Hwrite path text\r\n");
+        write_text("Commands: help, status, Hdesktop, Hmonitor, Hmouse, Hrecords, Hcaps, hai, ticks, mem, echo text, Hwhoami, Hconfig user name|save|load, Hpwd, Hcd path, Hls [path], Htree [path], Hrun path [arguments], Htouch name, Hcreate path/name, Hmkdir path/name, Hrmdir path/name, Hrename old => new, Hcopy source => new, Hrm path/name, write name text, Hcat path, Hwrite path text\r\n");
         write_text("Console: Page Up/Down scrolls recent output; new output returns to the live prompt.\r\n");
     }
     else if (string_equals(command, "Hcaps"))
@@ -1414,6 +1470,14 @@ static void execute_command(const char* command, char* current_directory,
     else if (string_equals(command, "Hrecords"))
     {
         execute_heart_records();
+    }
+    else if (string_equals(command, "hai"))
+    {
+        execute_hai();
+    }
+    else if (starts_with(command, "hai "))
+    {
+        write_text("Usage: hai (read-only advisory; takes no arguments)\r\n");
     }
     else if (string_equals(command, "mem"))
     {
