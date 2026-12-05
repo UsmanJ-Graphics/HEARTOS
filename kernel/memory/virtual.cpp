@@ -3,6 +3,7 @@
 #include "physical.hpp"
 #include "critical_section.hpp"
 #include "nx.hpp"
+#include "phys_access.hpp"
 
 #include <stdint.h>
 
@@ -26,16 +27,110 @@ namespace
     bool nx_active = false;
     Memory::IrqSpinLock page_table_lock;
 
+    /* Privileged hardware operations. The kernel build executes the original
+       instructions. Under HEARTOS_HOST_TEST they act on the simulated state in
+       Memory::Virtual::HostTest::hardware, so a host test can drive the real
+       page-table code without CR3, INVLPG, CPUID or MSR access. */
+#if defined(HEARTOS_HOST_TEST)
+    static void hw_cpuid(uint32_t leaf, uint32_t* a, uint32_t* b,
+                         uint32_t* c, uint32_t* d)
+    {
+        const Memory::Virtual::HostTest::HardwareState& hw =
+            Memory::Virtual::HostTest::hardware;
+        *a = 0;
+        *b = 0;
+        *c = 0;
+        *d = 0;
+        if (leaf == 0x80000000u)
+            *a = hw.cpuid_max_extended_leaf;
+        else if (leaf == Memory::Virtual::CPUID_EXTENDED_FEATURES_LEAF &&
+                 hw.cpuid_max_extended_leaf >= leaf)
+            *d = hw.cpuid_extended_edx;
+    }
+
+    static uint64_t hw_read_efer()
+    {
+        return Memory::Virtual::HostTest::hardware.efer;
+    }
+
+    static void hw_write_efer(uint64_t value)
+    {
+        Memory::Virtual::HostTest::hardware.efer = value;
+        ++Memory::Virtual::HostTest::hardware.efer_writes;
+    }
+
+    static uint64_t hw_read_cr3()
+    {
+        return Memory::Virtual::HostTest::hardware.cr3;
+    }
+
+    static void hw_write_cr3(uint64_t value)
+    {
+        Memory::Virtual::HostTest::hardware.cr3 = value;
+        ++Memory::Virtual::HostTest::hardware.cr3_writes;
+    }
+
+    static void hw_invlpg(uint64_t virtual_address)
+    {
+        Memory::Virtual::HostTest::hardware.last_invlpg = virtual_address;
+        ++Memory::Virtual::HostTest::hardware.invlpg_count;
+    }
+#else
+    static void hw_cpuid(uint32_t leaf, uint32_t* a, uint32_t* b,
+                         uint32_t* c, uint32_t* d)
+    {
+        __asm__ __volatile__("cpuid"
+            : "=a"(*a), "=b"(*b), "=c"(*c), "=d"(*d)
+            : "a"(leaf), "c"(0));
+    }
+
+    static uint64_t hw_read_efer()
+    {
+        uint32_t efer_low = 0;
+        uint32_t efer_high = 0;
+        __asm__ __volatile__("rdmsr" : "=a"(efer_low), "=d"(efer_high)
+                             : "c"(static_cast<uint32_t>(
+                                 Memory::Virtual::EFER_MSR)));
+        return static_cast<uint64_t>(efer_low) |
+               (static_cast<uint64_t>(efer_high) << 32);
+    }
+
+    static void hw_write_efer(uint64_t value)
+    {
+        __asm__ __volatile__("wrmsr" : : "c"(static_cast<uint32_t>(
+                                 Memory::Virtual::EFER_MSR)),
+                             "a"(static_cast<uint32_t>(value)),
+                             "d"(static_cast<uint32_t>(value >> 32))
+                             : "memory");
+    }
+
+    static uint64_t hw_read_cr3()
+    {
+        uint64_t value = 0;
+        __asm__ __volatile__("mov %%cr3, %0" : "=r"(value));
+        return value;
+    }
+
+    static void hw_write_cr3(uint64_t value)
+    {
+        __asm__ __volatile__("mov %0, %%cr3" : : "r"(value) : "memory");
+    }
+
+    static void hw_invlpg(uint64_t virtual_address)
+    {
+        __asm__ __volatile__("invlpg (%0)" : : "r"(virtual_address)
+                             : "memory");
+    }
+#endif
+
     static bool enable_cpu_nx()
     {
         uint32_t maximum_leaf = 0;
         uint32_t ignored_b = 0;
         uint32_t ignored_c = 0;
         uint32_t ignored_d = 0;
-        __asm__ __volatile__("cpuid"
-            : "=a"(maximum_leaf), "=b"(ignored_b), "=c"(ignored_c),
-              "=d"(ignored_d)
-            : "a"(0x80000000u), "c"(0));
+        hw_cpuid(0x80000000u, &maximum_leaf, &ignored_b, &ignored_c,
+                 &ignored_d);
         if (maximum_leaf < Memory::Virtual::CPUID_EXTENDED_FEATURES_LEAF)
             return false;
 
@@ -43,42 +138,28 @@ namespace
         uint32_t features_b = 0;
         uint32_t features_c = 0;
         uint32_t features_d = 0;
-        __asm__ __volatile__("cpuid"
-            : "=a"(features_a), "=b"(features_b), "=c"(features_c),
-              "=d"(features_d)
-            : "a"(Memory::Virtual::CPUID_EXTENDED_FEATURES_LEAF), "c"(0));
+        hw_cpuid(Memory::Virtual::CPUID_EXTENDED_FEATURES_LEAF, &features_a,
+                 &features_b, &features_c, &features_d);
         (void)features_a;
         (void)features_b;
         (void)features_c;
         if (!Memory::Virtual::cpu_reports_nx(maximum_leaf, features_d))
             return false;
 
-        uint32_t efer_low = 0;
-        uint32_t efer_high = 0;
-        __asm__ __volatile__("rdmsr" : "=a"(efer_low), "=d"(efer_high)
-                             : "c"(static_cast<uint32_t>(
-                                 Memory::Virtual::EFER_MSR)));
-        uint64_t efer = static_cast<uint64_t>(efer_low) |
-                        (static_cast<uint64_t>(efer_high) << 32);
+        uint64_t efer = hw_read_efer();
         efer = Memory::Virtual::enable_nx_in_efer(efer);
-        __asm__ __volatile__("wrmsr" : : "c"(static_cast<uint32_t>(
-                                 Memory::Virtual::EFER_MSR)),
-                             "a"(static_cast<uint32_t>(efer)),
-                             "d"(static_cast<uint32_t>(efer >> 32))
-                             : "memory");
+        hw_write_efer(efer);
         return Memory::Virtual::nx_is_enabled(efer);
     }
 
     static uint64_t current_cr3()
     {
-        uint64_t value = 0;
-        __asm__ __volatile__("mov %%cr3, %0" : "=r"(value));
-        return value & ADDRESS_MASK;
+        return hw_read_cr3() & ADDRESS_MASK;
     }
 
     static void invalidate(uint64_t virtual_address)
     {
-        __asm__ __volatile__("invlpg (%0)" : : "r"(virtual_address) : "memory");
+        hw_invlpg(virtual_address);
     }
 
     static bool canonical(uint64_t address)
@@ -91,8 +172,9 @@ namespace
 
     static volatile uint64_t* table_at(uint64_t physical_address)
     {
+        /* Identity map on the kernel; simulated RAM in host tests. */
         return reinterpret_cast<volatile uint64_t*>(
-            static_cast<uintptr_t>(physical_address & ADDRESS_MASK));
+            Memory::phys_to_ptr(physical_address & ADDRESS_MASK));
     }
 
     static void copy_table(uint64_t destination, uint64_t source)
@@ -283,7 +365,7 @@ namespace
             return true;
 
         *parent_entry = 0;
-        invalidate(reinterpret_cast<uint64_t>(child));
+        invalidate(Memory::ptr_to_phys(const_cast<uint64_t*>(child)));
         if (Memory::Physical::free_page(entry & ADDRESS_MASK))
             return true;
 
@@ -655,8 +737,7 @@ namespace Memory
                 return false;
             }
 
-            __asm__ __volatile__("mov %0, %%cr3" : : "r"(
-                address_space->root_physical_address) : "memory");
+            hw_write_cr3(address_space->root_physical_address);
             return true;
         }
 
@@ -923,8 +1004,7 @@ namespace Memory
             const bool returned = activate_address_space(&original_space);
             if (!returned)
             {
-                __asm__ __volatile__("mov %0, %%cr3" : : "r"(original_root)
-                                     : "memory");
+                hw_write_cr3(original_root);
                 passed = false;
             }
 
@@ -969,6 +1049,9 @@ namespace Memory
             if (isolated_translation && activate_address_space(&test_space))
             {
                 activated = active_root() == test_space.root_physical_address;
+#if !defined(HEARTOS_HOST_TEST)
+                /* A host process cannot dereference the fake user VA, so
+                   this hardware-aliasing check is boot/QEMU-only. */
                 volatile uint64_t* const user_alias =
                     reinterpret_cast<volatile uint64_t*>(
                         static_cast<uintptr_t>(test_virtual_address));
@@ -978,6 +1061,7 @@ namespace Memory
                 user_alias[0] = 0x4845415254555352ULL;
                 activated = activated &&
                     physical_alias[0] == 0x4845415254555352ULL;
+#endif
             }
 
             /* Creating a process while a user address space is active must
@@ -1029,8 +1113,7 @@ namespace Memory
             const AddressSpace original_space{original_root};
             if (!activate_address_space(&original_space))
             {
-                __asm__ __volatile__("mov %0, %%cr3" : : "r"(original_root)
-                                     : "memory");
+                hw_write_cr3(original_root);
                 passed = false;
             }
 
@@ -1055,3 +1138,40 @@ namespace Memory
         }
     }
 }
+
+#if defined(HEARTOS_HOST_TEST)
+namespace Memory
+{
+    namespace Virtual
+    {
+        namespace HostTest
+        {
+            void reset_state()
+            {
+                paging_initialized = false;
+                nx_active = false;
+                root_table_address = 0;
+                hardware = HardwareState{};
+            }
+
+            bool seed_active_root(uint64_t root_physical_address,
+                                  bool nx_is_active)
+            {
+                if (root_physical_address == 0 ||
+                    root_physical_address >= MAX_PHYSICAL_ADDRESS ||
+                    (root_physical_address & (PAGE_SIZE - 1)) != 0)
+                {
+                    return false;
+                }
+                root_table_address = root_physical_address;
+                hardware.cr3 = root_physical_address;
+                nx_active = nx_is_active;
+                if (nx_is_active)
+                    hardware.efer = enable_nx_in_efer(hardware.efer);
+                paging_initialized = true;
+                return true;
+            }
+        }
+    }
+}
+#endif

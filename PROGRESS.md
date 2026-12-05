@@ -46,14 +46,23 @@ implemented:
 - **Phase 3 — Memory:** physical frame allocator, page-frame manager, virtual
   memory manager, kernel heap, and user address spaces are implemented for the
   current single-CPU, UEFI-only scope. NX/W^X is enforced and was confirmed by
-  the user's QEMU boot log. A source audit mapped each item to its host tests
-  and boot self-tests (see `kernel/memory/README.md`) and found no defects; it
-  added host tests for reserved ranges and malformed memory maps. The memory
-  code is protected by single-CPU IRQ guards only; there are no SMP locks and
-  SMP safety is not claimed. Still future work: SMP locking and TLB shootdown,
-  per-frame reference counts, demand paging, `mmap`, swapping, copy-on-write,
-  and other general-purpose virtual-memory policy. Still required: a UEFI boot
-  of the current tree and a host test seam for the page-table code.
+  the supplied QEMU UEFI boot log, which shows the current boot self-tests
+  passing. A source audit mapped each item to its host tests and boot
+  self-tests (see `kernel/memory/README.md`) and found no defects; it added
+  host tests for reserved ranges and malformed memory maps. The allocator,
+  heap, and page-table code use IRQ-save spinlocks (`IrqSpinLock`: local
+  interrupts off, then an atomic lock), which serialize their metadata. The
+  kernel is still single-CPU with no application-processor startup and no TLB
+  shootdown, so SMP safety is not claimed. The page-table code now has a host
+  test seam: `make test-virtual-memory` runs the real `virtual.cpp` routines
+  (map, unmap, translate, NX gating, address-space clone/activate/destroy,
+  user-page permissions and W^X, rollback on allocation failure) on simulated
+  RAM, with CR3, `invlpg`, CPUID, and EFER replaced by host-test hooks. Still
+  verified only by hardware/QEMU boot tests: real CR3 and TLB behavior, CPU
+  enforcement of NX and user bits, page faults, and successful
+  `copy_to_user`/`copy_from_user`. Still future work: SMP locking across CPUs
+  and TLB shootdown, per-frame reference counts, demand paging, `mmap`,
+  swapping, copy-on-write, and other general-purpose virtual-memory policy.
 - **Phase 4 — Processes:** process/thread structures, context switching,
   scheduling, synchronization primitives, process wait/reap, and ring-3 fault
   isolation are present. The user's QEMU log confirms #UD, #PF, and #GP from
@@ -176,7 +185,7 @@ ValveManager, which remains the project's safety boundary.
 | 1 HeartBoot | Complete | BIOS and UEFI boot paths reach the x86-64 kernel; UEFI boot has been run on QEMU and laptop hardware per user reports. |
 | 2 HeartKernel core | Substantial foundation | Kernel initialization, logging, exceptions, memory, processes, drivers, filesystem, and syscalls exist. Security and telemetry subsystems remain future work. |
 | 3 CPU architecture | Partial | GDT/TSS, IDT, exception reporting, PIC/PIT, ring-3 transitions, and syscall entry work. APIC/HPET support, IST exception stacks, and SMP are absent. |
-| 4 Memory management | Implemented foundation | Physical-page allocator, heap, page tables, address spaces, user mappings, and reclamation checks are present. Single-CPU IRQ guards protect the allocator, heap, and page-table mutators; SMP locking, BIOS memory maps, and general-purpose VM policy remain. |
+| 4 Memory management | Implemented foundation | Physical-page allocator, heap, page tables, address spaces, user mappings, and reclamation checks are present. IRQ-save spinlocks protect the allocator, heap, and page tables on a single CPU, and `make test-virtual-memory` runs the real page-table code on simulated RAM; SMP startup, TLB shootdown, BIOS memory maps, and general-purpose VM policy remain. |
 | 5 Timer and scheduler | Implemented foundation | PIT ticks, round-robin preemption, thread lifecycle, blocking/wakeup, joins, and address-space/TSS switching pass boot self-tests. SMP scheduling remains unsupported. |
 | 6 Processes and user space | Partial | Kernel/user processes, the ring-3 HeartOS shell, and the ring-3 HeartMonitor application work. Persistent accounts and a separate HeartAI service are not implemented. |
 | 7 IPC | Implemented foundation | Kernel message queues and process IPC tests pass. The later Heart/Brain synchronization bus is not implemented. |

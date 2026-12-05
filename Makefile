@@ -37,7 +37,7 @@ UEFI_USB_IMAGE:=$(BUILD)/heartos-uefi-usb.img
 AHCI_TEST_DISK:=$(BUILD)/heartos-ahci-test.img
 AHCI_LAUNCHER_DISK:=$(BUILD)/heartos-launcher-test.img
 
-.PHONY: all bios uefi usb-image run run-vga run-uefi clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-pe64 test-winapi-compat test-vfs-seek test-memory test-nx-permissions test-shell-path test-shell-hai check-shell-hai-production test-shell-config test-elf64-disk test-valve-manager test-heart-state-machine test-heart-instincts test-heart-ai test-heart-ai-bridge heart-ai-bridge-freestanding test-heart-ai-training train-heart-ai test-cpu-accounting test-gui-transition test-reproducible-fixtures
+.PHONY: all bios uefi usb-image run run-vga run-uefi clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-pe64 test-winapi-compat test-vfs-seek test-memory test-nx-permissions test-virtual-memory test-shell-path test-shell-hai check-shell-hai-production test-shell-config test-elf64-disk test-valve-manager test-heart-state-machine test-heart-instincts test-heart-ai test-heart-ai-bridge heart-ai-bridge-freestanding test-heart-ai-training train-heart-ai test-cpu-accounting test-gui-transition test-reproducible-fixtures
 
 all: bios uefi
 
@@ -351,6 +351,15 @@ $(BUILD)/nx_permissions_host_test: tests/nx_permissions_host_test.cpp kernel/mem
 test-nx-permissions: $(BUILD)/nx_permissions_host_test
 	$(BUILD)/nx_permissions_host_test
 
+# Runs the real kernel/memory/virtual.cpp page-table code on simulated RAM; the
+# hardware-only operations (CR3, INVLPG, CPUID, EFER) are host test hooks.
+$(BUILD)/virtual_memory_host_test: tests/virtual_memory_host_test.cpp kernel/memory/virtual.cpp kernel/memory/virtual.hpp kernel/memory/physical.cpp kernel/memory/physical.hpp kernel/memory/critical_section.hpp kernel/memory/phys_access.hpp kernel/memory/nx.hpp kernel/memory/user_permissions.hpp | $(BUILD)
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \
+		tests/virtual_memory_host_test.cpp kernel/memory/virtual.cpp kernel/memory/physical.cpp -o $@
+
+test-virtual-memory: $(BUILD)/virtual_memory_host_test
+	$(BUILD)/virtual_memory_host_test
+
 $(BUILD)/elf64_disk_host_test: tests/elf64_disk_host_test.cpp kernel/process/elf64.cpp kernel/process/pe64.cpp kernel/process/winapi_compat.cpp kernel/filesystem/fat32.cpp kernel/filesystem/vfs.cpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \
 		tests/elf64_disk_host_test.cpp kernel/process/elf64.cpp \
@@ -426,6 +435,7 @@ test:
 	$(MAKE) test-vfs-seek
 	$(MAKE) test-memory
 	$(MAKE) test-nx-permissions
+	$(MAKE) test-virtual-memory
 	$(MAKE) test-shell-path
 	$(MAKE) test-shell-hai
 	$(MAKE) test-shell-config

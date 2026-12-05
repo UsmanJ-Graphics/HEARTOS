@@ -33,18 +33,23 @@ for each item is mapped in `kernel/memory/README.md`.
 - [x] Physical frame allocator (bitmap built from UEFI conventional memory)
 - [x] Page-frame manager (frame state, reserved ranges, and counters; no
   per-frame reference counts or owners)
-- [x] Virtual memory manager (4 KiB map/unmap/translate, NX gating)
+- [x] Virtual memory manager (4 KiB map/unmap/translate, NX gating; real code
+  host-tested on simulated RAM by `make test-virtual-memory`)
 - [x] Kernel heap (first-fit; single allocations up to 4032 bytes)
 - [x] User address spaces (isolated clone, per-page permissions, NX/W^X)
 
-Future work, not part of this checklist: SMP locking and TLB shootdown (memory
-code uses single-CPU IRQ guards only), BIOS memory maps, memory above 4 GiB,
+Future work, not part of this checklist: SMP startup and TLB shootdown (memory
+code uses IRQ-save spinlocks on a single CPU; multi-CPU use is unsupported),
+BIOS memory maps, memory above 4 GiB,
 per-frame reference counts, demand paging, `mmap`, swapping, copy-on-write,
 ASLR, huge pages, larger heap allocations, and kernel-side W^X.
 
-Verification still required: a UEFI boot (`make run-uefi`) of the current tree
-showing the physical, heap, NX, address-space, and user-isolation self-tests
-passing, and a host test seam for the page-table code in `virtual.cpp`.
+Verification: the supplied QEMU UEFI boot log shows the current boot
+self-tests passing. `make test-memory`, `make test-nx-permissions`, and
+`make test-virtual-memory` cover the allocator, heap, NX/permission logic, and
+the real page-table routines on simulated RAM. Real CR3/TLB behavior, CPU
+enforcement of NX and user bits, page faults, and successful user copies are
+checked only by the boot self-tests (`make run-uefi`).
 
 ## Phase 4 — Processes
 - Process/thread structures
