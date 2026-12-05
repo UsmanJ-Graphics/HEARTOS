@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "toolkit.h"
+#include "transition.h"
 #include "../monitor/monitor.h"
 #include "../../include/heartos_syscall.h"
 #include "../../include/heartos_keyboard.h"
@@ -414,39 +415,16 @@ typedef struct
     int visible;
 } BrowserWindow;
 
-enum
-{
-    WINDOW_TRANSITION_DURATION_TICKS = 12,
-    WINDOW_TRANSITION_PHASE_TICKS = 2,
-    WINDOW_TRANSITION_PHASE_COUNT = 6
-};
-
-typedef struct
-{
-    uint32_t x;
-    uint32_t y;
-    uint32_t width;
-    uint32_t height;
-    uint32_t ticks_remaining;
-    uint8_t phase;
-    int opening;
-    int active;
-} WindowTransition;
-
 static void begin_window_transition(WindowTransition* transition,
                                     const BrowserWindow* window, int opening)
 {
-    transition->x = window->x;
-    transition->y = window->y;
-    transition->width = window->width;
-    transition->height = window->height;
-    transition->ticks_remaining = WINDOW_TRANSITION_DURATION_TICKS;
-    transition->phase = 0;
-    transition->opening = opening;
-    transition->active = 1;
+    window_transition_begin(transition, window->x, window->y, window->width,
+                            window->height, opening, HeartGui_get_ticks());
 }
 
-static void draw_window_transition(const WindowTransition* transition)
+/* Draw the current frame's border. The first drawn frame starts the clock. */
+static void draw_window_transition(const HeartGuiDisplayInfo* display,
+                                   WindowTransition* transition)
 {
     if (!transition->active)
         return;
@@ -458,10 +436,16 @@ static void draw_window_transition(const WindowTransition* transition)
          COLOR_PANEL};
     const uint8_t phase = transition->phase < WINDOW_TRANSITION_PHASE_COUNT
         ? transition->phase : WINDOW_TRANSITION_PHASE_COUNT - 1;
-    draw_drag_outline(transition->x, transition->y, transition->width,
-                      transition->height,
-                      transition->opening ? opening_colors[phase]
-                                          : closing_colors[phase]);
+    const uint32_t color = transition->opening ? opening_colors[phase]
+                                               : closing_colors[phase];
+    WindowTransitionRect rects[WINDOW_TRANSITION_RECT_COUNT];
+    const unsigned count = window_transition_outline(
+        transition, display->width, display->height, rects);
+    for (unsigned index = 0; index < count; ++index)
+        rect(rects[index].x, rects[index].y, rects[index].width,
+             rects[index].height, color);
+    if (!transition->anchored)
+        window_transition_anchor(transition, HeartGui_get_ticks());
 }
 
 static int next_window_focus(int current, int files_visible,
@@ -1121,12 +1105,6 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
         terminal_window.x = 24;
         terminal_window.y = 52;
     }
-    if (start_app == 0)
-        begin_window_transition(&window_transition, &window, 1);
-    else if (start_app == 1 && monitor_supports_desktop_window(display))
-        begin_window_transition(&window_transition, &monitor_window, 1);
-    else if (start_app == 2)
-        begin_window_transition(&window_transition, &terminal_window, 1);
     char path[HEARTOS_MAX_FILE_PATH_LENGTH + 1] = "/";
     int selected = 0;
     int desktop_selection = start_app == 1 ? 1 : start_app == 2 ? 2 : 0;
@@ -1146,6 +1124,15 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
         heart_monitor_run();
         return;
     }
+
+    /* Start the border clock only once setup is done and the window is about
+     * to be drawn. */
+    if (start_app == 0)
+        begin_window_transition(&window_transition, &window, 1);
+    else if (start_app == 1)
+        begin_window_transition(&window_transition, &monitor_window, 1);
+    else if (start_app == 2)
+        begin_window_transition(&window_transition, &terminal_window, 1);
 
     int redraw = 1;
     int redraw_terminal_only = 0;
@@ -1178,7 +1165,7 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
             draw_desktop_dock(display, focus, dock_pulse_phase,
                               desktop_motion_enabled &&
                                   dock_pulse_remaining != 0);
-            draw_window_transition(&window_transition);
+            draw_window_transition(display, &window_transition);
             (void)HeartGui_set_pointer(*pointer_x, *pointer_y,
                                        *pointer_buttons);
             redraw = 0;
@@ -1194,7 +1181,7 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
             draw_desktop_dock(display, focus, dock_pulse_phase,
                               desktop_motion_enabled &&
                                   dock_pulse_remaining != 0);
-            draw_window_transition(&window_transition);
+            draw_window_transition(display, &window_transition);
             (void)HeartGui_set_pointer(*pointer_x, *pointer_y,
                                        *pointer_buttons);
             redraw_terminal_only = 0;
@@ -1226,22 +1213,20 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                                            *pointer_buttons);
             }
         }
-        if (key == 0 && window_transition.active)
+        if (window_transition.active)
         {
-            --window_transition.ticks_remaining;
-            if (window_transition.ticks_remaining == 0)
-            {
-                window_transition.active = 0;
+            /* Advance on every wakeup, not only idle ticks, so held keys
+             * cannot freeze the border, and by elapsed PIT ticks, so slow
+             * redraws cannot stretch it. The final full redraw erases it. */
+            const WindowTransitionEvent transition_event =
+                window_transition_update(&window_transition,
+                                         HeartGui_get_ticks());
+            if (transition_event == WINDOW_TRANSITION_EVENT_FINISHED)
                 redraw = 1;
-            }
-            else if (window_transition.ticks_remaining %
-                         WINDOW_TRANSITION_PHASE_TICKS == 0)
+            else if (transition_event ==
+                     WINDOW_TRANSITION_EVENT_PHASE_CHANGED)
             {
-                const uint32_t elapsed = WINDOW_TRANSITION_DURATION_TICKS -
-                                         window_transition.ticks_remaining;
-                window_transition.phase = (uint8_t)(elapsed /
-                    WINDOW_TRANSITION_PHASE_TICKS);
-                draw_window_transition(&window_transition);
+                draw_window_transition(display, &window_transition);
                 (void)HeartGui_set_pointer(*pointer_x, *pointer_y,
                                            *pointer_buttons);
             }
@@ -1336,6 +1321,7 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
             }
             else if (desktop_selection == 3)
             {
+                window_transition_cancel(&window_transition);
                 run_settings_page(display, pointer_x, pointer_y,
                                   pointer_buttons);
                 redraw = 1;
@@ -1768,6 +1754,7 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                         }
                         else
                         {
+                            window_transition_cancel(&window_transition);
                             run_settings_page(display, pointer_x, pointer_y,
                                               pointer_buttons);
                         }

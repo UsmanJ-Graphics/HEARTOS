@@ -62,8 +62,14 @@ those limits clear.
    prompt has a separated, shaded input row and uses the renderer's actual
    12-pixel cell width. The desktop now has a Settings page with a session-only
    dock-motion toggle and live display metrics. Opening, minimizing, and
-   closing windows now pulse only the affected border over 120 ms from PIT
-   ticks, without blocking the event loop. QEMU verification of these latest
+   closing windows now pulse only the affected border over 120 ms, without
+   blocking the event loop. The timing is in `transition.h` and follows elapsed
+   PIT ticks on every event-loop wakeup, so held keys cannot freeze the border
+   and slow redraws cannot stretch it. The clock starts when the first frame is
+   drawn, border strips are clipped to the display, and Settings cancels an
+   in-flight transition. The final full redraw erases the border. The dock-motion
+   toggle does not yet gate window transitions. Host timing and geometry checks
+   run with `make test-gui-transition`. QEMU verification of these latest
    settings and transition changes remains; broader visual refinement is next.
 
 ## First desktop acceptance checks
@@ -84,3 +90,7 @@ those limits clear.
   data is presented as real.
 - Window movement and opening do not freeze input or require a full-screen
   animation.
+- Opening, minimizing, and closing a window each show a brief border pulse that
+  ends after about 120 ms, leaves no stale border pixels, and keeps keyboard and
+  pointer input responsive, including while a key is held. Not yet observed in
+  QEMU.

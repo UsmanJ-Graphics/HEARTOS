@@ -19,6 +19,11 @@ not a HeartAI training dataset.
 joining, absolute paths, `.`/`..` normalization, path-length rejection, Hrun
 path/argument parsing, and Htree child-path construction on the host.
 
+`make test-gui-transition` checks the desktop's 120 ms window-border transition
+timing against elapsed PIT ticks and verifies clipped, non-overlapping border
+geometry at screen edges and for small or degenerate windows. It tests the
+transition state logic only; the visual effect still needs QEMU verification.
+
 `make test-filesystem` builds a host test, generates the disposable GPT/FAT32
 image, then checks case-insensitive nested file reads, root and subdirectory
 listings, VFS integration, validated multi-entry LFN reads, short-alias
