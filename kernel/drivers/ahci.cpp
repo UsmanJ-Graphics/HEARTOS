@@ -1,6 +1,7 @@
 #include "ahci.hpp"
 
 #include "pci.hpp"
+#include "../interrupts/interrupts.hpp"
 #include "../memory/physical.hpp"
 #include "../memory/virtual.hpp"
 
@@ -8,6 +9,7 @@ namespace
 {
     constexpr uint32_t HBA_CAP = 0x00;
     constexpr uint32_t HBA_GHC = 0x04;
+    constexpr uint32_t HBA_IS = 0x08;
     constexpr uint32_t HBA_PI = 0x0C;
     constexpr uint32_t HBA_CAP2 = 0x24;
     constexpr uint32_t HBA_BOHC = 0x28;
@@ -38,6 +40,13 @@ namespace
     constexpr uint32_t PORT_CMD_FIS_RUNNING = 1U << 14;
 
     constexpr uint32_t PORT_IS_TASK_FILE_ERROR = 1U << 30;
+    constexpr uint32_t PORT_IS_D2H_REGISTER_FIS = 1U << 0;
+    constexpr uint32_t PORT_IS_FATAL_ERRORS =
+        (1U << 30) | (1U << 29) | (1U << 28) | (1U << 27);
+    constexpr uint32_t MSI_PORT_INTERRUPT_MASK =
+        PORT_IS_D2H_REGISTER_FIS | PORT_IS_FATAL_ERRORS;
+    constexpr uint32_t MSI_WAIT_TICKS = 100; /* 1 s at the 100 Hz PIT */
+    constexpr uint64_t MSI_WAIT_SPIN_LIMIT = 300000000ULL;
     constexpr uint32_t SATA_SIGNATURE = 0x00000101U;
     constexpr uint32_t ATAPI_SIGNATURE = 0xEB140101U;
     constexpr uint8_t FIS_TYPE_REG_H2D = 0x27;
@@ -120,6 +129,14 @@ namespace
     PortContext disk_port{};
     bool controller_initialized = false;
     bool lba48_supported = false;
+
+    /* Written by the MSI handler (interrupt context), read by the waiter. */
+    volatile bool msi_armed = false;
+    volatile bool msi_done = false;
+    volatile bool msi_error = false;
+    volatile uint32_t msi_isr_count = 0;
+    volatile uint32_t msi_port_status = 0;
+    volatile uint32_t* msi_hba = nullptr;
 
     static uint32_t read_register(volatile uint32_t* registers,
                                   uint32_t offset)
@@ -282,7 +299,8 @@ namespace
     }
 
     static bool issue_dma_command(uint8_t command, uint64_t lba,
-                                  bool use_lba48, bool is_write)
+                                  bool use_lba48, bool is_write,
+                                  bool wait_for_msi = false)
     {
         if (!disk_port.ready)
             return false;
@@ -360,7 +378,33 @@ namespace
                        0xFFFFFFFFU);
         write_register(disk_port.registers, PORT_ERROR, 0xFFFFFFFFU);
         __asm__ __volatile__("sfence" ::: "memory");
+        if (wait_for_msi)
+        {
+            msi_error = false;
+            msi_done = false;
+            msi_armed = true;
+        }
         write_register(disk_port.registers, PORT_COMMAND_ISSUE, command_bit);
+
+        if (wait_for_msi)
+        {
+            /* Completion must be reported by the MSI handler. Bounded by
+             * both PIT ticks and a spin cap, so a missing interrupt (or a
+             * stalled timer) cannot hang boot. */
+            const uint64_t start_ticks = Interrupts::timer_ticks();
+            for (uint64_t spin = 0; spin < MSI_WAIT_SPIN_LIMIT; ++spin)
+            {
+                if (msi_done ||
+                    Interrupts::timer_ticks() - start_ticks >= MSI_WAIT_TICKS)
+                {
+                    break;
+                }
+                __asm__ __volatile__("pause");
+            }
+            msi_armed = false;
+            if (!msi_done || msi_error)
+                return false;
+        }
 
         bool command_completed = false;
         for (uint32_t spin = 0; spin < POLL_LIMIT; ++spin)
@@ -385,6 +429,54 @@ namespace
         const uint32_t task_file = read_register(
             disk_port.registers, PORT_TASK_FILE_DATA);
         return (task_file & (1U | busy_mask)) == 0;
+    }
+
+    /* AHCI MSI completion handler. Interrupt context: register access and
+     * volatile stores only. Port status is cleared write-one-to-clear
+     * (PxIS first, then the matching HBA IS bit). */
+    static void ahci_msi_handler()
+    {
+        volatile uint32_t* const hba = msi_hba;
+        volatile uint32_t* const port = disk_port.registers;
+        if (!hba || !port)
+            return;
+
+        const uint32_t port_bit = 1U << controller_summary.first_sata_port;
+        if ((read_register(hba, HBA_IS) & port_bit) == 0)
+            return; /* Not ours / nothing pending. */
+
+        const uint32_t status = read_register(port, PORT_INTERRUPT_STATUS);
+        write_register(port, PORT_INTERRUPT_STATUS, status);
+        write_register(hba, HBA_IS, port_bit);
+
+        msi_isr_count = msi_isr_count + 1;
+        msi_port_status = msi_port_status | status;
+        if (!msi_armed)
+            return;
+        if ((status & PORT_IS_FATAL_ERRORS) != 0)
+        {
+            msi_error = true;
+            msi_done = true;
+        }
+        else if ((status & PORT_IS_D2H_REGISTER_FIS) != 0)
+        {
+            msi_done = true;
+        }
+    }
+
+    /* Returns the HBA/port to the polling configuration: interrupts off at
+     * the HBA and the port, all pending status cleared. */
+    static void quiesce_ahci_interrupts()
+    {
+        volatile uint32_t* const hba = msi_hba;
+        volatile uint32_t* const port = disk_port.registers;
+        if (!hba || !port)
+            return;
+        write_register(hba, HBA_GHC,
+                       read_register(hba, HBA_GHC) & ~GHC_INTERRUPT_ENABLE);
+        write_register(port, PORT_INTERRUPT_ENABLE, 0);
+        write_register(port, PORT_INTERRUPT_STATUS, 0xFFFFFFFFU);
+        write_register(hba, HBA_IS, 0xFFFFFFFFU);
     }
 
     static bool issue_flush_cache_command(uint8_t command)
@@ -765,5 +857,127 @@ namespace AHCI
     Summary summary()
     {
         return controller_summary;
+    }
+
+    MsiTestResult msi_read_self_test()
+    {
+        MsiTestResult result{};
+        result.status = MsiTestStatus::NotApplicable;
+        result.vector = Interrupts::AHCI_MSI_VECTOR;
+
+        if (!controller_initialized || !disk_port.ready ||
+            !controller_summary.device_identified ||
+            controller_summary.logical_sector_size != SECTOR_SIZE)
+        {
+            result.detail = "no usable AHCI disk";
+            return result;
+        }
+        const PCI::Summary pci = PCI::summary();
+        if (!pci.ahci.found)
+        {
+            result.detail = "no AHCI PCI function";
+            return result;
+        }
+
+        /* Pure capability checks first; nothing is written yet. */
+        const PCI::Msi::Plan plan =
+            PCI::Msi::select(PCI::query_capabilities(pci.ahci.address));
+        if (plan.reason != PCI::Msi::Reason::Ok)
+        {
+            result.detail = PCI::Msi::describe(plan.reason);
+            return result;
+        }
+
+        const char* apic_detail = "";
+        if (!Interrupts::local_apic_initialize(&apic_detail))
+        {
+            result.detail = apic_detail;
+            return result;
+        }
+        result.apic_id = Interrupts::local_apic_id();
+
+        /* Polled reference read, taken before any interrupt is enabled. */
+        uint8_t polled[SECTOR_SIZE];
+        uint8_t via_msi[SECTOR_SIZE];
+        if (!read_sector(0, polled))
+        {
+            result.detail = "polled reference read failed";
+            return result;
+        }
+
+        msi_hba = reinterpret_cast<volatile uint32_t*>(
+            static_cast<uintptr_t>(controller_summary.mmio_base));
+        msi_isr_count = 0;
+        msi_port_status = 0;
+        msi_armed = false;
+        msi_done = false;
+        msi_error = false;
+
+        /* Order: handler registered, device quiet, MSI enabled, then (and
+         * only then) the AHCI interrupt enables. */
+        if (!Interrupts::set_msi_handler(Interrupts::AHCI_MSI_VECTOR,
+                                         ahci_msi_handler))
+        {
+            result.detail = "could not register the MSI handler";
+            return result;
+        }
+        quiesce_ahci_interrupts();
+
+        PCI::MsiState msi_state{};
+        const PCI::Msi::Reason enabled = PCI::enable_msi(
+            pci.ahci.address, Interrupts::AHCI_MSI_VECTOR,
+            result.apic_id, &msi_state);
+        if (enabled != PCI::Msi::Reason::Ok)
+        {
+            Interrupts::set_msi_handler(Interrupts::AHCI_MSI_VECTOR, nullptr);
+            result.detail = PCI::Msi::describe(enabled);
+            return result;
+        }
+
+        write_register(disk_port.registers, PORT_INTERRUPT_ENABLE,
+                       MSI_PORT_INTERRUPT_MASK);
+        write_register(msi_hba, HBA_GHC,
+                       read_register(msi_hba, HBA_GHC) | GHC_INTERRUPT_ENABLE);
+
+        const bool read_ok = issue_dma_command(
+            lba48_supported ? ATA_CMD_READ_DMA_EXT : ATA_CMD_READ_DMA, 0,
+            lba48_supported, false, true);
+        bool data_matches = false;
+        if (read_ok)
+        {
+            const volatile uint8_t* const source =
+                reinterpret_cast<volatile const uint8_t*>(
+                    static_cast<uintptr_t>(disk_port.data_page));
+            data_matches = true;
+            for (uint32_t index = 0; index < SECTOR_SIZE; ++index)
+            {
+                via_msi[index] = source[index];
+                if (via_msi[index] != polled[index])
+                    data_matches = false;
+            }
+        }
+
+        /* Always return to polling, whatever happened. */
+        quiesce_ahci_interrupts();
+        PCI::disable_msi(pci.ahci.address, &msi_state);
+        Interrupts::set_msi_handler(Interrupts::AHCI_MSI_VECTOR, nullptr);
+        quiesce_ahci_interrupts();
+
+        result.isr_count = msi_isr_count;
+        result.port_status = msi_port_status;
+        if (read_ok && data_matches && result.isr_count != 0)
+        {
+            result.status = MsiTestStatus::Passed;
+            result.detail = "completion delivered through the MSI handler";
+        }
+        else
+        {
+            result.status = MsiTestStatus::DeliveryFailed;
+            result.detail = result.isr_count == 0
+                ? "MSI enabled but the completion ISR never ran"
+                : (!read_ok ? "MSI read did not complete cleanly"
+                            : "MSI read data differed from polled read");
+        }
+        return result;
     }
 }

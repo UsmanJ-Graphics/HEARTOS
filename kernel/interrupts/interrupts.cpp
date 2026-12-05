@@ -9,6 +9,7 @@
 #include "../process/scheduler.hpp"
 #include "../process/process.hpp"
 #include "../memory/physical.hpp"
+#include "../memory/virtual.hpp"
 #include "../heart/instincts.hpp"
 #include "../heart/state_machine.hpp"
 #include "../telemetry/cpu_accounting.hpp"
@@ -29,10 +30,14 @@ extern "C" void (*isr_stub_table[32])();
 extern "C" void (*irq_stub_table[16])();
 extern "C" void isr_255();
 extern "C" void user_syscall_interrupt_stub();
+extern "C" void isr_msi_ahci();
+extern "C" void lapic_spurious_stub();
 extern "C" uint64_t __attribute__((sysv_abi))
     exception_dispatch(const ExceptionFrame* frame);
 extern "C" uint64_t __attribute__((sysv_abi))
     irq_dispatch(const ExceptionFrame* frame);
+extern "C" void __attribute__((sysv_abi))
+    msi_dispatch(const ExceptionFrame* frame);
 
 namespace
 {
@@ -69,6 +74,40 @@ namespace
     static_assert(sizeof(IdtGate) == 16, "x86_64 IDT gate must be 16 bytes");
     static_assert(sizeof(IdtRegister) == 10, "x86_64 IDTR must be 10 bytes");
 
+    /* Local APIC (xAPIC MMIO only). */
+    constexpr uint32_t MSR_APIC_BASE = 0x1B;
+    constexpr uint64_t APIC_BASE_X2APIC = 1ULL << 10;
+    constexpr uint64_t APIC_BASE_ENABLE = 1ULL << 11;
+    constexpr uint64_t APIC_BASE_ADDRESS_MASK = 0x000FFFFFFFFFF000ULL;
+    constexpr uint64_t LAPIC_FIXED_ADDRESS = 0xFEE00000ULL;
+    constexpr uint32_t LAPIC_ID = 0x20;
+    constexpr uint32_t LAPIC_VERSION = 0x30;
+    constexpr uint32_t LAPIC_TPR = 0x80;
+    constexpr uint32_t LAPIC_EOI = 0xB0;
+    constexpr uint32_t LAPIC_SVR = 0xF0;
+    constexpr uint32_t LAPIC_LVT_LINT0 = 0x350;
+    constexpr uint32_t LAPIC_SVR_ENABLE = 1U << 8;
+    constexpr uint32_t LAPIC_LVT_MASKED = 1U << 16;
+    constexpr uint32_t LAPIC_LVT_EXTINT_UNMASKED = 0x700U;
+    constexpr uint32_t CPUID_EDX_APIC = 1U << 9;
+    constexpr uint64_t TIMER_RECHECK_SPIN_LIMIT = 200000000ULL;
+
+    static_assert(Interrupts::AHCI_MSI_VECTOR >= 48 &&
+                  Interrupts::AHCI_MSI_VECTOR != 0x80 &&
+                  Interrupts::AHCI_MSI_VECTOR != 0xFF,
+                  "MSI vector must avoid exceptions, PIC and syscall");
+    static_assert(Interrupts::LAPIC_SPURIOUS_VECTOR >= 48 &&
+                  Interrupts::LAPIC_SPURIOUS_VECTOR != 0x80 &&
+                  Interrupts::LAPIC_SPURIOUS_VECTOR != 0xFF &&
+                  Interrupts::LAPIC_SPURIOUS_VECTOR !=
+                      Interrupts::AHCI_MSI_VECTOR,
+                  "spurious vector must be distinct and not catch-all");
+
+    volatile uint32_t* volatile lapic_registers = nullptr;
+    volatile Interrupts::MsiHandler ahci_msi_handler = nullptr;
+    bool lapic_ready = false;
+    uint8_t lapic_apic_id = 0;
+
     IdtGate idt[256];
     volatile uint64_t pit_tick_count = 0;
     uint32_t pit_frequency_hz = 0;
@@ -97,6 +136,25 @@ namespace
         Serial::write("0x");
         for (int shift = 60; shift >= 0; shift -= 4)
             Serial::putc(digits[(value >> shift) & 0xF]);
+    }
+
+    static uint32_t lapic_read(volatile uint32_t* base, uint32_t offset)
+    {
+        return base[offset / sizeof(uint32_t)];
+    }
+
+    static void lapic_write(volatile uint32_t* base, uint32_t offset,
+                            uint32_t value)
+    {
+        base[offset / sizeof(uint32_t)] = value;
+    }
+
+    static uint64_t read_msr(uint32_t msr)
+    {
+        uint32_t low = 0;
+        uint32_t high = 0;
+        __asm__ __volatile__("rdmsr" : "=a"(low), "=d"(high) : "c"(msr));
+        return (static_cast<uint64_t>(high) << 32) | low;
     }
 
     static void pic_io_wait()
@@ -145,6 +203,10 @@ namespace Interrupts
 
         for (size_t irq = 0; irq < IRQ_VECTOR_COUNT; ++irq)
             set_gate(IRQ_VECTOR_BASE + irq, irq_stub_table[irq]);
+
+        /* Local-APIC vectors; inert until the LAPIC and a device use them. */
+        set_gate(AHCI_MSI_VECTOR, isr_msi_ahci);
+        set_gate(LAPIC_SPURIOUS_VECTOR, lapic_spurious_stub);
 
         const IdtRegister idtr = {
             static_cast<uint16_t>(sizeof(idt) - 1),
@@ -231,6 +293,132 @@ namespace Interrupts
         return true;
     }
 
+    bool local_apic_ready()
+    {
+        return lapic_ready;
+    }
+
+    uint8_t local_apic_id()
+    {
+        return lapic_apic_id;
+    }
+
+    bool set_msi_handler(uint8_t vector, MsiHandler handler)
+    {
+        if (vector != AHCI_MSI_VECTOR)
+            return false;
+        ahci_msi_handler = handler;
+        __asm__ __volatile__("" : : : "memory");
+        return true;
+    }
+
+    bool local_apic_initialize(const char** detail)
+    {
+        const char* reason = "";
+        const auto fail = [&](const char* text) -> bool
+        {
+            reason = text;
+            if (detail)
+                *detail = reason;
+            return false;
+        };
+
+        if (lapic_ready)
+            return true;
+        if (!idt_initialized || !pit_started)
+            return fail("interrupt subsystem not ready (timer not started)");
+
+        uint64_t rflags = 0;
+        __asm__ __volatile__("pushfq; pop %0" : "=r"(rflags));
+        if ((rflags & (1ULL << 9)) == 0)
+            return fail("interrupts are disabled");
+
+        uint32_t cpuid_eax = 1, cpuid_ebx = 0, cpuid_ecx = 0, cpuid_edx = 0;
+        __asm__ __volatile__("cpuid"
+                             : "+a"(cpuid_eax), "=b"(cpuid_ebx),
+                               "=c"(cpuid_ecx), "=d"(cpuid_edx));
+        if ((cpuid_edx & CPUID_EDX_APIC) == 0)
+            return fail("CPUID reports no local APIC");
+
+        const uint64_t apic_base_msr = read_msr(MSR_APIC_BASE);
+        if ((apic_base_msr & APIC_BASE_ENABLE) == 0)
+            return fail("local APIC is globally disabled");
+        if ((apic_base_msr & APIC_BASE_X2APIC) != 0)
+            return fail("x2APIC mode is active; MMIO access is unsafe");
+
+        /* MSI messages always target 0xFEExxxxx, so a relocated LAPIC could
+         * not receive them. */
+        const uint64_t base = apic_base_msr & APIC_BASE_ADDRESS_MASK;
+        if (base != LAPIC_FIXED_ADDRESS)
+            return fail("local APIC is not at 0xFEE00000");
+
+        uint64_t translated = 0;
+        if (!Memory::Virtual::translate(base, &translated) ||
+            translated != base)
+        {
+            return fail("local APIC page is not identity-mapped");
+        }
+
+        volatile uint32_t* const regs =
+            reinterpret_cast<volatile uint32_t*>(
+                static_cast<uintptr_t>(base));
+        const uint32_t version = lapic_read(regs, LAPIC_VERSION) & 0xFFU;
+        if (version < 0x10 || version > 0xFE)
+            return fail("local APIC version register looks invalid");
+
+        const uint32_t original_svr = lapic_read(regs, LAPIC_SVR);
+        const uint32_t original_lint0 = lapic_read(regs, LAPIC_LVT_LINT0);
+        const uint32_t original_tpr = lapic_read(regs, LAPIC_TPR);
+
+        __asm__ __volatile__("cli" : : : "memory");
+        lapic_write(regs, LAPIC_TPR, 0);
+        lapic_write(regs, LAPIC_SVR,
+                    (original_svr & ~0xFFU) | LAPIC_SVR_ENABLE |
+                        LAPIC_SPURIOUS_VECTOR);
+        if ((original_svr & LAPIC_SVR_ENABLE) == 0 &&
+            (lapic_read(regs, LAPIC_LVT_LINT0) & LAPIC_LVT_MASKED) != 0)
+        {
+            /* Newly enabled LAPIC: keep 8259 interrupts flowing through
+             * LINT0 in the standard virtual-wire (ExtINT) configuration. */
+            lapic_write(regs, LAPIC_LVT_LINT0, LAPIC_LVT_EXTINT_UNMASKED);
+        }
+        const bool enabled =
+            (lapic_read(regs, LAPIC_SVR) & LAPIC_SVR_ENABLE) != 0;
+        if ((rflags & (1ULL << 9)) != 0)
+            __asm__ __volatile__("sti" : : : "memory");
+
+        bool timer_still_ticking = false;
+        if (enabled)
+        {
+            const uint64_t start = pit_tick_count;
+            for (uint64_t spin = 0; spin < TIMER_RECHECK_SPIN_LIMIT; ++spin)
+            {
+                if (pit_tick_count - start >= 2)
+                {
+                    timer_still_ticking = true;
+                    break;
+                }
+                __asm__ __volatile__("pause");
+            }
+        }
+
+        if (!enabled || !timer_still_ticking)
+        {
+            __asm__ __volatile__("cli" : : : "memory");
+            lapic_write(regs, LAPIC_LVT_LINT0, original_lint0);
+            lapic_write(regs, LAPIC_SVR, original_svr);
+            lapic_write(regs, LAPIC_TPR, original_tpr);
+            __asm__ __volatile__("sti" : : : "memory");
+            return fail(enabled
+                ? "timer interrupts stalled after LAPIC enable; restored"
+                : "local APIC software enable did not stick");
+        }
+
+        lapic_apic_id = static_cast<uint8_t>(lapic_read(regs, LAPIC_ID) >> 24);
+        lapic_registers = regs;
+        lapic_ready = true;
+        return true;
+    }
 }
 
 extern "C" uint64_t __attribute__((sysv_abi))
@@ -287,15 +475,39 @@ extern "C" uint64_t __attribute__((sysv_abi))
     return terminate_protected_application ? 1 : 0;
 }
 
-/* Returns nonzero only after a ring-3 fault was recorded as the process
-   exit; the stub then returns to the kernel continuation. Every other
-   exception is fatal and never returns. */
+/* Local-APIC delivered MSI. Interrupt context: no logging, allocation,
+   blocking or scheduler calls. Always signals LAPIC EOI and never touches
+   the 8259 PICs. */
+extern "C" void __attribute__((sysv_abi))
+    msi_dispatch(const ExceptionFrame* frame)
+{
+    if (frame->vector == Interrupts::AHCI_MSI_VECTOR)
+    {
+        const Interrupts::MsiHandler handler = ahci_msi_handler;
+        if (handler)
+            handler();
+    }
+
+    volatile uint32_t* const regs = lapic_registers;
+    if (regs)
+        lapic_write(regs, LAPIC_EOI, 0);
+}
+
+/* Returns 2 when a ring-3 anonymous-page fault was resolved, 1 after a
+   ring-3 fault was recorded as process exit, and otherwise never returns. */
 extern "C" uint64_t __attribute__((sysv_abi))
     exception_dispatch(const ExceptionFrame* frame)
 {
     uint64_t page_fault_address = 0;
     if (frame->vector == 14)
         __asm__ __volatile__("mov %%cr2, %0" : "=r"(page_fault_address));
+
+    if (frame->vector == 14 && (frame->cs & 3) == 3 &&
+        Process::resolve_user_memory_fault(page_fault_address,
+                                           frame->error_code))
+    {
+        return 2; /* Retry the user instruction after committing a zero page. */
+    }
 
     if (FaultPolicy::should_terminate_user_process(frame->vector,
                                                    frame->cs) &&

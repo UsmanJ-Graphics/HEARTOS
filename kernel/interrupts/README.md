@@ -20,3 +20,20 @@ passed.
 The IDT reserves vector `0x80` for a temporary DPL3 privilege-transition test.
 Its handler accepts only the test's user-mode marker and returns to a kernel
 continuation. It is not a general system-call interface.
+
+Two vectors belong to the local APIC rather than the 8259 PIC: `0x50`
+(`AHCI_MSI_VECTOR`, the AHCI MSI completion vector) and `0xEF`
+(`LAPIC_SPURIOUS_VECTOR`, which returns with a bare `iretq` and no EOI). The
+MSI stub uses the same saved-register frame as the IRQ stubs and calls
+`msi_dispatch`, which runs the registered handler (interrupt context: no
+logging, allocation, blocking or scheduler calls) and issues a LAPIC EOI. It
+never acknowledges the PIC. The PIC vectors 32-47, vector `0x80`, ring-3 fault
+handling and the timer path are unchanged.
+
+`Interrupts::local_apic_initialize()` is optional and runs after the timer
+starts. It requires CPUID APIC support, a globally enabled LAPIC in xAPIC mode
+(x2APIC is refused), the base at `0xFEE00000`, and that page identity-mapped in
+the active page tables. It enables the LAPIC software-enable bit, programs the
+spurious vector, and confirms PIT ticks still arrive; otherwise it restores the
+original LAPIC registers and reports a reason, and callers keep polling. No
+IOAPIC, INTx routing, LAPIC timer or SMP support exists.

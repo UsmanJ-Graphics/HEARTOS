@@ -32,4 +32,28 @@ namespace AHCI
     /* Writes only the reserved scratch sector carrying the test marker. */
     bool write_sector_self_test();
     Summary summary();
+
+    enum class MsiTestStatus : uint8_t
+    {
+        Passed,          /* the AHCI completion ISR ran and the data matched */
+        NotApplicable,   /* MSI unsuitable or unavailable; polling retained */
+        DeliveryFailed   /* MSI was enabled but no valid ISR completion */
+    };
+
+    struct MsiTestResult
+    {
+        MsiTestStatus status;
+        const char* detail;       /* static text: reason or short summary */
+        uint32_t isr_count;       /* AHCI MSI handler invocations observed */
+        uint32_t port_status;     /* OR of PxIS bits seen by the handler */
+        uint8_t vector;
+        uint8_t apic_id;
+    };
+
+    /* Optional, bounded, read-only self-test: reads sector 0 with the
+     * completion delivered by PCI MSI and checks it against a polled read.
+     * MSI, the AHCI interrupt enables and the handler are always torn down
+     * before returning, so all other I/O keeps polling. Must be called
+     * after Interrupts::start_timer(). Never hangs on a missing interrupt. */
+    MsiTestResult msi_read_self_test();
 }

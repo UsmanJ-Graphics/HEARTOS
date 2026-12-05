@@ -72,6 +72,103 @@ namespace
         Shell::run();
     }
 
+    /*
+     * Boot-time smoke test for PCI::query_capabilities(), run against the
+     * AHCI function found by enumeration. Discovery is READ-ONLY: it does not
+     * enable MSI/MSI-X, change PCI command bits, or route any interrupt.
+     * Both "capabilities found" and "no capabilities" are valid outcomes, and
+     * a defective optional capability list only produces a warning; it never
+     * affects PCI enumeration or boot.
+     */
+    static void pci_capability_query_smoke_test(
+        const PCI::DeviceAddress& address)
+    {
+        namespace Cap = PCI::Capabilities;
+
+        const uint64_t bdf =
+            (static_cast<uint64_t>(address.bus) << 16) |
+            (static_cast<uint64_t>(address.device) << 8) |
+            address.function;
+        const PCI::CapabilityResult result = PCI::query_capabilities(address);
+
+        if (!Cap::list_is_valid(result))
+        {
+            switch (result.status)
+            {
+            case Cap::Status::Malformed:
+                Log::warn("PCI capability list is malformed; capability discovery skipped (non-fatal).");
+                break;
+            case Cap::Status::Unreadable:
+                Log::warn("PCI capability list is unreadable; capability discovery skipped (non-fatal).");
+                break;
+            default:
+                Log::warn("PCI capability list is unsupported; capability discovery skipped (non-fatal).");
+                break;
+            }
+            Log::info(Cap::describe(result.error));
+            Log::hex("PCI capability query BDF", bdf);
+            Log::hex("PCI capability error offset", result.error_offset);
+            return;
+        }
+
+        Log::info("PCI capability query self-test passed.");
+        Log::info("PCI capability discovery is read-only; MSI/MSI-X remain disabled and no interrupts are routed.");
+        Log::hex("PCI capability query BDF", bdf);
+        Log::hex("PCI capability records visited", result.count);
+        if (result.has_msi)
+        {
+            Log::info("PCI MSI capability: present.");
+            Log::hex("PCI MSI vectors supported", result.msi.vectors_supported);
+        }
+        else
+        {
+            Log::info("PCI MSI capability: not present.");
+        }
+        if (result.has_msix)
+        {
+            Log::info("PCI MSI-X capability: present.");
+            Log::hex("PCI MSI-X table size", result.msix.table_size);
+        }
+        else
+        {
+            Log::info("PCI MSI-X capability: not present.");
+        }
+    }
+
+    /*
+     * Optional AHCI MSI completion self-test. It reads sector 0 with the
+     * completion delivered through PCI MSI and the local APIC, with a bounded
+     * timeout. "Passed" is reported only if the AHCI completion ISR actually
+     * ran. If MSI is unsuitable or no interrupt arrives, MSI is torn down and
+     * the existing polling path remains in use (warning only, never an
+     * error). Capability presence alone is never reported as MSI success.
+     */
+    static void ahci_msi_completion_self_test()
+    {
+        const AHCI::MsiTestResult result = AHCI::msi_read_self_test();
+        switch (result.status)
+        {
+        case AHCI::MsiTestStatus::Passed:
+            Log::info("AHCI MSI completion self-test passed; the AHCI completion ISR ran.");
+            Log::hex("AHCI MSI vector", result.vector);
+            Log::hex("AHCI MSI target APIC ID", result.apic_id);
+            Log::hex("AHCI MSI ISR invocations", result.isr_count);
+            Log::hex("AHCI MSI port interrupt status seen", result.port_status);
+            Log::info("AHCI MSI was disabled again; ordinary disk I/O keeps using polling.");
+            break;
+        case AHCI::MsiTestStatus::NotApplicable:
+            Log::info("AHCI MSI not used; polling fallback retained (existing DMA read path unchanged).");
+            Log::info(result.detail ? result.detail : "no reason reported");
+            break;
+        default:
+            Log::warn("AHCI MSI completion self-test did not pass; MSI disabled, polling fallback retained.");
+            Log::info(result.detail ? result.detail : "no reason reported");
+            Log::hex("AHCI MSI ISR invocations", result.isr_count);
+            Log::hex("AHCI MSI port interrupt status seen", result.port_status);
+            break;
+        }
+    }
+
     static void log_boot_diagnostic_summary()
     {
         const unsigned long long boot_errors = Log::error_count();
@@ -171,6 +268,11 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                 pci.ahci.address.function;
             Log::hex("AHCI controller BDF", bdf);
             Log::hex("AHCI controller BAR5", pci.ahci.bar5 & 0xFFFFFFF0U);
+            pci_capability_query_smoke_test(pci.ahci.address);
+        }
+        else
+        {
+            Log::info("PCI capability query skipped; no AHCI controller to query.");
         }
     }
     else
@@ -989,6 +1091,15 @@ extern "C" void kmain(HeartOSBootInfo* boot)
         {
             Log::error("PIT timer interrupt self-test timed out.");
         }
+
+#if !defined(HEARTOS_DISABLE_AHCI_MSI_SELF_TEST)
+        /* Needs the PIC remapped and interrupts enabled, so it follows the
+         * timer start. Skipped if the timer self-test did not pass. */
+        if (Interrupts::timer_ticks() - start_ticks >= 5)
+            ahci_msi_completion_self_test();
+        else
+            Log::info("AHCI MSI self-test skipped because timer interrupts are not confirmed; polling retained.");
+#endif
     }
     else
     {

@@ -4,10 +4,13 @@ extern exception_dispatch
 extern irq_dispatch
 extern heartos_syscall_dispatch
 extern heartos_user_mode_returned
+extern msi_dispatch
 global isr_stub_table
 global isr_255
 global irq_stub_table
 global user_syscall_interrupt_stub
+global isr_msi_ahci
+global lapic_spurious_stub
 
 section .text
 
@@ -94,6 +97,20 @@ IRQ_NO_ERROR 13
 IRQ_NO_ERROR 14
 IRQ_NO_ERROR 15
 
+; Dedicated local-APIC vectors. They are NOT PIC interrupts: the handler
+; issues a LAPIC EOI (in msi_dispatch) and must never touch the 8259 PICs.
+; 0x50 must match Interrupts::AHCI_MSI_VECTOR in interrupts.cpp.
+isr_msi_ahci:
+    push qword 0
+    push qword 0x50
+    jmp near msi_common
+
+; A spurious LAPIC interrupt is returned from without an EOI, as the
+; architecture requires. It touches no registers. 0xEF is the vector
+; programmed into the LAPIC spurious-interrupt vector register.
+lapic_spurious_stub:
+    iretq
+
 irq_common:
     cld
     push rax
@@ -158,6 +175,50 @@ irq_common:
     pop rax
     add rsp, 16
     jmp near heartos_user_mode_returned
+
+; Same saved-register layout and frame pointer as irq_common, but the C++
+; side returns nothing and execution always resumes at the interrupted code.
+msi_common:
+    cld
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rbp
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    push r13
+    push r14
+    push r15
+
+    mov r12, rsp
+    lea rdi, [rsp + 15 * 8]
+    and rsp, -16
+    call msi_dispatch
+    mov rsp, r12
+
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rbp
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
+    add rsp, 16
+    iretq
 
 user_syscall_common:
     cld
@@ -250,8 +311,9 @@ isr_common:
     call exception_dispatch
     mov rsp, r12
 
-    ; A nonzero result means a ring-3 fault was recorded as the process exit.
-    ; Leave through the same path as EXIT and the PROTECT timer termination.
+    ; 2 retries a resolved demand-zero page fault; 1 exits a faulted user task.
+    cmp al, 2
+    je .user_fault_retry
     test al, al
     jnz .user_fault_exit
 
@@ -279,6 +341,26 @@ isr_common:
     ; Drop the vector and error code (real or dummy) pushed by the stub.
     add rsp, 16
     jmp near heartos_user_mode_returned
+
+.user_fault_retry:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rbp
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
+    ; Drop vector/error and return to the faulting ring-3 instruction.
+    add rsp, 16
+    iretq
 
 section .rodata
 align 8
