@@ -38,6 +38,7 @@ except ImportError:  # pragma: no cover
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 IMAGE_BASE = 0x140000000
 STUB_PAGE = IMAGE_BASE + 0x3000          # stub page directly after the 0x3000-byte image
+COMMAND_LINE_PAGE = STUB_PAGE + 0x1000   # matches the loader's adjacent layout
 STACK_LOW, STACK_TOP = 0x40006000, 0x40008000
 USER_HEAP_BASE = 0x7000000000            # process.cpp: first allocation has a NON-ZERO upper dword
 FIRST_FD = 3                              # Process::FIRST_FILE_DESCRIPTOR (adjust to your value)
@@ -270,26 +271,52 @@ class GuestKernel:
         uc.reg_write(UC_X86_REG_RAX, ret)
 
 
-def _build_stub_dump(workdir):
+def _compile_stub_dump(workdir):
     includes = ["-I", str(ROOT / "kernel" / "process")]
     if os.environ.get("HEARTOS_WINAPI_INCLUDE"):
         includes = ["-I", os.environ["HEARTOS_WINAPI_INCLUDE"]] + includes
     exe = workdir / "stub_dump"
     subprocess.run(["g++", "-std=c++17", *includes, str(ROOT / "tests" / "winapi_stub_dump.cpp"),
                     str(ROOT / "kernel" / "process" / "winapi_compat.cpp"), "-o", str(exe)], check=True)
-    subprocess.run([str(exe), str(workdir / "stubs.bin"), str(workdir / "offsets.json")], check=True)
-    return (workdir / "stubs.bin").read_bytes(), json.loads((workdir / "offsets.json").read_text())
+    return exe
 
 
-def _build_fixture(workdir, name="MEMTEST.EXE", hello=None):
+def _run_stub_dump(exe, workdir, module_path="/MEMTEST.EXE",
+                   command_line_path="/MEMTEST.EXE", arguments=""):
+    stubs = workdir / "stubs.bin"
+    offsets = workdir / "offsets.json"
+    command_line = workdir / "command_line.bin"
+    subprocess.run([str(exe), str(stubs), str(offsets), str(command_line),
+                    module_path, command_line_path, arguments,
+                    str(STUB_PAGE), str(COMMAND_LINE_PAGE)], check=True)
+    return (stubs.read_bytes(), json.loads(offsets.read_text()),
+            command_line.read_bytes())
+
+
+def _build_fixture(workdir, name="MEMTEST.EXE", hello=None,
+                   expect_command_line=None):
     out = workdir / name
     cmd = [sys.executable, str(ROOT / "scripts" / "build_memory_api_pe64.py"), str(out)]
     if hello is not None:
         hello_path = workdir / (name + ".hello.txt")
         hello_path.write_bytes(hello)
         cmd += ["--hello-file", str(hello_path)]
+    if expect_command_line is not None:
+        cmd += ["--expect-command-line", expect_command_line]
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
     return bytearray(out.read_bytes())
+
+
+def _expected_command_line(module_path, arguments):
+    text = module_path
+    if text.startswith("/"):
+        text = "C:" + text
+    text = text.replace("/", "\\")
+    if " " in module_path or "\t" in module_path:
+        text = '"' + text + '"'
+    if arguments:
+        text += " " + arguments
+    return text
 
 
 def _imports(pe):
@@ -317,7 +344,7 @@ def _imports(pe):
 class Env:
     """Emulated process: PE image + stub page + user stack, wired like the HeartOS PE loader."""
 
-    def __init__(self, pe, stubs, offsets, files=None):
+    def __init__(self, pe, stubs, offsets, files=None, command_line_page=b""):
         self.uc = Uc(UC_ARCH_X86, UC_MODE_64)
         self.stubs, self.off = stubs, offsets
         self.k = GuestKernel(self.uc, files if files is not None else {"/HELLO.TXT": HELLO_TXT})
@@ -328,6 +355,8 @@ class Env:
         uc.mem_write(IMAGE_BASE + 0x2000, bytes(pe[0xA00:0x1000]))
         uc.mem_map(STUB_PAGE, 0x1000, UC_PROT_ALL)
         uc.mem_write(STUB_PAGE, stubs)
+        uc.mem_map(COMMAND_LINE_PAGE, 0x1000, UC_PROT_READ)
+        uc.mem_write(COMMAND_LINE_PAGE, command_line_page)
         uc.mem_map(STACK_LOW, STACK_TOP - STACK_LOW, UC_PROT_READ | UC_PROT_WRITE)
         uc.mem_map(0, 0x1000, UC_PROT_ALL); uc.mem_write(SENTINEL, b"\xF4")  # hlt sentinel
         by_name = {"ExitProcess": "ExitProcess", "GetStdHandle": "GetStdHandle", "WriteFile": "WriteFile",
@@ -400,21 +429,78 @@ class MemtestAndStubTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = pathlib.Path(tempfile.mkdtemp(prefix="heartos_test_"))
-        cls.stubs, cls.off = _build_stub_dump(cls.tmp)
-        cls.pe = _build_fixture(cls.tmp)
+        cls.stub_dump = _compile_stub_dump(cls.tmp)
+        cls.stubs, cls.off, cls.command_line_page = _run_stub_dump(
+            cls.stub_dump, cls.tmp)
+        cls.pe = _build_fixture(cls.tmp,
+                                expect_command_line=r"C:\MEMTEST.EXE")
 
     @classmethod
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
-    def env(self, pe=None, files=None):
-        return Env(pe if pe is not None else self.pe, self.stubs, self.off, files)
+    def env(self, pe=None, files=None, command_line_page=None):
+        return Env(pe if pe is not None else self.pe, self.stubs, self.off, files,
+                   self.command_line_page if command_line_page is None
+                   else command_line_page)
+
+    def _command_line_env(self, command_line_path, arguments,
+                          module_path="/MEMTEST.EXE", expected=None,
+                          name="MEMTEST_CMDLINE.EXE"):
+        if expected is None:
+            expected = _expected_command_line(command_line_path, arguments)
+        stubs, offsets, page = _run_stub_dump(
+            self.stub_dump, self.tmp, module_path, command_line_path, arguments)
+        pe = _build_fixture(self.tmp, name, expect_command_line=expected)
+        return Env(pe, stubs, offsets, command_line_page=page)
 
     # ---- end-to-end ---------------------------------------------------------------------
     def test_memtest_exits_zero_and_prints_success(self):
         e = self.env()
         self.assertEqual(e.run_program(), ("exit", 0))
         self.assertEqual(bytes(e.k.out), b"Win64 CRT/time/file/seek APIs passed.\r\n")
+
+    # ---- GetCommandLineA/W content ------------------------------------------------------
+    def test_command_line_default_is_exact(self):
+        self.assertEqual(self.env().run_program(), ("exit", 0))
+
+    def test_command_line_with_single_argument_is_exact(self):
+        e = self._command_line_env("/MEMTEST.EXE", "marker-123")
+        self.assertEqual(e.run_program(), ("exit", 0))
+
+    def test_command_line_with_spaced_path_is_quoted(self):
+        e = self._command_line_env("/TEST DIR/MEMTEST.EXE", "alpha beta")
+        self.assertEqual(e.run_program(), ("exit", 0))
+
+    def test_command_line_with_multiple_arguments_is_exact(self):
+        e = self._command_line_env("/MEMTEST.EXE", "one two three")
+        self.assertEqual(e.run_program(), ("exit", 0))
+
+    def test_command_line_supported_length_limit(self):
+        module_path = "/" + "A" * 48 + "/MEMTEST.EXE"
+        arguments = "a" * 256
+        self.assertEqual(len(_expected_command_line(module_path, arguments)), 320)
+        e = self._command_line_env(module_path, arguments)
+        self.assertEqual(e.run_program(), ("exit", 0))
+
+    def test_command_line_mismatch_is_rejected_by_fixture(self):
+        e = self._command_line_env(
+            "/MEMTEST.EXE", "marker-124",
+            expected=r"C:\MEMTEST.EXE marker-123")
+        self.assertEqual(e.run_program(), ("exit", 52))
+
+    def test_command_line_a_and_w_return_stable_read_only_pointers(self):
+        e = self.env()
+        a_first, *_ = e.call_stub("GetCommandLineA")
+        a_second, *_ = e.call_stub("GetCommandLineA")
+        w_first, *_ = e.call_stub("GetCommandLineW")
+        w_second, *_ = e.call_stub("GetCommandLineW")
+        self.assertEqual((a_first, a_second), (COMMAND_LINE_PAGE, COMMAND_LINE_PAGE))
+        self.assertEqual((w_first, w_second),
+                         (COMMAND_LINE_PAGE + 512, COMMAND_LINE_PAGE + 512))
+        self.assertEqual(bytes(e.uc.mem_read(a_first, 14)), b"C:\\MEMTEST.EXE")
+        self.assertEqual(bytes(e.uc.mem_read(w_first, 28)),
+                         "C:\\MEMTEST.EXE".encode("utf-16le"))
 
     def test_setfilepointerex_uses_signed_qword_and_returns_position(self):
         e = self.env(); h = self._open_hello(e)
@@ -479,7 +565,7 @@ class MemtestAndStubTests(unittest.TestCase):
         e.uc.mem_write(cnt, b"\xAA" * 4)
         rax, rdi, rsi, _ = e.call_stub("ReadFile", rcx=h, rdx=buf, r8=5, r9=cnt, stack_args=(0,))
         self.assertEqual(rax, 1)
-        self.assertEqual(bytes(e.uc.mem_read(buf, 5)), b"Hello")
+        self.assertEqual(bytes(e.uc.mem_read(buf, 5)), HELLO_TXT[:5])
         self.assertEqual(struct.unpack("<I", bytes(e.uc.mem_read(cnt, 4)))[0], 5)
         self.assertEqual((rdi, rsi), (0x1111, 0x2222), "Win64 nonvolatile rdi/rsi must be preserved")
 

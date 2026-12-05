@@ -270,7 +270,7 @@ $(BUILD)/HELLO.EXE: scripts/build_hello_pe64.py | $(BUILD)
 	$(PYTHON) $< $@
 
 $(BUILD)/MEMTEST.EXE: scripts/build_memory_api_pe64.py | $(BUILD)
-	$(PYTHON) $< $@
+	$(PYTHON) $< $@ --expect-command-line 'C:\memtest.exe marker-123'
 
 prepare-ahci-launcher-disk: $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE | $(BUILD)
 	$(PYTHON) scripts/create_ahci_test_disk.py $(AHCI_LAUNCHER_DISK) $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE

@@ -485,11 +485,11 @@ namespace WinAPI
             0xB8, 0x29, 0, 0, 0,                     // mov eax,GET_PATH_KIND (41)
             0xCD, 0x80,                               // int 0x80
             0x48, 0x85, 0xC0,                         // test rax,rax
-            0x78, 0x19,                               // js .invalid
+            0x78, 0x18,                               // js .invalid
             0x83, 0xF8, 0x01,                         // cmp eax,FILE
             0x74, 0x0C,                               // je .file
             0x83, 0xF8, 0x02,                         // cmp eax,DIRECTORY
-            0x75, 0x0F,                               // jne .invalid
+            0x75, 0x0E,                               // jne .invalid
             0xB8, 0x10, 0, 0, 0,                     // FILE_ATTRIBUTE_DIRECTORY
             0x5F, 0xC3,                               // pop rdi; ret
             0xB8, 0x80, 0, 0, 0,                     // .file: FILE_ATTRIBUTE_NORMAL

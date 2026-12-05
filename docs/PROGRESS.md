@@ -1,7 +1,9 @@
 # HeartOS Progress Report
 
-**Reviewed:** 2026-12-03  
-**Current work:** Phase 17 — relocation-aware Win64 image placement
+**Reviewed:** 2026-12-05
+
+**Current work:** Phase 17 — exact Win64 command-line verification
+
 **Latest prior GUI QEMU result:** A fresh UEFI build booted with zero errors and zero
 warnings. QEMU interaction confirmed visible-window focus cycling, focused
 window borders, minimize behavior, and mouse restore from the dock while other
@@ -52,23 +54,33 @@ support. The source now passes `hrun` arguments to immutable, read-only
 `GetCommandLineA/W` strings (executable path quoted when it contains spaces,
 plus up to 256 printable ASCII argument bytes; total 320 characters), and
 rejects unsupported imports.
-The owner has now rebuilt and booted this command-line change and reported a
-successful `hrun memtest.exe marker-123` run; the fixture checks the command-line
-API prefix but does not assert the marker itself. Exact argument-content
-coverage remains open. The 256 KiB disk-backed PE file limit still needs a
-kernel build and QEMU verification; the RAM VFS still stores files up to 4096
-bytes. The runtime provides no Win32 GUI, dynamic DLL loader, or
-broad runtime. Office, browsers, VLC, Steam, games, OpenGL, and Vulkan
-applications are not expected to run yet.
+`MEMTEST.EXE` now asserts the exact ASCII and UTF-16 command-line content for
+the default path, a quoted path with spaces, single and multiple arguments, and
+the 320-character limit; a mismatch exits 52. Host C++ checks cover rejection of
+257 argument bytes and 321 total characters, and the full Unicorn fixture suite
+passes. A fresh Linux build and QEMU run are still needed to confirm
+the rebuilt fixture. The owner's earlier `hrun memtest.exe marker-123` run
+confirmed the argument-bearing launch path; the new fixture also checks the
+marker and exact content.
+The 256 KiB disk-backed PE file limit still needs a kernel build and QEMU
+verification; the RAM VFS still stores files up to 4096 bytes. The runtime
+provides no Win32 GUI, dynamic DLL loader, or broad runtime. Office, browsers,
+VLC, Steam, games, OpenGL, and Vulkan applications are not expected to run yet.
 
 `SetFilePointerEx` is now bound to a Win64 stub and syscall 40. The kernel
 copies its signed 64-bit displacement and optional result pointer safely and
 checks the output buffer before changing the file cursor. `MEMTEST.EXE` now
 exercises a negative `FILE_END` seek and checks the returned QWORD position
 (failure exit 55). The fixture shares its `LARGE_INTEGER` input/output storage
-to remain within the 4096-byte VFS limit. Host C++ checks and fixture generation pass; this new
-fixture path still needs the Linux build and QEMU run. The Unicorn tests are
-currently skipped on the Windows host because Unicorn is unavailable there.
+to remain within the 4096-byte VFS limit. Host C++ checks and fixture generation
+pass; this fixture path still needs the Linux build and QEMU run.
+
+Running the full Unicorn suite also exposed a pre-existing one-byte jump-target
+bug in the `GetFileAttributesA` stub: the negative and non-file/non-directory
+branches landed inside the `INVALID_FILE_ATTRIBUTES` return instruction. The
+displacements now target the correct block, and the missing-path regression test
+passes. Unicorn 2.1.4 is available on the Windows host, so these tests now run
+rather than skip.
 
 ## Progress estimate
 

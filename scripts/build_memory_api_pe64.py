@@ -11,6 +11,25 @@ import struct
 DEFAULT_HELLO_TXT = b"HeartOS disk-backed FAT32 read works.\r\n" * 16
 HELLO_SEEK_OFFSET = 1        # SetFilePointer target
 HELLO_READ_LENGTH = 5        # ReadFile request after the seek
+FNV1A64_OFFSET_BASIS = 0xCBF29CE484222325
+FNV1A64_PRIME = 0x100000001B3
+UINT64_MASK = (1 << 64) - 1
+
+
+def fnv1a64(data: bytes) -> int:
+    value = FNV1A64_OFFSET_BASIS
+    for byte in data:
+        value ^= byte
+        value = (value * FNV1A64_PRIME) & UINT64_MASK
+    return value
+
+
+def fnv1a64_utf16(text: str) -> int:
+    value = FNV1A64_OFFSET_BASIS
+    for character in text:
+        value ^= ord(character)
+        value = (value * FNV1A64_PRIME) & UINT64_MASK
+    return value
 
 
 def main() -> None:
@@ -20,7 +39,22 @@ def main() -> None:
                         help="the HELLO.TXT that ships on the disk image; its "
                              "size and byte at offset 1 are baked into the "
                              "fixture's checks")
+    parser.add_argument("--expect-command-line", metavar="TEXT",
+                        help="assert that GetCommandLineA/W return exactly "
+                             "TEXT (printable ASCII, at most 320 chars)")
     args = parser.parse_args()
+    expected_command_line = args.expect_command_line
+    if expected_command_line is not None:
+        if not expected_command_line:
+            raise SystemExit("--expect-command-line must not be empty")
+        if len(expected_command_line) > 320:
+            raise SystemExit("--expect-command-line exceeds 320 characters")
+        if any(ord(character) < 0x20 or ord(character) > 0x7E
+               for character in expected_command_line):
+            raise SystemExit("--expect-command-line must be printable ASCII")
+        expected_command_line_a_hash = fnv1a64(
+            expected_command_line.encode("ascii"))
+        expected_command_line_w_hash = fnv1a64_utf16(expected_command_line)
     hello = (args.hello_file.read_bytes() if args.hello_file
              else DEFAULT_HELLO_TXT)
     if len(hello) < HELLO_SEEK_OFFSET + HELLO_READ_LENGTH:
@@ -83,6 +117,15 @@ def main() -> None:
             emit(b"\xFF\x15\x00\x00\x00\x00")
         )
 
+    def emit_jump8(opcode: int) -> int:
+        return emit(bytes((opcode, 0)))
+
+    def patch_jump8(at: int, target: int) -> None:
+        displacement = target - (at + 2)
+        if not -128 <= displacement <= 127:
+            raise SystemExit("MEMTEST.EXE command-line loop jump is too large")
+        code[at + 1] = displacement & 0xFF
+
     emit(b"\x48\x83\xEC\x58")                 # shadow space plus local buffer
 
     emit(b"\x31\xC9")                         # GetModuleHandleA(NULL)
@@ -129,27 +172,70 @@ def main() -> None:
     emit(b"\x66\x83\x7C\x24\x44\x00")
     branches["module_filename_w_not_terminated"] = emit(b"\x0F\x85\x00\x00\x00\x00")
 
-    call_import("GetCommandLineA")
-    emit(b"\x48\x85\xC0")
-    branches["command_line_a_null"] = emit(b"\x0F\x84\x00\x00\x00\x00")
-    emit(b"\x48\x89\xC1")
-    emit(b"\x48\x8D\x15\x00\x00\x00\x00")
-    lea_command_line_a_prefix = len(code) - 7
-    emit(b"\x41\xB8\x03\x00\x00\x00")
-    call_import("memcmp")
-    emit(b"\x85\xC0")
-    branches["wrong_command_line_a"] = emit(b"\x0F\x85\x00\x00\x00\x00")
+    if expected_command_line is None:
+        call_import("GetCommandLineA")
+        emit(b"\x48\x85\xC0")
+        branches["command_line_a_null"] = emit(b"\x0F\x84\x00\x00\x00\x00")
+        emit(b"\x48\x89\xC1")
+        emit(b"\x48\x8D\x15\x00\x00\x00\x00")
+        lea_command_line_a_prefix = len(code) - 7
+        emit(b"\x41\xB8\x03\x00\x00\x00")
+        call_import("memcmp")
+        emit(b"\x85\xC0")
+        branches["wrong_command_line_a"] = emit(b"\x0F\x85\x00\x00\x00\x00")
 
-    call_import("GetCommandLineW")
-    emit(b"\x48\x85\xC0")
-    branches["command_line_w_null"] = emit(b"\x0F\x84\x00\x00\x00\x00")
-    emit(b"\x48\x89\xC1")
-    emit(b"\x48\x8D\x15\x00\x00\x00\x00")
-    lea_command_line_w_prefix = len(code) - 7
-    emit(b"\x41\xB8\x06\x00\x00\x00")
-    call_import("memcmp")
-    emit(b"\x85\xC0")
-    branches["wrong_command_line_w"] = emit(b"\x0F\x85\x00\x00\x00\x00")
+        call_import("GetCommandLineW")
+        emit(b"\x48\x85\xC0")
+        branches["command_line_w_null"] = emit(b"\x0F\x84\x00\x00\x00\x00")
+        emit(b"\x48\x89\xC1")
+        emit(b"\x48\x8D\x15\x00\x00\x00\x00")
+        lea_command_line_w_prefix = len(code) - 7
+        emit(b"\x41\xB8\x06\x00\x00\x00")
+        call_import("memcmp")
+        emit(b"\x85\xC0")
+        branches["wrong_command_line_w"] = emit(b"\x0F\x85\x00\x00\x00\x00")
+    else:
+        emit(b"\x49\xB9" + struct.pack("<Q", FNV1A64_PRIME))
+
+        call_import("GetCommandLineA")
+        emit(b"\x48\x85\xC0")
+        branches["command_line_a_null"] = emit(b"\x0F\x84\x00\x00\x00\x00")
+        emit(b"\x48\x89\xC1")
+        emit(b"\x49\xB8" + struct.pack("<Q", FNV1A64_OFFSET_BASIS))
+        loop_a = len(code)
+        emit(b"\x0F\xB6\x01")                 # movzx eax, byte [rcx]
+        emit(b"\x84\xC0")                     # test al, al
+        jump_done_a = emit_jump8(0x74)
+        emit(b"\x49\x31\xC0")                 # xor r8, rax
+        emit(b"\x4D\x0F\xAF\xC1")             # imul r8, r9
+        emit(b"\x48\xFF\xC1")                 # inc rcx
+        jump_loop_a = emit_jump8(0xEB)
+        done_a = len(code)
+        patch_jump8(jump_done_a, done_a)
+        patch_jump8(jump_loop_a, loop_a)
+        emit(b"\x49\xBA" + struct.pack("<Q", expected_command_line_a_hash))
+        emit(b"\x4D\x39\xD0")                 # cmp r8, r10
+        branches["wrong_command_line_a"] = emit(b"\x0F\x85\x00\x00\x00\x00")
+
+        call_import("GetCommandLineW")
+        emit(b"\x48\x85\xC0")
+        branches["command_line_w_null"] = emit(b"\x0F\x84\x00\x00\x00\x00")
+        emit(b"\x48\x89\xC1")
+        emit(b"\x49\xB8" + struct.pack("<Q", FNV1A64_OFFSET_BASIS))
+        loop_w = len(code)
+        emit(b"\x0F\xB7\x01")                 # movzx eax, word [rcx]
+        emit(b"\x66\x85\xC0")                 # test ax, ax
+        jump_done_w = emit_jump8(0x74)
+        emit(b"\x49\x31\xC0")                 # xor r8, rax
+        emit(b"\x4D\x0F\xAF\xC1")             # imul r8, r9
+        emit(b"\x48\x83\xC1\x02")             # add rcx, 2
+        jump_loop_w = emit_jump8(0xEB)
+        done_w = len(code)
+        patch_jump8(jump_done_w, done_w)
+        patch_jump8(jump_loop_w, loop_w)
+        emit(b"\x49\xBA" + struct.pack("<Q", expected_command_line_w_hash))
+        emit(b"\x4D\x39\xD0")                 # cmp r8, r10
+        branches["wrong_command_line_w"] = emit(b"\x0F\x85\x00\x00\x00\x00")
 
     # Exercise UCRT memory/string calls against the known HELLO path.
     emit(b"\x48\x8D\x4C\x24\x28")
@@ -494,18 +580,10 @@ def main() -> None:
     for jump in exit_jumps:
         displacement = shared_exit - (jump + 5)
         struct.pack_into("<i", code, jump + 1, displacement)
-    message_rva = 0x1000 + len(code)
-    code.extend(message)
     path_rva = 0x1000 + len(code)
     code.extend(b"/HELLO.TXT\0")
-    path_wide_rva = 0x1000 + len(code)
-    code.extend("/HELLO.TXT".encode("utf-16le") + b"\0\0")
-    module_filename_rva = 0x1000 + len(code)
     module_filename = b"C:\\"
-    code.extend(module_filename)
-    module_filename_wide_rva = 0x1000 + len(code)
     module_filename_wide = b"C\0:\0\\\0"
-    code.extend(module_filename_wide)
     if len(code) > 0x800:
         raise SystemExit("MEMTEST.EXE code and data exceed the .text section")
 
@@ -519,18 +597,6 @@ def main() -> None:
         patch_rel32(branches[label], 2, 6, 0x1000 + target)
     patch_rel32(branches["wrong_seek_ex"], 2, 6,
                 0x1000 + failure_offsets["seek_ex_failed"])
-    patch_rel32(lea_message, 3, 7, message_rva)
-    patch_rel32(lea_attributes_path, 3, 7, path_rva)
-    patch_rel32(lea_attributes_w_path, 3, 7, path_wide_rva)
-    patch_rel32(lea_crt_source, 3, 7, path_rva)
-    patch_rel32(lea_crt_compare, 3, 7, path_rva)
-    patch_rel32(lea_crt_strcmp, 3, 7, path_rva)
-    patch_rel32(lea_crt_strcpy, 3, 7, path_rva)
-    patch_rel32(lea_module_filename_a, 3, 7, module_filename_rva)
-    patch_rel32(lea_module_filename_w, 3, 7, module_filename_wide_rva)
-    patch_rel32(lea_command_line_a_prefix, 3, 7, module_filename_rva)
-    patch_rel32(lea_command_line_w_prefix, 3, 7, module_filename_wide_rva)
-    patch_rel32(lea_path, 3, 7, path_rva)
 
     kernel_names = ("GetProcessHeap", "HeapAlloc", "HeapFree", "GetStdHandle",
              "CreateFileA", "ReadFile", "CloseHandle", "SetFilePointer",
@@ -565,6 +631,41 @@ def main() -> None:
         for name in names:
             name_rvas[name] = name_cursor
             name_cursor += 2 + len(name) + 1
+
+    extra_base_rva = (name_cursor + 7) & ~7
+    extra_cursor = extra_base_rva
+    extra_data = bytearray()
+
+    def emit_idata(data: bytes) -> int:
+        nonlocal extra_cursor
+        at = extra_cursor
+        extra_data.extend(data)
+        extra_cursor += len(data)
+        return at
+
+    message_rva = emit_idata(message)
+    path_wide_rva = emit_idata("/HELLO.TXT".encode("utf-16le") + b"\0\0")
+    module_filename_rva = emit_idata(module_filename)
+    module_filename_wide_rva = emit_idata(module_filename_wide)
+    if extra_cursor > 0x2000 + 0x600:
+        raise SystemExit("MEMTEST.EXE fixture data exceeds the .idata section")
+    extra_file = 0xA00 + (extra_base_rva - 0x2000)
+    output[extra_file:extra_file + len(extra_data)] = extra_data
+
+    patch_rel32(lea_message, 3, 7, message_rva)
+    patch_rel32(lea_attributes_path, 3, 7, path_rva)
+    patch_rel32(lea_attributes_w_path, 3, 7, path_wide_rva)
+    patch_rel32(lea_crt_source, 3, 7, path_rva)
+    patch_rel32(lea_crt_compare, 3, 7, path_rva)
+    patch_rel32(lea_crt_strcmp, 3, 7, path_rva)
+    patch_rel32(lea_crt_strcpy, 3, 7, path_rva)
+    patch_rel32(lea_module_filename_a, 3, 7, module_filename_rva)
+    patch_rel32(lea_module_filename_w, 3, 7, module_filename_wide_rva)
+    if expected_command_line is None:
+        patch_rel32(lea_command_line_a_prefix, 3, 7, module_filename_rva)
+        patch_rel32(lea_command_line_w_prefix, 3, 7, module_filename_wide_rva)
+    patch_rel32(lea_path, 3, 7, path_rva)
+
     for name, instructions in iat_calls.items():
         for instruction in instructions:
             patch_rel32(instruction, 2, 6, iat_rvas[name])

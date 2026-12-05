@@ -2,6 +2,37 @@
 
 #include <cstdio>
 #include <cstring>
+#include <string>
+
+namespace
+{
+    bool check_command_line(const char* module_path, const char* arguments,
+                            const std::string& expected, bool should_build)
+    {
+        uint8_t page[Process::WinAPI::STUB_PAGE_SIZE];
+        const bool built = Process::WinAPI::build_command_line_page(
+            page, sizeof(page), module_path, arguments);
+        if (built != should_build)
+            return false;
+        if (!built)
+            return true;
+        if (std::strcmp(reinterpret_cast<const char*>(page),
+                        expected.c_str()) != 0)
+            return false;
+        const size_t length = expected.size();
+        if (page[length] != 0)
+            return false;
+        for (size_t index = 0; index <= length; ++index)
+        {
+            const size_t wide =
+                Process::WinAPI::COMMAND_LINE_WIDE_OFFSET + index * 2;
+            if (page[wide] != static_cast<uint8_t>(expected[index]) ||
+                page[wide + 1] != 0)
+                return false;
+        }
+        return true;
+    }
+}
 
 int main()
 {
@@ -255,6 +286,43 @@ int main()
         return 1;
     }
 
+    const std::string short_prefix = "C:\\MEMTEST.EXE ";
+    const std::string args255(255, 'a');
+    const std::string args256(256, 'a');
+    const std::string args257(257, 'a');
+    const std::string max_path =
+        "/" + std::string(48, 'A') + "/MEMTEST.EXE";
+    const std::string max_expected =
+        "C:\\" + std::string(48, 'A') + "\\MEMTEST.EXE " + args256;
+    const std::string long_path =
+        "/" + std::string(305, 'A') + "/MEMTEST.EXE";
+    const std::string long_expected =
+        "C:\\" + std::string(305, 'A') + "\\MEMTEST.EXE";
+    const std::string too_long_path =
+        "/" + std::string(306, 'A') + "/MEMTEST.EXE";
+    if (!check_command_line("/MEMTEST.EXE", "", "C:\\MEMTEST.EXE", true) ||
+        !check_command_line("/MEMTEST.EXE", "marker-123",
+                            "C:\\MEMTEST.EXE marker-123", true) ||
+        !check_command_line("/TEST DIR/MEMTEST.EXE", "alpha beta",
+                            "\"C:\\TEST DIR\\MEMTEST.EXE\" alpha beta", true) ||
+        !check_command_line("/MEMTEST.EXE", "one two three",
+                            "C:\\MEMTEST.EXE one two three", true) ||
+        !check_command_line("/MEMTEST.EXE", args255.c_str(),
+                            short_prefix + args255, true) ||
+        !check_command_line("/MEMTEST.EXE", args256.c_str(),
+                            short_prefix + args256, true) ||
+        !check_command_line("/MEMTEST.EXE", args257.c_str(), "", false) ||
+        !check_command_line(max_path.c_str(), args256.c_str(),
+                            max_expected, true) ||
+        !check_command_line(long_path.c_str(), "", long_expected, true) ||
+        !check_command_line(too_long_path.c_str(), "", "", false) ||
+        !check_command_line("/MEMTEST.EXE", "\x7f", "", false))
+    {
+        std::fputs("FAIL: build exact GetCommandLineA/W content\n", stderr);
+        return 1;
+    }
+
     std::puts("PASS: bounded KERNEL32 console, process, memory, seek, and read-only file API stubs");
+    std::puts("PASS: exact GetCommandLineA/W content, quoting, and length limits");
     return 0;
 }

@@ -2,16 +2,34 @@
 // Build: g++ -std=c++17 -I<dir with winapi_compat.hpp> tests/winapi_stub_dump.cpp kernel/process/winapi_compat.cpp -o stub_dump
 #include "winapi_compat.hpp"
 #include <cstdio>
+#include <cstdlib>
 #include <vector>
 int main(int argc, char** argv)
 {
     using namespace Process::WinAPI;
-    if (argc != 3) { std::fprintf(stderr, "usage: %s stubs.bin offsets.json\n", argv[0]); return 2; }
+    if (argc != 9)
+    {
+        std::fprintf(stderr,
+                     "usage: %s stubs.bin offsets.json command_line.bin "
+                     "module_path command_line_path arguments "
+                     "stub_page_address command_line_page_address\n",
+                     argv[0]);
+        return 2;
+    }
+    const uint64_t stub_address = std::strtoull(argv[7], nullptr, 0);
+    const uint64_t command_line_address = std::strtoull(argv[8], nullptr, 0);
     std::vector<uint8_t> page(STUB_PAGE_SIZE);
     if (!build_stub_page(page.data(), page.size(), 0x140000000ULL,
-                         "/MEMTEST.EXE")) return 1;
+                         argv[4], stub_address, command_line_address)) return 1;
+    std::vector<uint8_t> command_line_page(STUB_PAGE_SIZE);
+    if (!build_command_line_page(command_line_page.data(),
+                                 command_line_page.size(),
+                                 argv[5], argv[6])) return 1;
     FILE* f = std::fopen(argv[1], "wb"); if (!f) return 1;
     std::fwrite(page.data(), 1, page.size(), f); std::fclose(f);
+    f = std::fopen(argv[3], "wb"); if (!f) return 1;
+    std::fwrite(command_line_page.data(), 1, command_line_page.size(), f);
+    std::fclose(f);
     f = std::fopen(argv[2], "w"); if (!f) return 1;
     std::fprintf(f, "{\"ExitProcess\":%u,\"GetStdHandle\":%u,\"WriteFile\":%u,\"GetLastError\":%u,"
         "\"VirtualAlloc\":%u,\"VirtualFree\":%u,\"GetProcessHeap\":%u,\"HeapAlloc\":%u,\"HeapFree\":%u,"

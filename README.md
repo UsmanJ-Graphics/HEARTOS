@@ -80,7 +80,9 @@ current executable path (quoted when it contains spaces) followed by the
 arguments passed to `hrun`.
 Argument text is currently limited to 256 printable ASCII bytes, and the whole
 command line to 320 characters; full Windows quoting/Unicode rules are not
-implemented.
+implemented. The `MEMTEST.EXE` fixture asserts exact A/W content for quoted
+paths, multiple arguments, and the supported limit; host C++ tests cover
+rejection of overlong input.
 `SetFilePointerEx` validates its 64-bit displacement and optional result
 pointer through the kernel, though current VFS positions remain limited to
 32 bits.

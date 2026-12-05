@@ -136,6 +136,11 @@ converted to Windows form.
 Arguments are limited to 256 printable ASCII bytes and the complete command
 line to 320 characters. Full Windows argument escaping and Unicode are not
 implemented. The launcher maps the command line in its own read-only page.
+`MEMTEST.EXE` asserts the exact A/W content for the default path, a quoted path
+with spaces, single and multiple arguments, and the 320-character limit; an
+expected-content mismatch exits 52. Host C++ tests also check rejection of
+overlong input; the Unicorn suite checks stable A/W pointers and the read-only
+page mapping.
 `GetTickCount64` bridges to syscall 0 (`GET_TICKS`) and converts the 100 Hz
 PIT counter to milliseconds. The value is monotonic since boot but has 10 ms
 source resolution. `GetTickCount` uses the same source and returns the low
