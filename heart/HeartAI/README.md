@@ -50,3 +50,36 @@ a user-space service remain future work.
 Run `make test-heart-ai` for deterministic host inference scenarios and
 `make test-heart-ai-training` for CSV validation, training, validation-split,
 and export checks.
+
+## Phase 9 status and the read-only telemetry bridge
+
+`bridge.hpp`/`bridge.cpp` add a pure, allocation-free, syscall-free adapter from
+two `GET_TELEMETRY` v5 snapshots to HeartAI features. It is not linked into the
+kernel or the shell yet; a user-space caller reads the snapshots and passes them
+in. It is advisory only and cannot change Heart state, capabilities, launches,
+files, or ValveManager decisions.
+
+Derived from live telemetry (each carries its own validity bit):
+
+| Feature | Source | Notes |
+| --- | --- | --- |
+| `cpu_load` | non-idle share of scheduler ticks between two snapshots | PIT-sample estimate; unavailable without a baseline, after a counter reset, or with no new samples |
+| `memory_pressure` | used share of allocator pages below 4 GiB | not the kernel's 128-page low-memory trigger |
+| `process_load` | active process count against a reference of 8 | policy constant, uncalibrated |
+
+Not available, never defaulted or zero-filled: `io_load`, `temperature_pressure`,
+`security_threat`. The classifier needs all six, so live telemetry alone reports
+`classification: unavailable` and names what is missing. Heart state is shown as
+context only and is not mapped to `security_threat`, because ALERT/PROTECT can
+come from memory or run-queue monitors as well as security events. Any
+classification the bridge would emit is labeled raw/uncalibrated and the model
+is reported as not validated; the starter weights are hand-authored and no
+validation record exists for any model in this tree.
+
+Run `make test-heart-ai-bridge` for host tests and
+`make heart-ai-bridge-freestanding` for a compile-only check with the kernel's
+freestanding flags.
+
+Phase 9 is **not complete**. Remaining: sensors for I/O, temperature, and a
+trusted security signal; a labeled dataset and model validation; a shell or
+desktop consumer of the bridge; voice integration; BrainAI orchestration.

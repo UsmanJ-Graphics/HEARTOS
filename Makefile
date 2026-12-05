@@ -36,7 +36,7 @@ UEFI_USB_IMAGE:=$(BUILD)/heartos-uefi-usb.img
 AHCI_TEST_DISK:=$(BUILD)/heartos-ahci-test.img
 AHCI_LAUNCHER_DISK:=$(BUILD)/heartos-launcher-test.img
 
-.PHONY: all bios uefi usb-image run run-vga run-uefi clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-pe64 test-winapi-compat test-vfs-seek test-memory test-nx-permissions test-shell-path test-shell-config test-elf64-disk test-valve-manager test-heart-state-machine test-heart-instincts test-heart-ai test-heart-ai-training train-heart-ai test-cpu-accounting test-gui-transition test-reproducible-fixtures
+.PHONY: all bios uefi usb-image run run-vga run-uefi clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-pe64 test-winapi-compat test-vfs-seek test-memory test-nx-permissions test-shell-path test-shell-config test-elf64-disk test-valve-manager test-heart-state-machine test-heart-instincts test-heart-ai test-heart-ai-bridge heart-ai-bridge-freestanding test-heart-ai-training train-heart-ai test-cpu-accounting test-gui-transition test-reproducible-fixtures
 
 all: bios uefi
 
@@ -196,6 +196,17 @@ $(BUILD)/heart_ai_host_test: tests/heart_ai_host_test.cpp heart/HeartAI/classifi
 
 test-heart-ai: $(BUILD)/heart_ai_host_test
 	$(BUILD)/heart_ai_host_test
+
+$(BUILD)/heart_ai_bridge_host_test: tests/heart_ai_bridge_test.cpp heart/HeartAI/bridge.cpp heart/HeartAI/bridge.hpp heart/HeartAI/classifier.cpp heart/HeartAI/classifier.hpp heart/HeartAI/starter_model.hpp include/heartos_telemetry.h $(wildcard heart/HeartAI/trained_model.hpp) | $(BUILD)
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. tests/heart_ai_bridge_test.cpp heart/HeartAI/bridge.cpp heart/HeartAI/classifier.cpp -o $@
+
+test-heart-ai-bridge: $(BUILD)/heart_ai_bridge_host_test
+	$(BUILD)/heart_ai_bridge_host_test
+
+# Compile-only check with the kernel's freestanding flags; not linked into the kernel.
+heart-ai-bridge-freestanding: | $(BUILD)
+	$(CXX) $(CXXFLAGS) -c heart/HeartAI/classifier.cpp -o $(BUILD)/heart_ai_classifier_fs.o
+	$(CXX) $(CXXFLAGS) -c heart/HeartAI/bridge.cpp -o $(BUILD)/heart_ai_bridge_fs.o
 
 test-heart-ai-training:
 	$(PYTHON) tests/heart_ai_training_test.py
@@ -382,6 +393,7 @@ test:
 	$(MAKE) test-heart-state-machine
 	$(MAKE) test-heart-instincts
 	$(MAKE) test-heart-ai
+	$(MAKE) test-heart-ai-bridge
 	$(MAKE) test-heart-ai-training
 	$(MAKE) test-cpu-accounting
 	$(MAKE) test-gui-transition

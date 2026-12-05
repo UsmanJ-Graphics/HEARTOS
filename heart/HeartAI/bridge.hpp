@@ -1,0 +1,97 @@
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "classifier.hpp"
+#include "../../include/heartos_telemetry.h"
+
+/*
+ * HeartAI telemetry bridge (Phase 9, read-only/advisory).
+ *
+ * Pure functions with no syscalls, I/O, allocation, or global state: the
+ * caller reads GET_TELEMETRY snapshots and passes them in. Nothing here can
+ * change Heart state, capabilities, launches, files, or ValveManager policy.
+ *
+ * Only features that live telemetry can honestly supply are derived (CPU
+ * load, memory pressure, process load). I/O load, temperature pressure and
+ * security threat have NO live source today; they are never defaulted or
+ * estimated, so live telemetry alone never yields a classification.
+ */
+namespace HeartAI
+{
+namespace Bridge
+{
+    constexpr uint8_t FEATURE_CPU = 1u << 0;
+    constexpr uint8_t FEATURE_MEMORY = 1u << 1;
+    constexpr uint8_t FEATURE_PROCESS = 1u << 2;
+    constexpr uint8_t FEATURE_IO = 1u << 3;
+    constexpr uint8_t FEATURE_TEMPERATURE = 1u << 4;
+    constexpr uint8_t FEATURE_SECURITY = 1u << 5;
+    constexpr uint8_t FEATURE_ALL = 0x3Fu;
+    /* Features GET_TELEMETRY v5 can supply. */
+    constexpr uint8_t FEATURE_LIVE_SUPPORTED =
+        FEATURE_CPU | FEATURE_MEMORY | FEATURE_PROCESS;
+
+    /* Policy constant, not calibrated: active processes mapping to 1000. */
+    constexpr uint64_t PROCESS_LOAD_REFERENCE = 8;
+
+    enum class TelemetryStatus : uint8_t
+    {
+        Ok,
+        InvalidArgument,
+        InvalidCurrent,   /* wrong version/size or inconsistent values */
+        InvalidPrevious
+    };
+
+    enum class CpuStatus : uint8_t
+    {
+        Available,
+        NoBaseline,
+        CountersReset,
+        NoNewSamples,
+        OutOfRange
+    };
+
+    /* Features with per-feature validity. Values of invalid features are
+     * meaningless and are never read by advise(). */
+    struct Sample
+    {
+        Features features;
+        uint8_t valid_mask;
+        CpuStatus cpu_status;
+        uint32_t heart_state;   /* context only; not a model input */
+    };
+
+    enum class AdviceStatus : uint8_t
+    {
+        Classified,
+        InsufficientInputs,
+        InvalidInput
+    };
+
+    struct Advice
+    {
+        AdviceStatus status;
+        uint8_t missing_mask;       /* required features not valid */
+        Result result;              /* meaningful only if Classified */
+        bool advisory_only;         /* always true */
+        bool model_validated;       /* always false: no validation record */
+    };
+
+    /* previous may be null (no baseline). Clears *out first. */
+    TelemetryStatus derive_from_telemetry(
+        const HeartOSTelemetrySnapshot* previous,
+        const HeartOSTelemetrySnapshot* current, Sample* out);
+
+    /* Classifies only when all six features are valid. */
+    bool advise(const Sample* sample, Advice* out);
+
+    const char* classification_name(Classification classification);
+
+    /* Writes a NUL-terminated advisory report; returns length (excluding
+     * NUL), or 0 if capacity is too small or arguments are invalid. */
+    size_t render_report(const Sample* sample, const Advice* advice,
+                         char* out, size_t capacity);
+}
+}
