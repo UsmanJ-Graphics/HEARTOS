@@ -138,6 +138,8 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
     const uint64_t argument1 = interrupt_frame[-7]; /* saved RDI */
     const uint64_t argument2 = interrupt_frame[-6]; /* saved RSI */
     const uint64_t argument3 = interrupt_frame[-4]; /* saved RDX */
+    const uint64_t argument4 = interrupt_frame[-2]; /* saved RBX */
+    const uint64_t argument5 = interrupt_frame[-8]; /* saved R8 */
 
     if (number == Syscall::GET_TICKS)
     {
@@ -887,16 +889,47 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
             number = EINVAL_VALUE;
             return 0;
         }
-        const int64_t displacement = static_cast<int64_t>(argument2);
-        if (static_cast<uint64_t>(static_cast<int64_t>(
-                static_cast<int32_t>(displacement))) != argument2)
+        int64_t displacement = 0;
+        const bool pointer_mode =
+            argument5 == Syscall::SEEK_FILE_EX_POINTER_MODE;
+        if (pointer_mode)
         {
-            number = EINVAL_VALUE;
-            return 0;
+            if (!argument2 || !Memory::Virtual::copy_from_user(
+                    &displacement, argument2, sizeof(displacement)))
+            {
+                number = EFAULT_VALUE;
+                return 0;
+            }
+            /* Validate the optional result before changing the file cursor. */
+            if (argument4 && !Memory::Virtual::user_range_writable(
+                    argument4, sizeof(int64_t)))
+            {
+                number = EFAULT_VALUE;
+                return 0;
+            }
+        }
+        else
+        {
+            displacement = static_cast<int64_t>(argument2);
+            if (static_cast<uint64_t>(static_cast<int64_t>(
+                    static_cast<int32_t>(displacement))) != argument2)
+            {
+                number = EINVAL_VALUE;
+                return 0;
+            }
         }
         const int64_t result = Process::seek_file_from(
             static_cast<uint32_t>(argument1), displacement,
             static_cast<VFS::SeekOrigin>(argument3));
+        if (result >= 0 && pointer_mode && argument4 != 0)
+        {
+            if (!Memory::Virtual::copy_to_user(
+                    argument4, &result, sizeof(result)))
+            {
+                number = EFAULT_VALUE;
+                return 0;
+            }
+        }
         number = static_cast<uint64_t>(result);
         return 0;
     }

@@ -1,6 +1,6 @@
 # HeartOS Whole-Project Progress Report
 
-**Review date:** 4 December 2026  
+**Review date:** 5 December 2026
 **Scope:** whole-project roadmap, current source/documentation status, and the latest QEMU results supplied by the project owner.  
 **Status legend:** ✅ implemented and supported by available evidence; 🟨 partial or only partly verified; ⬜ not implemented; ⚠️ historical/verification caveat.
 
@@ -8,7 +8,7 @@
 
 HeartOS has moved beyond a boot-only demo. It boots as an x86-64 UEFI system in QEMU, initializes a kernel with memory management, ring-3 processes, scheduling, IPC, storage and a shell, and runs small in-house ELF and PE test programs. A modest 2D desktop/monitor and a narrow Windows-compatible import layer also exist.
 
-The project is still an early operating-system prototype. It does **not** run ordinary Windows desktop applications. The current PE work is a bounded loader plus selected API shims, demonstrated by HeartOS-owned fixtures such as `HELLO.EXE` and `MEMTEST.EXE`. The user-provided latest QEMU transcript shows `MEMTEST.EXE` printing `Win64 command-line/CRT/file APIs passed.` and exiting with code `0`. That verifies this fixture and those exercised paths; it does not establish compatibility with Office, browsers, VLC, Steam, games, OpenGL/Vulkan applications, Codex/Claude desktop clients, or VirtualBox.
+The project is still an early operating-system prototype. It does **not** run ordinary Windows desktop applications. The current PE work is a bounded loader plus selected API shims, demonstrated by HeartOS-owned fixtures such as `HELLO.EXE` and `MEMTEST.EXE`. The owner’s latest QEMU transcript for the previous fixture shows `MEMTEST.EXE` printing `Win64 command-line/CRT/file APIs passed.` and exiting with code `0`. Source now adds `SetFilePointerEx` to the shim and to the fixture, whose success text is `Win64 CRT/time/file/seek APIs passed.`; this addition compiles and passes host shim/PE checks, but still needs a fresh Linux build and QEMU run. None of this establishes compatibility with Office, browsers, VLC, Steam, games, OpenGL/Vulkan applications, Codex/Claude desktop clients, or VirtualBox.
 
 Likewise, HeartAI inference/training tools and deterministic Heart state/response foundations exist, but the broader BrainAI, model/voice integration, real sensor input, advanced medical visualization, and persistent recovery concepts remain future work. The proposal documents describe targets, not completed features.
 
@@ -41,7 +41,7 @@ The current source and user-provided logs are stronger evidence of implementatio
 | 14 — Learning pipeline | 🟨 | CSV validation, stratified split, host-side training/validation and fixed-point export tooling. | Representative reviewed telemetry data and evidence that trained weights generalize to real workloads. |
 | 15 — Instinct Engine | 🟨 | Narrow unsupported-syscall, low-memory and run-queue monitors; selected PROTECT/ALERT transitions and marked ELF containment are implemented. | Broader trustworthy sensors and kernel-service containment. This is not general threat detection. |
 | 16 — Heart records | 🟨 | Bounded volatile history and read-only `Hrecords` access. | Persistent records, richer event schema and recovery/checkpoint integration. |
-| 17 — Windows application compatibility | 🟨 | PE32+ x86-64 inspection/loading, relocation support, ring-3 execution, bounded import stubs and owner-reported QEMU success for in-house fixtures. Source now allows disk-backed images up to 256 KiB and constructs read-only `GetCommandLineA/W` strings from `hrun` arguments; these latest changes need build and QEMU verification. | Much broader Windows runtime/API surface, DLL/dynamic loading, CRT startup, GUI/window/message APIs, graphics, networking, real-world app testing. |
+| 17 — Windows application compatibility | 🟨 | PE32+ x86-64 inspection/loading, relocation support, ring-3 execution, bounded import stubs and owner-reported QEMU success for in-house fixtures. The owner reports a successful QEMU `hrun memtest.exe marker-123` smoke run for argument-bearing launch. Exact argument-content assertions and the 256 KiB source limit still need verification. | Much broader Windows runtime/API surface, DLL/dynamic loading, CRT startup, GUI/window/message APIs, graphics, networking, real-world app testing. |
 
 The compact roadmap contains 18 numbered phases (0–17), not “16 completed phases.” Some phases are foundations and are only partially delivered; a few early milestones are complete at their stated narrow scope.
 
@@ -89,7 +89,7 @@ The comprehensive PDF has a broader medical/AI/GUI vision. Its numbering differs
 
 **Not proven:** arbitrary PE executables, Windows binary compatibility in general, GUI applications, complete KERNEL32/NTDLL behavior, arbitrary DLLs, real CRT startup, process/thread semantics equivalent to Windows, networking, graphics APIs, Office/browser/VLC/Steam/game support, or running Windows itself in a virtual machine.
 
-HeartOS provides selected Windows-named imports as compatibility shims that call HeartOS services. This is not Windows syscall emulation. The loader source now accepts disk-backed PE images up to 256 KiB; the RAM VFS remains limited to 4096-byte files. The latest PE-size and command-line changes have not been built or run in QEMU. The source constructs read-only `GetCommandLineA/W` strings containing the executable path (quoted when it contains spaces) plus up to 256 printable ASCII argument bytes (320 characters total). Imports outside the supported bounded set are rejected; dynamic DLL loading and Windows GUI APIs are absent. This is why the fixture result is meaningful progress but not a shortcut to large applications.
+HeartOS provides selected Windows-named imports as compatibility shims that call HeartOS services. This is not Windows syscall emulation. The owner reports a successful QEMU run of `hrun memtest.exe marker-123`, showing argument-bearing launch no longer gets rejected; the current fixture does not verify the marker's presence in the returned command line. The loader source now accepts disk-backed PE images up to 256 KiB, but that size increase remains unbuilt/unverified; the RAM VFS remains limited to 4096-byte files. The source constructs read-only `GetCommandLineA/W` strings containing the executable path (quoted when it contains spaces) plus up to 256 printable ASCII argument bytes (320 characters total). Imports outside the supported bounded set are rejected; dynamic DLL loading and Windows GUI APIs are absent. This is why the fixture result is meaningful progress but not a shortcut to large applications.
 
 The user’s requested application list spans several much larger subsystems:
 

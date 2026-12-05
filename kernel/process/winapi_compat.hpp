@@ -26,6 +26,7 @@ namespace WinAPI
     constexpr uint32_t READ_FILE_OFFSET = 0x340;
     constexpr uint32_t CLOSE_HANDLE_OFFSET = 0x380;
     constexpr uint32_t SET_FILE_POINTER_OFFSET = 0x3A0;
+    constexpr uint32_t SET_FILE_POINTER_EX_OFFSET = 0x7C0;
     constexpr uint32_t GET_FILE_SIZE_EX_OFFSET = 0x440;
     constexpr uint32_t GET_FILE_ATTRIBUTES_A_OFFSET = 0x480;
     constexpr uint32_t GET_TICK_COUNT64_OFFSET = 0x4C0;

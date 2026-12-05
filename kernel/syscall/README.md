@@ -101,10 +101,14 @@ flags in `RSI`, returning a process-local descriptor in `RAX`. The flags are
 `RDI`, `RSI`, and `RDX`. `WRITE_FILE` (number `9`) uses the same registers with
 a readable buffer. `SEEK_FILE` (number `10`) retains its original ABI: descriptor
 and absolute offset in `RDI` and `RSI`, returning zero on success.
-`SEEK_FILE_EX` (number `40`) takes descriptor, signed 32-bit displacement, and
-origin in `RDI`, `RSI`, and `RDX`. Its origins are zero (`FILE_BEGIN`), one
-(`FILE_CURRENT`), and two (`FILE_END`). It returns the new position, which must
-fit in 32 bits; seeking past EOF is allowed and reads there return zero bytes.
+`SEEK_FILE_EX` (number `40`) takes descriptor, displacement, and origin in
+`RDI`, `RSI`, and `RDX`. The legacy mode requires a signed 32-bit displacement.
+The Win64 `SetFilePointerEx` mode is tagged in `R8`, safely reads a signed
+64-bit displacement from the user pointer in `RSI`, and optionally safely
+writes the resulting position to the pointer in `RBX`. Its origins are zero
+(`FILE_BEGIN`), one (`FILE_CURRENT`), and two (`FILE_END`). The current VFS
+cursor remains bounded to 32 bits; seeking past EOF is allowed and reads there
+return zero bytes.
 `CLOSE_FILE` (number `11`) takes the descriptor in
 `RDI`. File reads and writes are limited to 256 bytes per call. EOF returns
 zero, and errors use negative errno-style results.

@@ -135,6 +135,17 @@ int main()
         std::fputs("FAIL: resolve GetFileAttributesW import\n", stderr);
         return 1;
     }
+    std::memset(import.name, 0, sizeof(import.name));
+    std::memcpy(import.name, "SetFilePointerEx", sizeof("SetFilePointerEx"));
+    if (!Process::WinAPI::resolve_import(module, import, 0x50000000,
+                                         &address) ||
+        address != 0x50000000 +
+                       Process::WinAPI::SET_FILE_POINTER_EX_OFFSET)
+    {
+        std::fputs("FAIL: resolve SetFilePointerEx import\n", stderr);
+        return 1;
+    }
+    std::memset(import.name, 0, sizeof(import.name));
     std::memcpy(import.name, "GetCommandLineA", 15);
     if (!Process::WinAPI::resolve_import(module, import, 0x50000000,
                                          &address) ||
@@ -190,16 +201,23 @@ int main()
     }
 
     uint8_t page[Process::WinAPI::STUB_PAGE_SIZE]{};
-    if (!Process::WinAPI::build_stub_page(page, sizeof(page)) ||
-        page[Process::WinAPI::EXIT_PROCESS_OFFSET] != 0x48 ||
+    if (!Process::WinAPI::build_stub_page(page, sizeof(page)))
+    {
+        std::fputs("FAIL: could not build bounded Win64 stub page\n", stderr);
+        return 1;
+    }
+    if (page[Process::WinAPI::EXIT_PROCESS_OFFSET] != 0x48 ||
         page[Process::WinAPI::GET_STD_HANDLE_OFFSET] != 0xB8 ||
         page[Process::WinAPI::WRITE_FILE_OFFSET] != 0x57 ||
         page[Process::WinAPI::WRITE_FILE_OFFSET + 15] != 0xCD ||
         page[Process::WinAPI::WRITE_FILE_OFFSET + 16] != 0x80 ||
-        page[Process::WinAPI::GET_LAST_ERROR_OFFSET] != 0x31 ||
+        page[Process::WinAPI::GET_LAST_ERROR_OFFSET] != 0xB8 ||
         page[Process::WinAPI::GET_FILE_ATTRIBUTES_W_OFFSET] != 0x57 ||
         page[Process::WinAPI::GET_COMMAND_LINE_A_OFFSET] != 0x48 ||
         page[Process::WinAPI::GET_COMMAND_LINE_W_OFFSET] != 0x48 ||
+        page[Process::WinAPI::SET_FILE_POINTER_EX_OFFSET] != 0x53 ||
+        page[Process::WinAPI::SET_FILE_POINTER_EX_OFFSET + 37] != 0xCD ||
+        page[Process::WinAPI::SET_FILE_POINTER_EX_OFFSET + 38] != 0x80 ||
         page[Process::WinAPI::VIRTUAL_ALLOC_OFFSET] != 0x48 ||
         page[Process::WinAPI::VIRTUAL_ALLOC_OFFSET + 23] != 0x48 ||
         page[Process::WinAPI::VIRTUAL_ALLOC_OFFSET + 30] != 0xCD ||
@@ -220,10 +238,10 @@ int main()
         page[Process::WinAPI::CREATE_FILE_A_OFFSET] != 0x57 ||
         page[Process::WinAPI::CREATE_FILE_A_OFFSET + 33] != 0xB8 ||
         page[Process::WinAPI::CREATE_FILE_A_OFFSET + 38] != 0xCD ||
-        page[Process::WinAPI::READ_FILE_OFFSET] != 0x57 ||
-        page[Process::WinAPI::READ_FILE_OFFSET + 2] != 0x48 ||
-        page[Process::WinAPI::READ_FILE_OFFSET + 8] != 0x75 ||
-        page[Process::WinAPI::READ_FILE_OFFSET + 9] != 0x34 ||
+        page[Process::WinAPI::READ_FILE_OFFSET] != 0x48 ||
+        page[Process::WinAPI::READ_FILE_OFFSET + 2] != 0x7C ||
+        page[Process::WinAPI::READ_FILE_OFFSET + 8] != 0x57 ||
+        page[Process::WinAPI::READ_FILE_OFFSET + 9] != 0x56 ||
         page[Process::WinAPI::READ_FILE_OFFSET + 19] != 0xB8 ||
         page[Process::WinAPI::READ_FILE_OFFSET + 24] != 0xCD ||
         page[Process::WinAPI::CLOSE_HANDLE_OFFSET] != 0x57 ||
@@ -237,6 +255,6 @@ int main()
         return 1;
     }
 
-    std::puts("PASS: bounded KERNEL32 console, process, memory, and read-only file API stubs");
+    std::puts("PASS: bounded KERNEL32 console, process, memory, seek, and read-only file API stubs");
     return 0;
 }

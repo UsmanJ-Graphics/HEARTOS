@@ -52,11 +52,23 @@ support. The source now passes `hrun` arguments to immutable, read-only
 `GetCommandLineA/W` strings (executable path quoted when it contains spaces,
 plus up to 256 printable ASCII argument bytes; total 320 characters), and
 rejects unsupported imports.
-This command-line change and the 256 KiB disk-backed PE file limit still need a
+The owner has now rebuilt and booted this command-line change and reported a
+successful `hrun memtest.exe marker-123` run; the fixture checks the command-line
+API prefix but does not assert the marker itself. Exact argument-content
+coverage remains open. The 256 KiB disk-backed PE file limit still needs a
 kernel build and QEMU verification; the RAM VFS still stores files up to 4096
 bytes. The runtime provides no Win32 GUI, dynamic DLL loader, or
 broad runtime. Office, browsers, VLC, Steam, games, OpenGL, and Vulkan
 applications are not expected to run yet.
+
+`SetFilePointerEx` is now bound to a Win64 stub and syscall 40. The kernel
+copies its signed 64-bit displacement and optional result pointer safely and
+checks the output buffer before changing the file cursor. `MEMTEST.EXE` now
+exercises a negative `FILE_END` seek and checks the returned QWORD position
+(failure exit 55). The fixture shares its `LARGE_INTEGER` input/output storage
+to remain within the 4096-byte VFS limit. Host C++ checks and fixture generation pass; this new
+fixture path still needs the Linux build and QEMU run. The Unicorn tests are
+currently skipped on the Windows host because Unicorn is unavailable there.
 
 ## Progress estimate
 

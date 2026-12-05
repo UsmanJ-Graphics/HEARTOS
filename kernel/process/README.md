@@ -87,7 +87,7 @@ name compatibility only: every imported function must still be in the explicit
 supported-export list below. It supports `ExitProcess`, `GetStdHandle`,
 `WriteFile`, `WriteConsoleA`, `GetLastError`, `VirtualAlloc`, `VirtualFree`,
 `GetProcessHeap`, `HeapAlloc`, `HeapFree`, `CreateFileA`, `ReadFile`,
-`SetFilePointer`, `GetFileSizeEx`, `GetFileAttributesA`, `GetTickCount64`,
+`SetFilePointer`, `SetFilePointerEx`, `GetFileSizeEx`, `GetFileAttributesA`, `GetTickCount64`,
 `GetTickCount`, `QueryPerformanceCounter`, `QueryPerformanceFrequency`,
 `GetFileType`, `GetCurrentProcessId`, `GetCurrentProcess`,
 `GetCurrentThreadId`, `Sleep`, `GetFileSize`, `SetLastError`, and
@@ -99,6 +99,11 @@ seeking beyond EOF is allowed, and reads there return zero bytes. Underflow,
 overflow, unknown origins, and non-null high-offset pointers are rejected.
 `SetFilePointer` uses the separate `SEEK_FILE_EX` syscall 40, leaving the
 legacy absolute `SEEK_FILE` syscall 10 unchanged.
+`SetFilePointerEx` accepts a pointer to a signed 64-bit displacement and an
+optional result pointer. Syscall 40 copies both values through the user-memory
+helpers, so invalid pointers return `FALSE` without faulting in the Win64 stub.
+The current VFS cursor is still bounded to 32 bits, so larger resulting
+positions fail; this adds the API contract without claiming large-file support.
 `GetFileSizeEx`
 bridges to syscall 39 (`GET_FILE_SIZE`), which reads the size from the
 current process's descriptor and its VFS handle without moving the file
@@ -186,8 +191,12 @@ differs, 27-28 if failed `GetFileSizeEx` behavior or its mapping differs, and
 29 if `GetTickCount` does not advance after the timed sleep, 30 if the
 performance-frequency call fails, 31 if it reports the wrong frequency, 32 or
 34 if a performance-counter call fails, and 33 if the counter does not advance
-after the timed sleep. The fixture reports
-`Win64 performance/time/file APIs passed.` on success.
+after the timed sleep. It also checks that `SetFilePointerEx` can seek from
+`FILE_END` with a negative signed 64-bit displacement and returns the full
+resulting position; exit code 55 means the call failed or the result was wrong.
+The fixture uses the same `LARGE_INTEGER` for the input and output to remain
+within the FAT32 VFS file-size limit. The fixture reports
+`Win64 CRT/time/file/seek APIs passed.` on success.
 The expected size is baked in at
 build time from `DEFAULT_HELLO_TXT`
 in `scripts/build_memory_api_pe64.py`, or from the real file via

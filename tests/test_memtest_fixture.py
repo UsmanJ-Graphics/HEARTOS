@@ -27,9 +27,10 @@ import unittest
 try:
     from unicorn import (Uc, UC_ARCH_X86, UC_MODE_64, UC_HOOK_INTR, UC_PROT_ALL,
                          UC_PROT_READ, UC_PROT_WRITE, UC_PROT_EXEC, UcError)
-    from unicorn.x86_const import (UC_X86_REG_RAX, UC_X86_REG_RCX, UC_X86_REG_RDX,
-                                   UC_X86_REG_RDI, UC_X86_REG_RSI, UC_X86_REG_R8,
-                                   UC_X86_REG_R9, UC_X86_REG_RSP, UC_X86_REG_RIP)
+    from unicorn.x86_const import (UC_X86_REG_RAX, UC_X86_REG_RBX, UC_X86_REG_RCX,
+                                   UC_X86_REG_RDX, UC_X86_REG_RDI, UC_X86_REG_RSI,
+                                   UC_X86_REG_R8, UC_X86_REG_R9, UC_X86_REG_RSP,
+                                   UC_X86_REG_RIP)
     HAVE_UNICORN = True
 except ImportError:  # pragma: no cover
     HAVE_UNICORN = False
@@ -46,6 +47,7 @@ EINVAL, EFAULT, EBADF, ENOSYS = -22, -14, -9, -38
 SYS_WRITE, SYS_EXIT, SYS_OPEN, SYS_READ, SYS_SEEK, SYS_CLOSE, SYS_ALLOC, SYS_FREE = 1, 2, 7, 8, 10, 0x0B, 0x25, 0x26
 SYS_GET_FILE_SIZE = 39                    # HEARTOS_SYSCALL_GET_FILE_SIZE
 SYS_SEEK_EX = 40                           # HEARTOS_SYSCALL_SEEK_FILE_EX
+SYS_SEEK_EX_POINTER_MODE = 0x53465058      # Win64 SetFilePointerEx mode tag
 SYS_GET_PATH_KIND = 41                     # HEARTOS_SYSCALL_GET_PATH_KIND
 SYS_GET_TICKS = 0                          # HEARTOS_SYSCALL_GET_TICKS
 SYS_GET_FILE_TYPE = 42                     # HEARTOS_SYSCALL_GET_FILE_TYPE
@@ -99,6 +101,8 @@ class GuestKernel:
             raise RuntimeError(f"unexpected interrupt {intno:#x}")
         rax = uc.reg_read(UC_X86_REG_RAX)
         a1, a2, a3 = (uc.reg_read(r) for r in (UC_X86_REG_RDI, UC_X86_REG_RSI, UC_X86_REG_RDX))
+        a4 = uc.reg_read(UC_X86_REG_RBX)
+        a5 = uc.reg_read(UC_X86_REG_R8)
         self.syscalls.append((rax, (a1, a2, a3)))
         ret = ENOSYS & 0xFFFFFFFFFFFFFFFF
 
@@ -196,7 +200,18 @@ class GuestKernel:
             else:
                 entry = self.open_fds[a1]
                 file_size = len(self.files[entry[0]])
-                signed_offset = struct.unpack("<q", struct.pack("<Q", a2))[0]
+                if a5 == SYS_SEEK_EX_POINTER_MODE:
+                    try:
+                        signed_offset = struct.unpack(
+                            "<q", bytes(uc.mem_read(a2, 8)))[0]
+                    except UcError:
+                        signed_offset = None
+                        ret = neg(EFAULT)
+                    if signed_offset is not None and a4 and not self._writable(a4, 8):
+                        signed_offset = None
+                        ret = neg(EFAULT)
+                else:
+                    signed_offset = struct.unpack("<q", struct.pack("<Q", a2))[0]
                 if a3 == 0:
                     base = 0
                 elif a3 == 1:
@@ -206,12 +221,15 @@ class GuestKernel:
                 else:
                     ret = neg(EINVAL)
                     base = None
-                if base is not None:
+                if base is not None and signed_offset is not None:
                     target = base + signed_offset
                     if not 0 <= target <= 0xFFFFFFFF:
                         ret = neg(EINVAL)
                     else:
-                        entry[1] = target; ret = target
+                        entry[1] = target
+                        ret = target
+                        if a5 == SYS_SEEK_EX_POINTER_MODE and a4:
+                            uc.mem_write(a4, struct.pack("<q", target))
         elif rax == SYS_GET_FILE_SIZE:  # mirrors Syscall::GET_FILE_SIZE dispatch
             if a1 > 0xFFFFFFFF:
                 ret = neg(EINVAL)
@@ -316,6 +334,7 @@ class Env:
                    "GetProcessHeap": "GetProcessHeap", "HeapAlloc": "HeapAlloc", "HeapFree": "HeapFree",
                    "CreateFileA": "CreateFileA", "ReadFile": "ReadFile", "CloseHandle": "CloseHandle"}
         by_name["SetFilePointer"] = "SetFilePointer"
+        by_name["SetFilePointerEx"] = "SetFilePointerEx"
         by_name["GetFileSizeEx"] = "GetFileSizeEx"
         by_name["GetFileAttributesA"] = "GetFileAttributesA"
         by_name["GetFileAttributesW"] = "GetFileAttributesW"
@@ -369,6 +388,7 @@ class Env:
         for reg, v in ((UC_X86_REG_RCX, rcx), (UC_X86_REG_RDX, rdx), (UC_X86_REG_R8, r8), (UC_X86_REG_R9, r9)):
             uc.reg_write(reg, v)
         uc.reg_write(UC_X86_REG_RDI, 0x1111); uc.reg_write(UC_X86_REG_RSI, 0x2222)
+        uc.reg_write(UC_X86_REG_RBX, 0x3333)
         uc.reg_write(UC_X86_REG_RSP, frame)
         uc.emu_start(STUB_PAGE + self.off[name], SENTINEL)
         return (uc.reg_read(UC_X86_REG_RAX), uc.reg_read(UC_X86_REG_RDI), uc.reg_read(UC_X86_REG_RSI),
@@ -394,7 +414,40 @@ class MemtestAndStubTests(unittest.TestCase):
     def test_memtest_exits_zero_and_prints_success(self):
         e = self.env()
         self.assertEqual(e.run_program(), ("exit", 0))
-        self.assertEqual(bytes(e.k.out), b"Win64 command-line/CRT/file APIs passed.\r\n")
+        self.assertEqual(bytes(e.k.out), b"Win64 CRT/time/file/seek APIs passed.\r\n")
+
+    def test_setfilepointerex_uses_signed_qword_and_returns_position(self):
+        e = self.env(); h = self._open_hello(e)
+        offset_ptr, result_ptr = 0x40007300, 0x40007310
+        e.uc.mem_write(offset_ptr, struct.pack("<q", 5))
+        e.uc.mem_write(result_ptr, b"\xAA" * 8)
+        result, rdi, rsi, _ = e.call_stub(
+            "SetFilePointerEx", rcx=h, rdx=offset_ptr, r8=result_ptr, r9=0)
+        self.assertEqual(result, 1)
+        self.assertEqual(struct.unpack("<q", bytes(e.uc.mem_read(result_ptr, 8)))[0], 5)
+        self.assertEqual((rdi, rsi), (0x1111, 0x2222))
+        self.assertEqual(e.k.open_fds[h][1], 5)
+
+    def test_setfilepointerex_rejects_invalid_pointers_without_moving_cursor(self):
+        e = self.env(); h = self._open_hello(e)
+        offset_ptr, result_ptr = 0x40007300, 0x40007310
+        e.uc.mem_write(offset_ptr, struct.pack("<q", 7))
+        for displacement_ptr, output_ptr in ((0x50000000, result_ptr),
+                                              (offset_ptr, 0x50000000)):
+            result, *_ = e.call_stub("SetFilePointerEx", rcx=h,
+                                     rdx=displacement_ptr, r8=output_ptr,
+                                     r9=0)
+            self.assertEqual(result, 0)
+            self.assertEqual(e.k.open_fds[h][1], 0)
+
+    def test_setfilepointerex_allows_null_result_pointer(self):
+        e = self.env(); h = self._open_hello(e)
+        offset_ptr = 0x40007300
+        e.uc.mem_write(offset_ptr, struct.pack("<q", 3))
+        result, *_ = e.call_stub("SetFilePointerEx", rcx=h, rdx=offset_ptr,
+                                 r8=0, r9=0)
+        self.assertEqual(result, 1)
+        self.assertEqual(e.k.open_fds[h][1], 3)
 
     def test_regression_32bit_store_to_lpOverlapped_slot_gives_exit_5(self):
         """Re-create the original bug: lpOverlapped cleared with a DWORD store leaves the
@@ -411,7 +464,7 @@ class MemtestAndStubTests(unittest.TestCase):
     def test_fixture_stores_full_qword_null_for_lpOverlapped(self):
         # Static guard: exactly one 9-byte `mov qword [rsp+0x20], 0` precedes the ReadFile call
         # (the WriteFile call has the other one).
-        self.assertEqual(bytes(self.pe[0x200:0x800]).count(bytes.fromhex("48C744242000000000")), 2)
+        self.assertEqual(bytes(self.pe[0x200:0xA00]).count(bytes.fromhex("48C744242000000000")), 2)
 
     # ---- ReadFile stub contract ---------------------------------------------------------
     def _open_hello(self, e):
@@ -460,6 +513,17 @@ class MemtestAndStubTests(unittest.TestCase):
     # ---- MEMTEST GetFileSizeEx checks ----------------------------------------------------
     def test_memtest_imports_getfilesizeex(self):
         self.assertIn("GetFileSizeEx", [name for _, name in _imports(self.pe)])
+
+    def test_memtest_imports_and_checks_setfilepointerex(self):
+        self.assertIn("SetFilePointerEx", [name for _, name in _imports(self.pe)])
+        self.assertEqual(self.env().run_program(), ("exit", 0))
+
+    def test_memtest_exits_55_when_setfilepointerex_fails(self):
+        e = self.env()
+        iat_rva = dict((n, r) for r, n in _imports(self.pe))["SetFilePointerEx"]
+        e.uc.mem_write(IMAGE_BASE + iat_rva,
+                       struct.pack("<Q", STUB_PAGE + self.off["GetLastError"]))
+        self.assertEqual(e.run_program(), ("exit", 55))
 
     def test_memtest_exits_11_when_file_size_differs(self):
         e = self.env(files={"/HELLO.TXT": HELLO_TXT + b"extra"})

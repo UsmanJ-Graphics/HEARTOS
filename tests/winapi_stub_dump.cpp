@@ -15,7 +15,7 @@ int main(int argc, char** argv)
     f = std::fopen(argv[2], "w"); if (!f) return 1;
     std::fprintf(f, "{\"ExitProcess\":%u,\"GetStdHandle\":%u,\"WriteFile\":%u,\"GetLastError\":%u,"
         "\"VirtualAlloc\":%u,\"VirtualFree\":%u,\"GetProcessHeap\":%u,\"HeapAlloc\":%u,\"HeapFree\":%u,"
-        "\"CreateFileA\":%u,\"ReadFile\":%u,\"CloseHandle\":%u,\"SetFilePointer\":%u,"
+        "\"CreateFileA\":%u,\"ReadFile\":%u,\"CloseHandle\":%u,\"SetFilePointer\":%u,\"SetFilePointerEx\":%u,"
         "\"GetFileSizeEx\":%u,\"GetFileAttributesA\":%u,\"GetFileAttributesW\":%u,\"GetTickCount64\":%u,\"GetFileType\":%u,"
         "\"GetCurrentProcessId\":%u,\"GetCurrentProcess\":%u,\"GetCurrentThreadId\":%u,\"Sleep\":%u,\"GetFileSize\":%u,\"SetLastError\":%u,\"GetTickCount\":%u,"
         "\"QueryPerformanceCounter\":%u,\"QueryPerformanceFrequency\":%u,"
@@ -29,7 +29,9 @@ int main(int argc, char** argv)
         (unsigned)GET_LAST_ERROR_OFFSET, (unsigned)VIRTUAL_ALLOC_OFFSET, (unsigned)VIRTUAL_FREE_OFFSET,
         (unsigned)GET_PROCESS_HEAP_OFFSET, (unsigned)HEAP_ALLOC_OFFSET, (unsigned)HEAP_FREE_OFFSET,
         (unsigned)CREATE_FILE_A_OFFSET, (unsigned)READ_FILE_OFFSET, (unsigned)CLOSE_HANDLE_OFFSET,
-        (unsigned)SET_FILE_POINTER_OFFSET, (unsigned)GET_FILE_SIZE_EX_OFFSET,
+        (unsigned)SET_FILE_POINTER_OFFSET,
+        (unsigned)SET_FILE_POINTER_EX_OFFSET,
+        (unsigned)GET_FILE_SIZE_EX_OFFSET,
         (unsigned)GET_FILE_ATTRIBUTES_A_OFFSET,
         (unsigned)GET_FILE_ATTRIBUTES_W_OFFSET,
         (unsigned)GET_TICK_COUNT64_OFFSET,

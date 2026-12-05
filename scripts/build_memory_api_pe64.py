@@ -379,14 +379,19 @@ def main() -> None:
     call_import("SetFilePointer")
     emit(b"\x83\xF8" + bytes([HELLO_SEEK_OFFSET + 1]))
     branches["seek_failed"] = emit(b"\x0F\x85\x00\x00\x00\x00")
-    # FILE_END seeks back to byte 1, using a negative signed displacement.
+    # SetFilePointerEx seeks to byte 1 from FILE_END using a negative signed
+    # 64-bit displacement and writes the resulting cursor as a QWORD.
+    emit(b"\x48\xC7\x44\x24\x48" +
+         struct.pack("<i", HELLO_SEEK_OFFSET - expected_size))
     emit(b"\x48\x8B\x4C\x24\x40")         # rcx = handle
-    emit(b"\xBA" + struct.pack("<i", HELLO_SEEK_OFFSET - expected_size))
-    emit(b"\x45\x31\xC0")                   # high offset = NULL
+    emit(b"\x48\x8D\x54\x24\x48")         # rdx = &signed offset
+    emit(b"\x4C\x8D\x44\x24\x48")         # r8 = &result (same LARGE_INTEGER)
     emit(b"\x41\xB9\x02\x00\x00\x00")   # FILE_END
-    call_import("SetFilePointer")
-    emit(b"\x83\xF8" + bytes([HELLO_SEEK_OFFSET]))
-    branches["seek_failed"] = emit(b"\x0F\x85\x00\x00\x00\x00")
+    call_import("SetFilePointerEx")
+    emit(b"\x84\xC0")
+    branches["seek_ex_failed"] = emit(b"\x0F\x84\x00\x00\x00\x00")
+    emit(b"\x48\x83\x7C\x24\x48" + bytes([HELLO_SEEK_OFFSET]))
+    branches["wrong_seek_ex"] = emit(b"\x0F\x85\x00\x00\x00\x00")
     # This slot previously held a 64-bit heap pointer. Clear the whole Win64
     # stack argument; a dword store leaves its upper half nonzero.
     emit(b"\x48\xC7\x44\x24\x20\x00\x00\x00\x00") # lpOverlapped = NULL
@@ -408,7 +413,7 @@ def main() -> None:
     emit(b"\xB9\xF5\xFF\xFF\xFF")           # stdout handle request
     call_import("GetStdHandle")
     emit(b"\x48\x89\xC1")                     # rcx = stdout
-    message = b"Win64 command-line/CRT/file APIs passed.\r\n"
+    message = b"Win64 CRT/time/file/seek APIs passed.\r\n"
     lea_message = emit(b"\x48\x8D\x15\x00\x00\x00\x00")
     emit(b"\x41\xB8" + struct.pack("<I", len(message)))
     emit(b"\x4C\x8D\x4C\x24\x28")           # r9 = bytes written
@@ -473,6 +478,7 @@ def main() -> None:
         "wrong_command_line_a": 52,
         "command_line_w_null": 53,
         "wrong_command_line_w": 54,
+        "seek_ex_failed": 55,
     }
     # Each failure path loads its exit code and jumps to one shared
     # ExitProcess call shared by every failure path.
@@ -511,6 +517,8 @@ def main() -> None:
 
     for label, target in failure_offsets.items():
         patch_rel32(branches[label], 2, 6, 0x1000 + target)
+    patch_rel32(branches["wrong_seek_ex"], 2, 6,
+                0x1000 + failure_offsets["seek_ex_failed"])
     patch_rel32(lea_message, 3, 7, message_rva)
     patch_rel32(lea_attributes_path, 3, 7, path_rva)
     patch_rel32(lea_attributes_w_path, 3, 7, path_wide_rva)
@@ -526,6 +534,7 @@ def main() -> None:
 
     kernel_names = ("GetProcessHeap", "HeapAlloc", "HeapFree", "GetStdHandle",
              "CreateFileA", "ReadFile", "CloseHandle", "SetFilePointer",
+             "SetFilePointerEx",
              "WriteFile", "ExitProcess", "GetFileSizeEx", "GetFileAttributesA",
              "GetTickCount64", "GetFileType", "GetCurrentProcessId")
     kernel_names += ("GetCurrentProcess", "GetCurrentThreadId", "Sleep",

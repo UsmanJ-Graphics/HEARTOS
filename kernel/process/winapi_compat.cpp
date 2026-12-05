@@ -147,6 +147,8 @@ namespace WinAPI
             offset = CLOSE_HANDLE_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "SetFilePointer"))
             offset = SET_FILE_POINTER_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "SetFilePointerEx"))
+            offset = SET_FILE_POINTER_EX_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetFileSizeEx"))
             offset = GET_FILE_SIZE_EX_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetFileAttributesA"))
@@ -427,6 +429,32 @@ namespace WinAPI
             0x5E, 0x5F, 0x5B, 0xC3,
             0xB8, 0xFF, 0xFF, 0xFF, 0xFF,           // .invalid: INVALID_SET_FILE_POINTER
             0xC3
+        };
+        /* SetFilePointerEx(handle, LARGE_INTEGER*, optional result, origin).
+           Kernel copy helpers validate both pointers before reading/writing. */
+        static const uint8_t set_file_pointer_ex[] = {
+            0x53,                                     // preserve rbx
+            0x57,                                     // preserve rdi
+            0x56,                                     // preserve rsi
+            0x48, 0x85, 0xD2,                         // test rdx,rdx
+            0x74, 0x31,                               // jz .invalid
+            0x41, 0x83, 0xF9, 0x02,                   // cmp r9d,FILE_END
+            0x77, 0x2B,                               // ja .invalid
+            0x48, 0x89, 0xCF,                         // mov rdi,rcx (handle)
+            0x48, 0x89, 0xD6,                         // mov rsi,rdx (offset ptr)
+            0x44, 0x89, 0xCA,                         // mov edx,r9d (origin)
+            0x4C, 0x89, 0xC3,                         // mov rbx,r8 (optional output)
+            0x41, 0xB8, 0x58, 0x50, 0x46, 0x53,     // mov r8d,SEEK mode tag
+            0xB8, 0x28, 0, 0, 0,                     // mov eax,SEEK_FILE_EX
+            0xCD, 0x80,                               // int 0x80
+            0x48, 0x85, 0xC0,                         // test rax,rax
+            0x78, 0x07,                               // js .failure
+            0xB8, 0x01, 0, 0, 0,                     // mov eax,TRUE
+            0xEB, 0x02,                               // jmp .return
+            0x31, 0xC0,                               // .failure: xor eax,eax
+            0x5E, 0x5F, 0x5B, 0xC3,                   // .return
+            0x31, 0xC0,                               // .invalid
+            0x5E, 0x5F, 0x5B, 0xC3
         };
         /* GetFileSizeEx(handle, lpFileSize) -> GET_FILE_SIZE(fd, lpFileSize).
            The kernel validates lpFileSize and stores the 64-bit size with
@@ -815,7 +843,11 @@ namespace WinAPI
         static_assert(sizeof(close_handle) <=
                       SET_FILE_POINTER_OFFSET - CLOSE_HANDLE_OFFSET, "stub overlap");
         static_assert(sizeof(set_file_pointer) <=
-                      GET_FILE_SIZE_EX_OFFSET - SET_FILE_POINTER_OFFSET, "stub overlap");
+                      GET_FILE_SIZE_EX_OFFSET - SET_FILE_POINTER_OFFSET,
+                      "stub overlap");
+        static_assert(sizeof(set_file_pointer_ex) <=
+                      GET_FILE_SIZE_EX_OFFSET - SET_FILE_POINTER_EX_OFFSET,
+                      "stub overlap");
         static_assert(sizeof(get_file_size_ex) <=
                       STUB_PAGE_SIZE - GET_FILE_SIZE_EX_OFFSET, "stub overlap");
         static_assert(sizeof(get_file_size_ex) <=
@@ -867,7 +899,11 @@ namespace WinAPI
                           QUERY_PERFORMANCE_COUNTER_OFFSET,
                       "stub overlap");
         static_assert(sizeof(query_performance_frequency) <=
-                      CRT_MEMCPY_OFFSET - QUERY_PERFORMANCE_FREQUENCY_OFFSET,
+                      SET_FILE_POINTER_EX_OFFSET -
+                          QUERY_PERFORMANCE_FREQUENCY_OFFSET,
+                      "stub overlap");
+        static_assert(sizeof(set_file_pointer_ex) <=
+                      CRT_MEMCPY_OFFSET - SET_FILE_POINTER_EX_OFFSET,
                       "stub overlap");
         static_assert(sizeof(crt_memcpy) <= CRT_MEMMOVE_OFFSET - CRT_MEMCPY_OFFSET, "stub overlap");
         static_assert(sizeof(crt_memmove) <= CRT_MEMSET_OFFSET - CRT_MEMMOVE_OFFSET, "stub overlap");
@@ -910,6 +946,8 @@ namespace WinAPI
                   sizeof(close_handle));
         copy_code(page, SET_FILE_POINTER_OFFSET, set_file_pointer,
                   sizeof(set_file_pointer));
+        copy_code(page, SET_FILE_POINTER_EX_OFFSET, set_file_pointer_ex,
+                  sizeof(set_file_pointer_ex));
         copy_code(page, GET_FILE_SIZE_EX_OFFSET, get_file_size_ex,
                   sizeof(get_file_size_ex));
         copy_code(page, GET_FILE_ATTRIBUTES_A_OFFSET, get_file_attributes_a,

@@ -81,6 +81,9 @@ arguments passed to `hrun`.
 Argument text is currently limited to 256 printable ASCII bytes, and the whole
 command line to 320 characters; full Windows quoting/Unicode rules are not
 implemented.
+`SetFilePointerEx` validates its 64-bit displacement and optional result
+pointer through the kernel, though current VFS positions remain limited to
+32 bits.
 The runtime does not yet provide CRT startup, stdio, locale, exceptions, C++ ABI,
 graphics, networking, or arbitrary DLL support. This is an incremental
 compatibility layer and does not run large desktop applications such as Office,
