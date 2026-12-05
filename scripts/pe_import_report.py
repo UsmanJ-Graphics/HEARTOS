@@ -7,7 +7,8 @@ Example::
     python3 scripts/pe_import_report.py --json path/to/program.exe
 
 The report describes imports only. It does not indicate that HeartOS supports
-any listed API. Delay-load import tables are identified but not parsed.
+any listed API. RVA-based delay-load imports are parsed; legacy VA-based
+delay-load tables are explicitly reported as unsupported.
 """
 
 from __future__ import annotations
@@ -41,6 +42,7 @@ IMAGE_NT_OPTIONAL_HDR64_MAGIC = 0x20B
 IMAGE_ORDINAL_FLAG64 = 1 << 63
 IMAGE_DIRECTORY_ENTRY_IMPORT = 1
 IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT = 13
+IMAGE_DELAYLOAD_ATTRIBUTE_RVA = 1
 
 
 class PEFormatError(ValueError):
@@ -288,16 +290,7 @@ def parse_bytes(data: bytes | bytearray | mmap.mmap) -> dict[str, Any]:
 
     delay_directory = image.directory(IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT,
                                       "delay-load import")
-    if delay_directory:
-        delay_rva, delay_size = delay_directory
-        if delay_size < 32 or delay_size % 32:
-            raise PEFormatError("delay-load import directory size is not a whole descriptor table")
-        image.rva_slice(delay_rva, delay_size, "delay-load descriptor table")
-    delay_status = {
-        "status": "unsupported",
-        "directory_present": delay_directory is not None,
-        "message": "delay-load imports are not parsed by this tool",
-    }
+    delay_status = parse_delay_imports(image, delay_directory)
     return {
         "status": "ok",
         "format": "PE32+",
@@ -307,6 +300,92 @@ def parse_bytes(data: bytes | bytearray | mmap.mmap) -> dict[str, Any]:
         "imports": imports,
         "delay_load_imports": delay_status,
         "support_note": "This report lists imports; it does not imply HeartOS supports them.",
+    }
+
+
+def parse_delay_imports(
+    image: PEImage,
+    directory: tuple[int, int] | None,
+) -> dict[str, Any]:
+    """Parse bounded RVA-based PE32+ delay-load import descriptors."""
+    if directory is None:
+        return {"status": "parsed", "directory_present": False, "imports": []}
+
+    rva, size = directory
+    if size < 32 or size % 32:
+        raise PEFormatError(
+            "delay-load import directory size is not a whole descriptor table")
+    table = image.rva_slice(rva, size, "delay-load descriptor table")
+    descriptor_limit = min(size // 32, MAX_IMPORT_DESCRIPTORS)
+    groups: dict[str, dict[str, Any]] = {}
+    total_imports = 0
+    descriptor_terminated = False
+
+    for descriptor_index in range(descriptor_limit):
+        fields = struct.unpack_from("<IIIIIIII", table, descriptor_index * 32)
+        if not any(fields):
+            descriptor_terminated = True
+            break
+
+        (attributes, name_rva, _module_handle_rva, iat_rva, int_rva,
+         _bound_iat_rva, _unload_iat_rva, _timestamp) = fields
+        if attributes & ~IMAGE_DELAYLOAD_ATTRIBUTE_RVA:
+            raise PEFormatError("reserved bits are set in delay-load attributes")
+        if not attributes & IMAGE_DELAYLOAD_ATTRIBUTE_RVA:
+            return {
+                "status": "unsupported",
+                "directory_present": True,
+                "imports": [],
+                "message": "legacy VA-based delay-load descriptors are unsupported",
+            }
+        if not name_rva or not iat_rva:
+            raise PEFormatError("delay-load descriptor is missing a required RVA")
+
+        dll = image.c_string(name_rva, "delay-load DLL name")
+        lookup_rva = int_rva or iat_rva
+        functions: list[dict[str, Any]] = []
+        thunk_terminated = False
+        for thunk_index in range(MAX_THUNKS_PER_DLL):
+            thunk_rva = lookup_rva + thunk_index * 8
+            if thunk_rva > 0xFFFFFFFF:
+                raise PEFormatError("delay-load thunk table RVA overflows")
+            thunk = struct.unpack(
+                "<Q", image.rva_slice(thunk_rva, 8, "delay-load thunk")
+            )[0]
+            if thunk == 0:
+                thunk_terminated = True
+                break
+            if thunk & IMAGE_ORDINAL_FLAG64:
+                if thunk & ~(IMAGE_ORDINAL_FLAG64 | 0xFFFF):
+                    raise PEFormatError(
+                        "invalid reserved bits in delay-load ordinal import")
+                functions.append({"ordinal": thunk & 0xFFFF})
+            else:
+                if thunk > 0xFFFFFFFF:
+                    raise PEFormatError(
+                        "delay-load import-by-name RVA exceeds 32 bits")
+                hint = image.rva_slice(thunk, 2, "delay-load import hint")
+                name = image.c_string(thunk + 2, "delay-load import function name")
+                functions.append({"name": name, "hint": struct.unpack("<H", hint)[0]})
+
+            total_imports += 1
+            if total_imports > MAX_TOTAL_IMPORTS:
+                raise PEFormatError("delay-load import count exceeds safety limit")
+
+        if not thunk_terminated:
+            raise PEFormatError(
+                "delay-load thunk table exceeds safety limit or lacks terminator")
+        if dll not in groups:
+            groups[dll] = {"dll": dll, "imports": []}
+        groups[dll]["imports"].extend(functions)
+
+    if not descriptor_terminated:
+        raise PEFormatError("delay-load descriptor table lacks a null terminator")
+
+    return {
+        "status": "parsed",
+        "directory_present": True,
+        "imports": list(groups.values()),
     }
 
 
@@ -361,8 +440,19 @@ def text_report(report: dict[str, Any]) -> str:
             else:
                 lines.append(f"    {function['name']} (hint {function['hint']})")
     delay = report["delay_load_imports"]
-    suffix = "present" if delay["directory_present"] else "not present"
-    lines.append(f"Delay-load imports: unsupported ({suffix}; not parsed)")
+    if delay["status"] == "unsupported":
+        lines.append(f"Delay-load imports: unsupported ({delay['message']})")
+    else:
+        lines.append("Delay-load imports:")
+        if not delay["imports"]:
+            lines.append("  (none)")
+        for group in delay["imports"]:
+            lines.append(f"  {group['dll']}:")
+            for function in group["imports"]:
+                if "ordinal" in function:
+                    lines.append(f"    ordinal #{function['ordinal']}")
+                else:
+                    lines.append(f"    {function['name']} (hint {function['hint']})")
     lines.append("Note: listed imports are not a statement of HeartOS API support.")
     return "\n".join(lines) + "\n"
 

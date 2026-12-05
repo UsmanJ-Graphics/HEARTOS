@@ -132,11 +132,69 @@ class PEImportReportTests(unittest.TestCase):
         self.assertEqual(report["imports"][0]["imports"],
                          [{"ordinal": 7}, {"ordinal": 65535}])
 
-    def test_no_import_directory_is_empty_and_delay_load_is_explicitly_unsupported(self):
+    def test_no_import_directory_is_empty_and_delay_directory_is_parsed(self):
         report = parse_bytes(build_pe(delay_directory=(0x1080, 32)))
         self.assertEqual(report["imports"], [])
-        self.assertEqual(report["delay_load_imports"]["status"], "unsupported")
+        self.assertEqual(report["delay_load_imports"]["status"], "parsed")
         self.assertTrue(report["delay_load_imports"]["directory_present"])
+        self.assertEqual(report["delay_load_imports"]["imports"], [])
+
+    def test_delay_load_names_and_ordinals_preserve_order(self):
+        data = build_pe(delay_directory=(0x1000, 64))
+        descriptor = rva_to_offset(0x1000)
+        struct.pack_into("<IIIIIIII", data, descriptor,
+                         1, 0x1040, 0, 0x1080, 0x10A0, 0, 0, 0)
+        dll = b"KERNEL32.dll\0"
+        data[rva_to_offset(0x1040):rva_to_offset(0x1040) + len(dll)] = dll
+        name_rva = 0x1100
+        struct.pack_into("<H", data, rva_to_offset(name_rva), 9)
+        name = b"GetTickCount64\0"
+        name_offset = rva_to_offset(name_rva) + 2
+        data[name_offset:name_offset + len(name)] = name
+        thunk_table = rva_to_offset(0x10A0)
+        struct.pack_into("<QQQ", data, thunk_table,
+                         name_rva, (1 << 63) | 12, 0)
+
+        report = parse_bytes(data)
+
+        self.assertEqual(report["delay_load_imports"]["status"], "parsed")
+        self.assertEqual(report["delay_load_imports"]["imports"], [{
+            "dll": "KERNEL32.dll",
+            "imports": [
+                {"name": "GetTickCount64", "hint": 9},
+                {"ordinal": 12},
+            ],
+        }])
+
+    def test_legacy_va_based_delay_load_is_explicitly_unsupported(self):
+        data = build_pe(delay_directory=(0x1000, 64))
+        descriptor = rva_to_offset(0x1000)
+        struct.pack_into("<IIIIIIII", data, descriptor,
+                         0, 0x1040, 0, 0x1080, 0x10A0, 0, 0, 0)
+
+        report = parse_bytes(data)
+
+        delay = report["delay_load_imports"]
+        self.assertEqual(delay["status"], "unsupported")
+        self.assertIn("VA-based", delay["message"])
+        self.assertEqual(delay["imports"], [])
+
+    def test_delay_load_reserved_attribute_bits_are_rejected(self):
+        data = build_pe(delay_directory=(0x1000, 64))
+        struct.pack_into("<I", data, rva_to_offset(0x1000), 3)
+        with self.assertRaisesRegex(PEFormatError, "reserved bits"):
+            parse_bytes(data)
+
+    def test_delay_load_descriptor_must_have_null_terminator(self):
+        data = build_pe(delay_directory=(0x1000, 32))
+        descriptor = rva_to_offset(0x1000)
+        struct.pack_into("<IIIIIIII", data, descriptor,
+                         1, 0x1040, 0, 0x1080, 0x10A0, 0, 0, 0)
+        dll = b"KERNEL32.dll\0"
+        dll_offset = rva_to_offset(0x1040)
+        data[dll_offset:dll_offset + len(dll)] = dll
+        with self.assertRaisesRegex(PEFormatError, "descriptor table lacks"):
+            parse_bytes(data)
 
     def test_truncated_headers_fail_cleanly(self):
         with self.assertRaises(PEFormatError):
