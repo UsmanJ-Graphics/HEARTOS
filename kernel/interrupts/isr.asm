@@ -244,14 +244,41 @@ isr_common:
     push r15
 
     ; The normalized frame follows the 15 saved general-purpose registers.
+    mov r12, rsp
     lea rdi, [rsp + 15 * 8]
     and rsp, -16
     call exception_dispatch
+    mov rsp, r12
+
+    ; A nonzero result means a ring-3 fault was recorded as the process exit.
+    ; Leave through the same path as EXIT and the PROTECT timer termination.
+    test al, al
+    jnz .user_fault_exit
 
 .halt:
     cli
     hlt
     jmp .halt
+
+.user_fault_exit:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rbp
+    pop rdx
+    pop rcx
+    pop rbx
+    pop rax
+    ; Drop the vector and error code (real or dummy) pushed by the stub.
+    add rsp, 16
+    jmp near heartos_user_mode_returned
 
 section .rodata
 align 8

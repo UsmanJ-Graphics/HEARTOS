@@ -17,6 +17,7 @@ namespace Process
     constexpr uint32_t FIRST_FILE_DESCRIPTOR = 3;
     constexpr int32_t PROTECT_TERMINATION_EXIT_CODE =
         HEARTOS_EXIT_PROTECT_TERMINATED;
+    constexpr int32_t USER_FAULT_EXIT_CODE = HEARTOS_EXIT_USER_FAULT;
 
     enum class State : uint8_t
     {

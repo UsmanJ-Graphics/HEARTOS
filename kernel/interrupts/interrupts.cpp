@@ -1,5 +1,7 @@
 #include "interrupts.hpp"
 
+#include "fault_policy.hpp"
+
 #include "../drivers/io.hpp"
 #include "../drivers/serial.hpp"
 #include "../drivers/keyboard.hpp"
@@ -27,7 +29,7 @@ extern "C" void (*isr_stub_table[32])();
 extern "C" void (*irq_stub_table[16])();
 extern "C" void isr_255();
 extern "C" void user_syscall_interrupt_stub();
-extern "C" [[noreturn]] void __attribute__((sysv_abi))
+extern "C" uint64_t __attribute__((sysv_abi))
     exception_dispatch(const ExceptionFrame* frame);
 extern "C" uint64_t __attribute__((sysv_abi))
     irq_dispatch(const ExceptionFrame* frame);
@@ -285,12 +287,38 @@ extern "C" uint64_t __attribute__((sysv_abi))
     return terminate_protected_application ? 1 : 0;
 }
 
-extern "C" [[noreturn]] void __attribute__((sysv_abi))
+/* Returns nonzero only after a ring-3 fault was recorded as the process
+   exit; the stub then returns to the kernel continuation. Every other
+   exception is fatal and never returns. */
+extern "C" uint64_t __attribute__((sysv_abi))
     exception_dispatch(const ExceptionFrame* frame)
 {
     uint64_t page_fault_address = 0;
     if (frame->vector == 14)
         __asm__ __volatile__("mov %%cr2, %0" : "=r"(page_fault_address));
+
+    if (FaultPolicy::should_terminate_user_process(frame->vector,
+                                                   frame->cs) &&
+        Scheduler::record_current_user_exit(
+            Process::USER_FAULT_EXIT_CODE))
+    {
+        Serial::write("\n[USER FAULT] ring-3 exception; terminating process\n");
+        Serial::write("pid=");
+        serial_hex(Scheduler::current_process_id());
+        Serial::write(" vector=");
+        serial_hex(frame->vector);
+        Serial::write(" error=");
+        serial_hex(frame->error_code);
+        Serial::write(" RIP=");
+        serial_hex(frame->rip);
+        if (frame->vector == 14)
+        {
+            Serial::write(" CR2=");
+            serial_hex(page_fault_address);
+        }
+        Serial::write("\n");
+        return 1;
+    }
 
     Serial::write("\n[EXCEPTION] HeartOS received a CPU exception\n");
     Serial::write("vector=");

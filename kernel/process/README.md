@@ -73,6 +73,21 @@ address space through `wait_for_process`; the built-in HeartShell is not marked
 as an application and remains available for status, records, and recovery.
 `Hrun` reports `Program stopped by Heart protection.` for this exit status.
 
+A CPU exception taken in ring 3 no longer halts the machine. The exception stub
+passes the frame to `exception_dispatch`; when `FaultPolicy` says the fault came
+from ring 3 on a vector that belongs to the program (not NMI, double fault, or
+machine check) and the current thread belongs to a process, the kernel records
+exit status `-126` (`HEARTOS_EXIT_USER_FAULT`), logs the vector, error code, RIP
+and CR2 to serial, and returns through `heartos_user_mode_returned`, the same
+path used by `EXIT` and PROTECT termination. The parent reaps it with
+`wait_for_process`. Faults in ring 0, on kernel threads without a process, and
+the excluded vectors still print a diagnostic and halt. The startup self-test
+runs three faulting programs (`ud2`, a null store, and ring-3 `cli`) and checks
+the exit status, reaping, active root, and page counts. `Hrun` and the shell do
+not yet print a dedicated message for status `-126`. This is a single-CPU
+change: it does not add SMP safety, orphan reparenting, or release of a mutex
+held by an exiting thread.
+
 The PE32+ loader validates bounded AMD64 executable headers, sections, imports,
 and DIR64 relocations; it maps supported images into a ring-3 process, builds a
 Windows-style entry stack, and waits for process exit. Relocatable images can

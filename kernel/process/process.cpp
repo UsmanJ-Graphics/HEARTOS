@@ -92,6 +92,12 @@ namespace
         0xCD, 0x80,
         0x0F, 0x0B
     };
+    /* Each blob faults on its first instruction: #UD, #PF, then #GP. */
+    const uint8_t user_fault_ud2_code[] = {0x0F, 0x0B};
+    const uint8_t user_fault_null_store_code[] = {
+        0x48, 0x89, 0x04, 0x25, 0x00, 0x00, 0x00, 0x00 /* mov [0], rax */
+    };
+    const uint8_t user_fault_privileged_code[] = {0xFA}; /* cli in ring 3 */
     constexpr size_t USER_IPC_TARGET_OFFSET = 45;
     constexpr size_t USER_IPC_PEER_TARGET_OFFSET = 12;
     const uint8_t user_ipc_sender_code[] = {
@@ -299,6 +305,8 @@ namespace
             Scheduler::current_user_exit_code(&user_exit_code);
             if (user_exit_code == Process::PROTECT_TERMINATION_EXIT_CODE)
                 Log::warn("Heart PROTECT terminated a running user application.");
+            else if (user_exit_code == Process::USER_FAULT_EXIT_CODE)
+                Log::warn("A ring-3 CPU fault terminated a user process.");
             close_process_files(process);
             const uint64_t flags = save_and_disable_interrupts();
             process->exit_code = user_exit_code;
@@ -328,6 +336,7 @@ namespace
     volatile bool process_test_process_info_valid;
     volatile int32_t process_test_exit_code;
     volatile bool process_test_user_process_passed;
+    volatile bool process_test_user_fault_passed;
     volatile bool process_test_user_process_info_valid;
     volatile bool process_test_user_process_created;
     volatile bool process_test_user_process_waited;
@@ -606,6 +615,70 @@ namespace
         return 0x1234;
     }
 
+    /* Runs one ring-3 program that must fault, then checks that only that
+       process ended, the kernel resumed, and every page was reclaimed. */
+    static bool run_user_fault_case(const uint8_t* code, size_t code_size)
+    {
+        const uint64_t parent_root = Memory::Virtual::active_root();
+        const uint64_t pages_before = Memory::Physical::available_pages();
+        Memory::Virtual::AddressSpace space{};
+        const bool space_created =
+            Memory::Virtual::create_address_space(&space);
+        const uint64_t code_page = space_created
+            ? Memory::Physical::allocate_page() : 0;
+        const uint64_t stack_page = code_page
+            ? Memory::Physical::allocate_page() : 0;
+        if (code_page)
+        {
+            volatile uint8_t* const destination =
+                reinterpret_cast<volatile uint8_t*>(
+                    static_cast<uintptr_t>(code_page));
+            for (size_t index = 0; index < code_size; ++index)
+                destination[index] = code[index];
+        }
+
+        const bool code_mapped = space_created && code_page &&
+            Memory::Virtual::map_user_page(&space, USER_CODE_ADDRESS,
+                                            code_page,
+                                            Memory::Virtual::USER_PAGE_READ_EXECUTE);
+        const bool stack_mapped = code_mapped && stack_page &&
+            Memory::Virtual::map_user_page(&space, USER_STACK_ADDRESS,
+                                            stack_page,
+                                            Memory::Virtual::USER_PAGE_READ_WRITE);
+        uint64_t process_id = 0;
+        const bool created = stack_mapped &&
+            Process::create_user_process(
+                &space, USER_CODE_ADDRESS,
+                USER_STACK_ADDRESS + Memory::Virtual::PAGE_SIZE,
+                &process_id, Process::UserProcessKind::Application);
+        int32_t exit_code = 0;
+        const bool waited = created &&
+            Process::wait_for_process(process_id, &exit_code);
+        Process::ProcessInfo reaped_info{};
+        const bool reaped = waited &&
+            !Process::get_info(process_id, &reaped_info) &&
+            !Process::wait_for_process(process_id, nullptr);
+
+        if (!created)
+        {
+            if (stack_mapped)
+                Memory::Virtual::unmap_user_page(&space, USER_STACK_ADDRESS);
+            if (code_mapped)
+                Memory::Virtual::unmap_user_page(&space, USER_CODE_ADDRESS);
+            if (space.root_physical_address)
+                Memory::Virtual::destroy_address_space(&space);
+        }
+        if (stack_page)
+            Memory::Physical::free_page(stack_page);
+        if (code_page)
+            Memory::Physical::free_page(code_page);
+
+        return waited && reaped &&
+               exit_code == Process::USER_FAULT_EXIT_CODE &&
+               Memory::Virtual::active_root() == parent_root &&
+               Memory::Physical::available_pages() == pages_before;
+    }
+
     static void process_test_driver(void*)
     {
         process_test_parent_ran = true;
@@ -716,6 +789,14 @@ namespace
             user_exit_code == USER_TEST_EXIT_CODE &&
             Memory::Virtual::active_root() == process_test_parent_root &&
             process_test_user_pages_after == original_free_pages;
+
+        process_test_user_fault_passed =
+            run_user_fault_case(user_fault_ud2_code,
+                                sizeof(user_fault_ud2_code)) &&
+            run_user_fault_case(user_fault_null_store_code,
+                                sizeof(user_fault_null_store_code)) &&
+            run_user_fault_case(user_fault_privileged_code,
+                                sizeof(user_fault_privileged_code));
     }
 }
 
@@ -1489,6 +1570,7 @@ namespace Process
         process_test_process_info_valid = false;
         process_test_exit_code = 0;
         process_test_user_process_passed = false;
+        process_test_user_fault_passed = false;
         process_test_user_process_info_valid = false;
         process_test_user_process_created = false;
         process_test_user_process_waited = false;
@@ -1517,7 +1599,8 @@ namespace Process
                  process_test_ipc_sender_ran && process_test_ipc_delivered &&
                  process_test_user_ipc_passed &&
                  process_test_exit_code == 0x1234 &&
-                 process_test_user_process_passed;
+                 process_test_user_process_passed &&
+                 process_test_user_fault_passed;
 
         if (!passed)
         {
@@ -1530,6 +1613,8 @@ namespace Process
             Log::hex("Process self-test user exit code",
                      static_cast<uint32_t>(
                          process_test_user_process_exit_code));
+            Log::hex("Process self-test user fault",
+                     process_test_user_fault_passed ? 1 : 0);
             Log::hex("Process self-test pages before",
                      process_test_user_pages_before);
             Log::hex("Process self-test pages after",

@@ -77,6 +77,9 @@
 /* Program exit status returned when Heart protection stops an app. */
 #define HEARTOS_EXIT_PROTECT_TERMINATED (-125)
 
+/* Program exit status returned when a CPU fault in ring 3 stops a process. */
+#define HEARTOS_EXIT_USER_FAULT (-126)
+
 #define HEARTOS_FILE_OPEN_READ (1u << 0)
 #define HEARTOS_FILE_OPEN_WRITE (1u << 1)
 #define HEARTOS_FILE_OPEN_CREATE (1u << 2)
