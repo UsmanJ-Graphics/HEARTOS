@@ -68,6 +68,36 @@ name stays `guest`. Nothing is saved automatically, and RAM files named
 `HSHELL.CFG` are volatile. The file holds no secrets and is not trusted for
 anything beyond the prompt label.
 
+### Save and restore the display name in QEMU
+
+Needs the opt-in guarded build and ONE disposable image that is not regenerated
+between runs. `make run-uefi` rebuilds that image every time, and `make clean`
+deletes it, either of which erases a saved `/HSHELL.CFG`.
+
+```sh
+make clean
+make FAT32_WRITE_SELF_TEST=1 uefi
+make FAT32_WRITE_SELF_TEST=1 run-uefi        # creates the image, boots HeartShell
+```
+
+In HeartShell: `Hcreate HSHELL.CFG` (once), `Hconfig user <label>`,
+`Hconfig save`, and approve the ValveManager prompt. Close QEMU, then relaunch
+against the same image:
+
+```sh
+make FAT32_WRITE_SELF_TEST=1 run-uefi-existing-test-disk
+```
+
+Startup should print `[INFO] Display name loaded from /HSHELL.CFG (not
+authenticated).`, and `Hwhoami` should show the saved label. Use the same
+`BUILD=` and `*_WRITE_SELF_TEST=` values for every command. The target stops
+with a clear message if the image does not exist. The label is display-only: it
+is not login, not authentication, and changes no capabilities.
+
+`make test-shell-config-persist` is a host-only check of the storage path
+(create, guarded overwrite, and reload in a second process on one image). It is
+not QEMU or ring-3 shell evidence.
+
 HeartOS user accounts, passwords, and login are not implemented. They require
 an entropy source, a salted slow password hash, protected credential storage,
 and a kernel identity model. Do not store credentials in `/HSHELL.CFG`.

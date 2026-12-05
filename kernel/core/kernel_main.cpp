@@ -1012,23 +1012,47 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                     sizeof(expected_pe_names) - 1,
                                     sizeof(expected_memory_pe_names) - 1
                                 };
+                                const char persisted_config_name[] =
+                                    "HSHELL.CFG";
                                 bool listing_test_passed = false;
                                 for (size_t option = 0;
                                      option < 6 && !listing_test_passed;
                                      ++option)
                                 {
+                                    const size_t expected_length =
+                                        expected_lengths[option];
+                                    const bool has_persisted_config =
+                                        listed_bytes == static_cast<int64_t>(
+                                            expected_length +
+                                            sizeof(persisted_config_name));
                                     if (listed_bytes != static_cast<int64_t>(
-                                            expected_lengths[option]))
+                                            expected_length) &&
+                                        !has_persisted_config)
                                         continue;
                                     listing_test_passed = true;
                                     for (size_t index = 0;
                                          listing_test_passed &&
-                                             index < expected_lengths[option];
+                                             index < expected_length;
                                          ++index)
                                     {
                                         listing_test_passed =
                                             listed_names[index] ==
                                             expected_options[option][index];
+                                    }
+                                    if (listing_test_passed &&
+                                        has_persisted_config)
+                                    {
+                                        for (size_t index = 0;
+                                             listing_test_passed &&
+                                                 index < sizeof(
+                                                     persisted_config_name);
+                                             ++index)
+                                        {
+                                            listing_test_passed =
+                                                listed_names[
+                                                    expected_length + index] ==
+                                                persisted_config_name[index];
+                                        }
                                     }
                                 }
                                 if (listing_test_passed)

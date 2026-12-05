@@ -76,6 +76,12 @@ make FAT32_WRITE_SELF_TEST=1 uefi
 make FAT32_WRITE_SELF_TEST=1 run-uefi
 ```
 
+`make run-uefi` regenerates the disposable image on every run. To relaunch
+against the image that already exists (for example, to confirm a saved
+`/HSHELL.CFG` after a restart), use `make run-uefi-existing-test-disk` with the
+same `BUILD=` and `*_WRITE_SELF_TEST=` values; it fails if the image is missing
+and never regenerates it. `make clean` still deletes the image.
+
 The tests check a unique marker at unpartitioned LBA 40 before writing, then
 flush and read back the pattern before restoring, flushing, and verifying the
 original sector. The FAT32 test is allowed only after that scratch-sector guard

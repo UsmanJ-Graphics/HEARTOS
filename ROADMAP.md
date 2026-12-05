@@ -78,7 +78,8 @@ checked only by the boot self-tests (`make run-uefi`).
 - process launcher: restricted static ELF64 launcher implemented (`Hrun`,
   including initial `argc`/`argv`); dynamic linking remains unsupported
 - [x] session-level shell identity configuration (`Hconfig user`, `Hwhoami`)
-- configuration persistence, user accounts and authentication
+- [x] explicit non-secret display-name persistence (`Hconfig save/load`, `/HSHELL.CFG`) through the guarded test-disk path only; host storage check passes and QEMU confirmed the name loads after restart using the same image (boot errors 0)
+- user accounts and authentication (blocked: no entropy source, salted slow password hash, protected credential store, or kernel session identity)
 
 ## Phase 8 — GUI
 - [x] GOP framebuffer primitives for ring-3 applications

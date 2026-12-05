@@ -37,7 +37,7 @@ UEFI_USB_IMAGE:=$(BUILD)/heartos-uefi-usb.img
 AHCI_TEST_DISK:=$(BUILD)/heartos-ahci-test.img
 AHCI_LAUNCHER_DISK:=$(BUILD)/heartos-launcher-test.img
 
-.PHONY: all bios uefi usb-image run run-vga run-uefi clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-pe64 test-winapi-compat test-vfs-seek test-memory test-nx-permissions test-virtual-memory test-shell-path test-shell-hai check-shell-hai-production test-shell-config test-elf64-disk test-valve-manager test-heart-state-machine test-heart-instincts test-heart-ai test-heart-ai-bridge heart-ai-bridge-freestanding test-heart-ai-training train-heart-ai test-cpu-accounting test-gui-transition test-reproducible-fixtures
+.PHONY: all bios uefi usb-image run run-vga run-uefi run-uefi-existing-test-disk require-existing-test-disk clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-pe64 test-winapi-compat test-vfs-seek test-memory test-nx-permissions test-virtual-memory test-shell-path test-shell-hai check-shell-hai-production test-shell-config test-shell-config-persist test-elf64-disk test-valve-manager test-heart-state-machine test-heart-instincts test-heart-ai test-heart-ai-bridge heart-ai-bridge-freestanding test-heart-ai-training train-heart-ai test-cpu-accounting test-gui-transition test-reproducible-fixtures
 
 all: bios uefi
 
@@ -409,6 +409,20 @@ $(BUILD)/shell_config_host_test: tests/shell_config_host_test.c user/shell/shell
 test-shell-config: $(BUILD)/shell_config_host_test
 	$(BUILD)/shell_config_host_test
 
+# Host-only storage check: create+save /HSHELL.CFG in one process, reload it in
+# a second process, both on one freshly generated image. Not QEMU evidence.
+SHELL_CONFIG_PERSIST_DISK:=$(BUILD)/heartos-shell-config-persist.img
+
+$(BUILD)/shell_config_persist_host_test: tests/shell_config_persist_host_test.cpp user/shell/shell_config.h kernel/filesystem/fat32.cpp kernel/filesystem/vfs.cpp | $(BUILD)
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \
+		tests/shell_config_persist_host_test.cpp kernel/filesystem/fat32.cpp \
+		kernel/filesystem/vfs.cpp -o $@
+
+test-shell-config-persist: $(BUILD)/shell_config_persist_host_test
+	$(PYTHON) scripts/create_ahci_test_disk.py $(SHELL_CONFIG_PERSIST_DISK)
+	$(BUILD)/shell_config_persist_host_test save $(SHELL_CONFIG_PERSIST_DISK)
+	$(BUILD)/shell_config_persist_host_test reload $(SHELL_CONFIG_PERSIST_DISK)
+
 $(BUILD)/cpu_accounting_host_test: tests/cpu_accounting_host_test.cpp kernel/telemetry/cpu_accounting.cpp kernel/telemetry/cpu_accounting.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. $< kernel/telemetry/cpu_accounting.cpp -o $@
 
@@ -439,6 +453,7 @@ test:
 	$(MAKE) test-shell-path
 	$(MAKE) test-shell-hai
 	$(MAKE) test-shell-config
+	$(MAKE) test-shell-config-persist
 	$(MAKE) test-elf64-disk
 	$(MAKE) test-valve-manager
 	$(MAKE) test-heart-state-machine
@@ -463,6 +478,26 @@ run-vga: $(IMAGE)
 	$(QEMU) -machine pc -drive if=ide,index=0,media=disk,format=raw,file=$(IMAGE) -serial null -monitor none
 
 run-uefi: uefi prepare-ahci-launcher-disk
+	@test -f "$(OVMF_CODE)" || { echo "OVMF firmware not found: $(OVMF_CODE)"; exit 1; }
+	@test -f "$(OVMF_VARS)" || { echo "OVMF VARS not found: $(OVMF_VARS)"; exit 1; }
+	@mkdir -p $(BUILD)
+	@test -f $(BUILD)/OVMF_VARS_4M.fd || cp $(OVMF_VARS) $(BUILD)/OVMF_VARS_4M.fd
+	$(QEMU) -machine q35 -m 512M \
+		-drive if=pflash,format=raw,readonly=on,file=$(OVMF_CODE) \
+		-drive if=pflash,format=raw,file=$(BUILD)/OVMF_VARS_4M.fd \
+		-drive if=none,id=uefiusb,format=raw,file=fat:rw:$(UEFI_DIR) \
+		-device qemu-xhci -device usb-storage,drive=uefiusb \
+		-drive if=none,id=heartos-sata,format=raw,file=$(AHCI_LAUNCHER_DISK) \
+		-device ide-hd,drive=heartos-sata,bus=ide.0 \
+		-serial stdio -monitor none
+
+# Relaunch against the disposable disk that already exists, WITHOUT regenerating
+# it, so a saved /HSHELL.CFG survives. Use the same BUILD= and *_WRITE_SELF_TEST=
+# values as the run that created the image. `make clean` deletes the image.
+require-existing-test-disk:
+	@test -f "$(AHCI_LAUNCHER_DISK)" || { echo "Missing $(AHCI_LAUNCHER_DISK). Create it once with 'make run-uefi' (same BUILD=/flags), then use this target to reuse it."; exit 1; }
+
+run-uefi-existing-test-disk: require-existing-test-disk uefi
 	@test -f "$(OVMF_CODE)" || { echo "OVMF firmware not found: $(OVMF_CODE)"; exit 1; }
 	@test -f "$(OVMF_VARS)" || { echo "OVMF VARS not found: $(OVMF_VARS)"; exit 1; }
 	@mkdir -p $(BUILD)

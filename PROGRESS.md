@@ -83,10 +83,12 @@ implemented:
   ELF64 launching with arguments, and session display-name configuration are
   implemented. An optional non-secret `/HSHELL.CFG` label can be saved only
   through the guarded disposable-test-disk path and loaded through read-only
-  VFS access. The new startup fallback was observed in QEMU; save/reboot/load
-  still needs an interactive QEMU round-trip. Accounts and authentication are
-  intentionally not implemented: secure entropy, password hashing, protected
-  persistent credentials, and kernel-bound session identity are absent.
+  VFS access. The user-provided QEMU serial log confirms the saved label loaded
+  after restarting with the same disk image; startup displayed `alic`, the
+  root-listing self-test passed, and boot errors were zero. Accounts and
+  authentication are intentionally not implemented: secure entropy, password
+  hashing, protected persistent credentials, and kernel-bound session identity
+  are absent.
 
 These phase labels mean the compact roadmap's listed foundations are complete;
 they do not mean the broader HeartOS vision or every future extension is done.
