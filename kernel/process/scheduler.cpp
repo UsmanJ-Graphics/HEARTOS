@@ -338,6 +338,48 @@ namespace
             }
         }
     }
+
+    /* True if blocking `caller` on `target` would close a join cycle: target,
+     * or a thread it is transitively joining, is already blocked joining
+     * `caller`. Such a join can never complete and would leave every thread in
+     * the cycle blocked forever, so join_kernel_thread() refuses it. A joined
+     * thread records its waiter in join_waiter, so each hop below finds the
+     * thread that `waiter` is joining. Caller holds interrupts disabled. */
+    static bool join_would_deadlock(
+        const Scheduler::ThreadControlBlock* caller,
+        const Scheduler::ThreadControlBlock* target)
+    {
+        const Scheduler::ThreadControlBlock* waiter = target;
+        for (size_t hop = 0; hop < Scheduler::MAX_KERNEL_THREADS; ++hop)
+        {
+            if (waiter->state != Scheduler::ThreadState::Blocked ||
+                waiter->wait_kind != Scheduler::WaitKind::Join)
+            {
+                return false;
+            }
+
+            const Scheduler::ThreadControlBlock* joined = nullptr;
+            for (size_t index = 0; index < Scheduler::MAX_KERNEL_THREADS;
+                 ++index)
+            {
+                const Scheduler::ThreadControlBlock* const candidate =
+                    &thread_pool[index];
+                if (candidate->state != Scheduler::ThreadState::Unused &&
+                    candidate->join_waiter == waiter)
+                {
+                    joined = candidate;
+                    break;
+                }
+            }
+            if (!joined)
+                return false;
+            if (joined == caller)
+                return true;
+            waiter = joined;
+        }
+        /* A wait chain longer than the pool must itself contain a cycle. */
+        return true;
+    }
 }
 
 namespace
@@ -425,6 +467,671 @@ namespace
         join_test_exit_code = exit_code;
         join_test_duplicate_rejected = join_test_succeeded &&
             !Scheduler::join_kernel_thread(child_id, nullptr);
+    }
+
+    /* ------------------------------------------------------------------
+     * Join lifecycle edge-case coverage. Each scenario runs as its own
+     * non-joinable parent thread under run_until_idle(), so the pool is
+     * empty (apart from that parent) when it starts. Thread stacks are only
+     * KERNEL_THREAD_STACK_SIZE bytes, so shared state lives in globals and
+     * the parents keep their locals small.
+     * ---------------------------------------------------------------- */
+    constexpr int32_t JOIN_TEST_EARLY_EXIT_CODE = -559038737; /* 0xDEADBEEF */
+    constexpr int32_t JOIN_TEST_VALID_CODE = 0x11;
+    constexpr int32_t JOIN_TEST_SELF_CODE = 0x33;
+    constexpr int32_t JOIN_TEST_FILL_CODE_BASE = 0x2000;
+    constexpr int32_t JOIN_TEST_REUSE_CODE = 0x3000;
+    /* The scenario's parent occupies one pool slot; fill all the others. */
+    constexpr size_t JOIN_TEST_FILL_COUNT = Scheduler::MAX_KERNEL_THREADS - 1;
+    constexpr size_t JOIN_TEST_YIELD_LIMIT = 16;
+
+    /* Failure bits: early-exit scenario. */
+    constexpr uint32_t EARLY_CREATE = 1u << 0;
+    constexpr uint32_t EARLY_NOT_EXITED = 1u << 1;
+    constexpr uint32_t EARLY_NOT_RETAINED = 1u << 2;
+    constexpr uint32_t EARLY_FILLER_CREATE = 1u << 3;
+    constexpr uint32_t EARLY_REAPED = 1u << 4;
+    constexpr uint32_t EARLY_JOIN = 1u << 5;
+    constexpr uint32_t EARLY_CODE = 1u << 6;
+    constexpr uint32_t EARLY_ID_RESOLVES = 1u << 7;
+    constexpr uint32_t EARLY_DUPLICATE = 1u << 8;
+
+    /* Failure bits: invalid-join scenario. */
+    constexpr uint32_t INVALID_CREATE = 1u << 0;
+    constexpr uint32_t INVALID_ZERO = 1u << 1;
+    constexpr uint32_t INVALID_UNKNOWN = 1u << 2;
+    constexpr uint32_t INVALID_OWN_ID = 1u << 3;
+    constexpr uint32_t INVALID_DETACHED_READY = 1u << 4;
+    constexpr uint32_t INVALID_STATE_CHANGED = 1u << 5;
+    constexpr uint32_t INVALID_SELF_NOT_RUN = 1u << 6;
+    constexpr uint32_t INVALID_SELF_ACCEPTED = 1u << 7;
+    constexpr uint32_t INVALID_SELF_STATE = 1u << 8;
+    constexpr uint32_t INVALID_DETACHED_EXITED = 1u << 9;
+    constexpr uint32_t INVALID_DETACHED_KEPT = 1u << 10;
+    constexpr uint32_t INVALID_VALID_JOIN = 1u << 11;
+    constexpr uint32_t INVALID_VALID_CODE = 1u << 12;
+    constexpr uint32_t INVALID_SELF_JOIN = 1u << 13;
+    constexpr uint32_t INVALID_SELF_CODE = 1u << 14;
+
+    /* Failure bits: cleanup/reclaim scenario. */
+    constexpr uint32_t RECLAIM_START = 1u << 0;
+    constexpr uint32_t RECLAIM_FILL = 1u << 1;
+    constexpr uint32_t RECLAIM_NOT_FULL = 1u << 2;
+    constexpr uint32_t RECLAIM_JOIN_FIRST = 1u << 3;
+    constexpr uint32_t RECLAIM_CODE_FIRST = 1u << 4;
+    constexpr uint32_t RECLAIM_OLD_ID = 1u << 5;
+    constexpr uint32_t RECLAIM_ONE_FREE = 1u << 6;
+    constexpr uint32_t RECLAIM_REUSE_CREATE = 1u << 7;
+    constexpr uint32_t RECLAIM_ID_REUSED = 1u << 8;
+    constexpr uint32_t RECLAIM_SLOT_NOT_REUSED = 1u << 9;
+    constexpr uint32_t RECLAIM_JOIN_REUSED = 1u << 10;
+    constexpr uint32_t RECLAIM_CODE_REUSED = 1u << 11;
+    constexpr uint32_t RECLAIM_DRAIN = 1u << 12;
+    constexpr uint32_t RECLAIM_FINAL_POOL = 1u << 13;
+
+    constexpr int32_t JOIN_TEST_CYCLE_CODE_BASE = 0x40;
+    constexpr size_t JOIN_TEST_CYCLE_MAX_RING = 3;
+
+    /* Failure bits: join-cycle scenario. */
+    constexpr uint32_t CYCLE_CREATE = 1u << 0;
+    constexpr uint32_t CYCLE_DEADLOCK = 1u << 1;
+    constexpr uint32_t CYCLE_NOT_ONE_REFUSED = 1u << 2;
+    constexpr uint32_t CYCLE_CODE = 1u << 3;
+    constexpr uint32_t CYCLE_SURVIVOR_JOIN = 1u << 4;
+    constexpr uint32_t CYCLE_SURVIVOR_CODE = 1u << 5;
+    constexpr uint32_t CYCLE_JOINED_STILL_THERE = 1u << 6;
+
+    volatile uint32_t join_cycle_failures;
+    volatile bool join_cycle_done;
+    /* Ring of join_cycle_ring_size threads; thread i joins thread i + 1. */
+    size_t join_cycle_ring_size;
+    uint64_t join_cycle_ids[JOIN_TEST_CYCLE_MAX_RING];
+    volatile bool join_cycle_finished[JOIN_TEST_CYCLE_MAX_RING];
+    volatile bool join_cycle_joined[JOIN_TEST_CYCLE_MAX_RING];
+    volatile int32_t join_cycle_codes[JOIN_TEST_CYCLE_MAX_RING];
+    size_t join_cycle_indices[JOIN_TEST_CYCLE_MAX_RING] = {0, 1, 2};
+
+    volatile uint32_t join_early_failures;
+    volatile bool join_early_done;
+    volatile uint32_t join_invalid_failures;
+    volatile bool join_invalid_done;
+    volatile bool join_invalid_self_ran;
+    volatile uint32_t join_reclaim_failures;
+    volatile bool join_reclaim_done;
+    uint64_t join_reclaim_ids[JOIN_TEST_FILL_COUNT];
+
+    struct JoinTestSlotSnapshot
+    {
+        uint64_t id;
+        Scheduler::ThreadControlBlock* join_waiter;
+        Scheduler::ThreadControlBlock* next_ready;
+        Scheduler::ThreadControlBlock* next_waiting;
+        int32_t exit_code;
+        Scheduler::ThreadState state;
+        Scheduler::WaitKind wait_kind;
+        bool in_ready_queue;
+        bool joinable;
+        bool join_claimed;
+    };
+
+    struct JoinTestSnapshot
+    {
+        Scheduler::ThreadControlBlock* ready_head;
+        Scheduler::ThreadControlBlock* ready_tail;
+        uint64_t ready_count;
+        Scheduler::ThreadControlBlock* blocked_head;
+        Scheduler::ThreadControlBlock* blocked_tail;
+        Scheduler::ThreadControlBlock* running;
+        JoinTestSlotSnapshot slots[Scheduler::MAX_KERNEL_THREADS];
+    };
+
+    JoinTestSnapshot join_snapshot_before;
+    JoinTestSnapshot join_snapshot_after;
+
+    /* Several test threads can record into one mask; the read-modify-write
+     * must not be split by a timer-driven context switch. */
+    static void join_test_fail_if(volatile uint32_t* failures, bool failed,
+                                  uint32_t bit)
+    {
+        if (!failed)
+            return;
+        const uint64_t saved_flags = save_and_disable_interrupts();
+        *failures = *failures | bit;
+        restore_interrupts(saved_flags);
+    }
+
+    static void* join_test_code_argument(int32_t code)
+    {
+        return reinterpret_cast<void*>(static_cast<intptr_t>(code));
+    }
+
+    /* Callers hold interrupts disabled so the TCB cannot change under them. */
+    static Scheduler::ThreadControlBlock* join_test_find(uint64_t thread_id)
+    {
+        if (!thread_id)
+            return nullptr;
+        for (size_t index = 0; index < Scheduler::MAX_KERNEL_THREADS; ++index)
+        {
+            if (thread_pool[index].id == thread_id &&
+                thread_pool[index].state != Scheduler::ThreadState::Unused)
+            {
+                return &thread_pool[index];
+            }
+        }
+        return nullptr;
+    }
+
+    static size_t join_test_unused_slots()
+    {
+        const uint64_t saved_flags = save_and_disable_interrupts();
+        size_t unused = 0;
+        for (size_t index = 0; index < Scheduler::MAX_KERNEL_THREADS; ++index)
+        {
+            if (thread_pool[index].state == Scheduler::ThreadState::Unused)
+                ++unused;
+        }
+        restore_interrupts(saved_flags);
+        return unused;
+    }
+
+    static bool join_test_resolves(uint64_t thread_id,
+                                   Scheduler::ThreadState* state)
+    {
+        return Scheduler::get_thread_state(thread_id, state);
+    }
+
+    /* Callers hold interrupts disabled. */
+    static void join_test_capture(JoinTestSnapshot* snapshot)
+    {
+        snapshot->ready_head = ready_queue.head;
+        snapshot->ready_tail = ready_queue.tail;
+        snapshot->ready_count = ready_queue.count;
+        snapshot->blocked_head = blocked_head;
+        snapshot->blocked_tail = blocked_tail;
+        snapshot->running = current_thread;
+        for (size_t index = 0; index < Scheduler::MAX_KERNEL_THREADS; ++index)
+        {
+            const Scheduler::ThreadControlBlock* const thread =
+                &thread_pool[index];
+            JoinTestSlotSnapshot* const slot = &snapshot->slots[index];
+            slot->id = thread->id;
+            slot->join_waiter = thread->join_waiter;
+            slot->next_ready = thread->next_ready;
+            slot->next_waiting = thread->next_waiting;
+            slot->exit_code = thread->exit_code;
+            slot->state = thread->state;
+            slot->wait_kind = thread->wait_kind;
+            slot->in_ready_queue = thread->in_ready_queue;
+            slot->joinable = thread->joinable;
+            slot->join_claimed = thread->join_claimed;
+        }
+    }
+
+    static bool join_test_snapshots_equal(const JoinTestSnapshot& left,
+                                          const JoinTestSnapshot& right)
+    {
+        if (left.ready_head != right.ready_head ||
+            left.ready_tail != right.ready_tail ||
+            left.ready_count != right.ready_count ||
+            left.blocked_head != right.blocked_head ||
+            left.blocked_tail != right.blocked_tail ||
+            left.running != right.running)
+        {
+            return false;
+        }
+        for (size_t index = 0; index < Scheduler::MAX_KERNEL_THREADS; ++index)
+        {
+            const JoinTestSlotSnapshot& a = left.slots[index];
+            const JoinTestSlotSnapshot& b = right.slots[index];
+            if (a.id != b.id || a.join_waiter != b.join_waiter ||
+                a.next_ready != b.next_ready ||
+                a.next_waiting != b.next_waiting ||
+                a.exit_code != b.exit_code || a.state != b.state ||
+                a.wait_kind != b.wait_kind ||
+                a.in_ready_queue != b.in_ready_queue ||
+                a.joinable != b.joinable || a.join_claimed != b.join_claimed)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /* Exits immediately with the status encoded in its argument. */
+    static void join_test_exit_with_argument(void* argument)
+    {
+        Scheduler::exit_current_thread(
+            static_cast<int32_t>(reinterpret_cast<intptr_t>(argument)));
+    }
+
+    static void join_test_noop_thread(void*)
+    {
+    }
+
+    /* Scenario 1: the child exits before the parent ever calls join. */
+    static void join_test_early_exit_parent(void*)
+    {
+        uint64_t child_id = 0;
+        if (!Scheduler::create_kernel_thread(
+                join_test_exit_with_argument,
+                join_test_code_argument(JOIN_TEST_EARLY_EXIT_CODE),
+                &child_id, true))
+        {
+            join_test_fail_if(&join_early_failures, true, EARLY_CREATE);
+            return;
+        }
+
+        Scheduler::ThreadState state = Scheduler::ThreadState::Unused;
+        for (size_t attempt = 0; attempt < JOIN_TEST_YIELD_LIMIT; ++attempt)
+        {
+            if (join_test_resolves(child_id, &state) &&
+                state == Scheduler::ThreadState::Exited)
+            {
+                break;
+            }
+            Scheduler::yield();
+        }
+        join_test_fail_if(&join_early_failures,
+                          !(join_test_resolves(child_id, &state) &&
+                            state == Scheduler::ThreadState::Exited),
+                          EARLY_NOT_EXITED);
+
+        /* The unjoined TCB must still carry the joinable exit status. */
+        {
+            const uint64_t saved_flags = save_and_disable_interrupts();
+            const Scheduler::ThreadControlBlock* const child =
+                join_test_find(child_id);
+            const bool retained =
+                child && child->state == Scheduler::ThreadState::Exited &&
+                child->joinable && !child->join_claimed &&
+                child->exit_code == JOIN_TEST_EARLY_EXIT_CODE;
+            restore_interrupts(saved_flags);
+            join_test_fail_if(&join_early_failures, !retained,
+                              EARLY_NOT_RETAINED);
+        }
+
+        /* Creating a thread runs the reaper; an unjoined joinable thread
+         * must survive it. */
+        join_test_fail_if(&join_early_failures,
+                          !Scheduler::create_kernel_thread(
+                              join_test_noop_thread, nullptr),
+                          EARLY_FILLER_CREATE);
+        join_test_fail_if(&join_early_failures,
+                          !(join_test_resolves(child_id, &state) &&
+                            state == Scheduler::ThreadState::Exited),
+                          EARLY_REAPED);
+
+        int32_t exit_code = 0;
+        const bool joined = Scheduler::join_kernel_thread(child_id,
+                                                          &exit_code);
+        join_test_fail_if(&join_early_failures, !joined, EARLY_JOIN);
+        join_test_fail_if(&join_early_failures,
+                          joined && exit_code != JOIN_TEST_EARLY_EXIT_CODE,
+                          EARLY_CODE);
+        join_test_fail_if(&join_early_failures,
+                          join_test_resolves(child_id, &state),
+                          EARLY_ID_RESOLVES);
+        join_test_fail_if(&join_early_failures,
+                          Scheduler::join_kernel_thread(child_id, nullptr),
+                          EARLY_DUPLICATE);
+        join_early_done = true;
+    }
+
+    /* A joinable thread that tries to join itself. The attempt must be
+     * refused and must not claim or otherwise disturb its own TCB. */
+    static void join_test_self_join_child(void*)
+    {
+        const uint64_t self_id = Scheduler::current_thread_id();
+        int32_t exit_code = 0;
+        const uint64_t saved_flags = save_and_disable_interrupts();
+        join_test_capture(&join_snapshot_before);
+        const bool joined = Scheduler::join_kernel_thread(self_id,
+                                                          &exit_code);
+        join_test_capture(&join_snapshot_after);
+        restore_interrupts(saved_flags);
+
+        join_invalid_self_ran = true;
+        join_test_fail_if(&join_invalid_failures, joined,
+                          INVALID_SELF_ACCEPTED);
+        join_test_fail_if(&join_invalid_failures,
+                          !join_test_snapshots_equal(join_snapshot_before,
+                                                     join_snapshot_after),
+                          INVALID_SELF_STATE);
+        Scheduler::exit_current_thread(JOIN_TEST_SELF_CODE);
+    }
+
+    /* Scenario 2: invalid joins fail and leave the scheduler untouched. */
+    static void join_test_invalid_parent(void*)
+    {
+        uint64_t joinable_id = 0;
+        uint64_t detached_id = 0;
+        uint64_t self_join_id = 0;
+        const bool created =
+            Scheduler::create_kernel_thread(
+                join_test_exit_with_argument,
+                join_test_code_argument(JOIN_TEST_VALID_CODE), &joinable_id,
+                true) &&
+            Scheduler::create_kernel_thread(join_test_noop_thread, nullptr,
+                                            &detached_id, false) &&
+            Scheduler::create_kernel_thread(join_test_self_join_child,
+                                            nullptr, &self_join_id, true);
+        if (!created)
+        {
+            join_test_fail_if(&join_invalid_failures, true, INVALID_CREATE);
+            return;
+        }
+
+        /* Thread IDs are monotonic, so this one was never handed out. */
+        const uint64_t unknown_id = self_join_id + 0x10000;
+        int32_t exit_code = 0;
+        bool zero = true;
+        bool unknown = true;
+        bool own_id = true;
+        bool detached_ready = true;
+        {
+            /* No yield can occur inside this window; every join below must
+             * fail before it blocks, dequeues or claims anything. */
+            const uint64_t saved_flags = save_and_disable_interrupts();
+            join_test_capture(&join_snapshot_before);
+            zero = Scheduler::join_kernel_thread(0, &exit_code);
+            unknown = Scheduler::join_kernel_thread(unknown_id, &exit_code);
+            own_id = Scheduler::join_kernel_thread(
+                Scheduler::current_thread_id(), &exit_code);
+            detached_ready = Scheduler::join_kernel_thread(detached_id,
+                                                           &exit_code);
+            join_test_capture(&join_snapshot_after);
+            restore_interrupts(saved_flags);
+        }
+        join_test_fail_if(&join_invalid_failures, zero, INVALID_ZERO);
+        join_test_fail_if(&join_invalid_failures, unknown, INVALID_UNKNOWN);
+        join_test_fail_if(&join_invalid_failures, own_id, INVALID_OWN_ID);
+        join_test_fail_if(&join_invalid_failures, detached_ready,
+                          INVALID_DETACHED_READY);
+        join_test_fail_if(&join_invalid_failures,
+                          !join_test_snapshots_equal(join_snapshot_before,
+                                                     join_snapshot_after),
+                          INVALID_STATE_CHANGED);
+
+        /* Let all three children run to completion; none has been joined. */
+        Scheduler::ThreadState state = Scheduler::ThreadState::Unused;
+        for (size_t attempt = 0; attempt < JOIN_TEST_YIELD_LIMIT; ++attempt)
+        {
+            if (join_invalid_self_ran &&
+                join_test_resolves(joinable_id, &state) &&
+                state == Scheduler::ThreadState::Exited &&
+                join_test_resolves(detached_id, &state) &&
+                state == Scheduler::ThreadState::Exited)
+            {
+                break;
+            }
+            Scheduler::yield();
+        }
+        join_test_fail_if(&join_invalid_failures, !join_invalid_self_ran,
+                          INVALID_SELF_NOT_RUN);
+
+        /* A detached thread stays non-joinable after it has exited too, and
+         * remains reapable (detached behavior is unchanged). */
+        join_test_fail_if(&join_invalid_failures,
+                          Scheduler::join_kernel_thread(detached_id, nullptr),
+                          INVALID_DETACHED_EXITED);
+        join_test_fail_if(&join_invalid_failures,
+                          !Scheduler::create_kernel_thread(
+                              join_test_noop_thread, nullptr),
+                          INVALID_CREATE);
+        join_test_fail_if(&join_invalid_failures,
+                          join_test_resolves(detached_id, &state),
+                          INVALID_DETACHED_KEPT);
+
+        /* The failed attempts must not have used up either valid join. */
+        int32_t joinable_code = 0;
+        const bool joinable_joined =
+            Scheduler::join_kernel_thread(joinable_id, &joinable_code);
+        join_test_fail_if(&join_invalid_failures, !joinable_joined,
+                          INVALID_VALID_JOIN);
+        join_test_fail_if(&join_invalid_failures,
+                          joinable_joined &&
+                              joinable_code != JOIN_TEST_VALID_CODE,
+                          INVALID_VALID_CODE);
+
+        int32_t self_code = 0;
+        const bool self_joined =
+            Scheduler::join_kernel_thread(self_join_id, &self_code);
+        join_test_fail_if(&join_invalid_failures, !self_joined,
+                          INVALID_SELF_JOIN);
+        join_test_fail_if(&join_invalid_failures,
+                          self_joined && self_code != JOIN_TEST_SELF_CODE,
+                          INVALID_SELF_CODE);
+        join_invalid_done = true;
+    }
+
+    /* Scenario 3: fill the pool, join one thread, and confirm its slot and
+     * stack are reusable by a new joinable thread. Needs one thread stack
+     * per pool slot (MAX_KERNEL_THREADS * KERNEL_THREAD_STACK_SIZE) from the
+     * kernel heap at the same time. */
+    static void join_test_reclaim_parent(void*)
+    {
+        join_test_fail_if(&join_reclaim_failures,
+                          join_test_unused_slots() != JOIN_TEST_FILL_COUNT,
+                          RECLAIM_START);
+
+        size_t created = 0;
+        for (; created < JOIN_TEST_FILL_COUNT; ++created)
+        {
+            if (!Scheduler::create_kernel_thread(
+                    join_test_exit_with_argument,
+                    join_test_code_argument(
+                        JOIN_TEST_FILL_CODE_BASE +
+                        static_cast<int32_t>(created)),
+                    &join_reclaim_ids[created], true))
+            {
+                break;
+            }
+        }
+        if (created != JOIN_TEST_FILL_COUNT)
+        {
+            join_test_fail_if(&join_reclaim_failures, true, RECLAIM_FILL);
+            /* Join whatever was created so the pool is drained. */
+            for (size_t index = 0; index < created; ++index)
+                Scheduler::join_kernel_thread(join_reclaim_ids[index],
+                                              nullptr);
+            return;
+        }
+        join_test_fail_if(&join_reclaim_failures,
+                          join_test_unused_slots() != 0, RECLAIM_NOT_FULL);
+
+        const uint64_t first_id = join_reclaim_ids[0];
+        Scheduler::ThreadControlBlock* first_slot = nullptr;
+        {
+            const uint64_t saved_flags = save_and_disable_interrupts();
+            first_slot = join_test_find(first_id);
+            restore_interrupts(saved_flags);
+        }
+
+        int32_t exit_code = 0;
+        const bool joined = Scheduler::join_kernel_thread(first_id,
+                                                          &exit_code);
+        join_test_fail_if(&join_reclaim_failures, !joined,
+                          RECLAIM_JOIN_FIRST);
+        join_test_fail_if(&join_reclaim_failures,
+                          joined && exit_code != JOIN_TEST_FILL_CODE_BASE,
+                          RECLAIM_CODE_FIRST);
+
+        Scheduler::ThreadState state = Scheduler::ThreadState::Unused;
+        join_test_fail_if(&join_reclaim_failures,
+                          join_test_resolves(first_id, &state),
+                          RECLAIM_OLD_ID);
+        join_test_fail_if(&join_reclaim_failures,
+                          join_test_unused_slots() != 1, RECLAIM_ONE_FREE);
+
+        /* The only free slot is the one just reclaimed. */
+        uint64_t reuse_id = 0;
+        if (!Scheduler::create_kernel_thread(
+                join_test_exit_with_argument,
+                join_test_code_argument(JOIN_TEST_REUSE_CODE), &reuse_id,
+                true))
+        {
+            join_test_fail_if(&join_reclaim_failures, true,
+                              RECLAIM_REUSE_CREATE);
+        }
+        else
+        {
+            join_test_fail_if(&join_reclaim_failures,
+                              reuse_id == 0 || reuse_id == first_id ||
+                                  reuse_id <= join_reclaim_ids[created - 1],
+                              RECLAIM_ID_REUSED);
+            {
+                const uint64_t saved_flags = save_and_disable_interrupts();
+                join_test_fail_if(&join_reclaim_failures,
+                                  first_slot == nullptr ||
+                                      join_test_find(reuse_id) != first_slot,
+                                  RECLAIM_SLOT_NOT_REUSED);
+                restore_interrupts(saved_flags);
+            }
+
+            int32_t reuse_code = 0;
+            const bool reuse_joined =
+                Scheduler::join_kernel_thread(reuse_id, &reuse_code);
+            join_test_fail_if(&join_reclaim_failures, !reuse_joined,
+                              RECLAIM_JOIN_REUSED);
+            join_test_fail_if(&join_reclaim_failures,
+                              reuse_joined &&
+                                  reuse_code != JOIN_TEST_REUSE_CODE,
+                              RECLAIM_CODE_REUSED);
+        }
+
+        /* Drain the rest; each must still return its own exact status. */
+        for (size_t index = 1; index < JOIN_TEST_FILL_COUNT; ++index)
+        {
+            int32_t drain_code = 0;
+            if (!Scheduler::join_kernel_thread(join_reclaim_ids[index],
+                                               &drain_code) ||
+                drain_code !=
+                    JOIN_TEST_FILL_CODE_BASE + static_cast<int32_t>(index))
+            {
+                join_test_fail_if(&join_reclaim_failures, true,
+                                  RECLAIM_DRAIN);
+            }
+        }
+        join_test_fail_if(&join_reclaim_failures,
+                          join_test_unused_slots() != JOIN_TEST_FILL_COUNT,
+                          RECLAIM_FINAL_POOL);
+        join_reclaim_done = true;
+    }
+
+    /* Each ring thread tries to join its successor. Whichever join would
+     * close the cycle must be refused instead of deadlocking the ring. */
+    static void join_test_cycle_thread(void* argument)
+    {
+        const size_t self = *static_cast<const size_t*>(argument);
+        const size_t next = (self + 1) % join_cycle_ring_size;
+        int32_t code = 0;
+        join_cycle_joined[self] =
+            Scheduler::join_kernel_thread(join_cycle_ids[next], &code);
+        join_cycle_codes[self] = code;
+        join_cycle_finished[self] = true;
+        Scheduler::exit_current_thread(
+            JOIN_TEST_CYCLE_CODE_BASE + static_cast<int32_t>(self));
+    }
+
+    /* Scenario 4: a join cycle (2 or 3 threads, see join_cycle_ring_size) is
+     * refused rather than deadlocked. */
+    static void join_test_cycle_parent(void*)
+    {
+        const size_t ring = join_cycle_ring_size;
+        for (size_t index = 0; index < ring; ++index)
+        {
+            if (!Scheduler::create_kernel_thread(
+                    join_test_cycle_thread,
+                    &join_cycle_indices[index],
+                    &join_cycle_ids[index], true))
+            {
+                join_test_fail_if(&join_cycle_failures, true, CYCLE_CREATE);
+                return;
+            }
+        }
+
+        bool all_finished = false;
+        for (size_t attempt = 0;
+             attempt < JOIN_TEST_YIELD_LIMIT && !all_finished; ++attempt)
+        {
+            all_finished = true;
+            for (size_t index = 0; index < ring; ++index)
+                all_finished = all_finished && join_cycle_finished[index];
+            if (!all_finished)
+                Scheduler::yield();
+        }
+        if (!all_finished)
+        {
+            /* The ring is still blocked on itself. */
+            join_test_fail_if(&join_cycle_failures, true, CYCLE_DEADLOCK);
+            return;
+        }
+
+        /* Exactly one join (the one that would close the ring) is refused;
+         * every successful join returned its target's exact exit status. */
+        size_t refused = 0;
+        for (size_t index = 0; index < ring; ++index)
+        {
+            const size_t next = (index + 1) % ring;
+            if (!join_cycle_joined[index])
+            {
+                ++refused;
+                continue;
+            }
+            join_test_fail_if(
+                &join_cycle_failures,
+                join_cycle_codes[index] !=
+                    JOIN_TEST_CYCLE_CODE_BASE + static_cast<int32_t>(next),
+                CYCLE_CODE);
+        }
+        join_test_fail_if(&join_cycle_failures, refused != 1,
+                          CYCLE_NOT_ONE_REFUSED);
+
+        /* A thread that someone joined is gone; the one nobody joined is
+         * still joinable and is reclaimed here. */
+        for (size_t index = 0; index < ring; ++index)
+        {
+            const size_t joiner = (index + ring - 1) % ring;
+            Scheduler::ThreadState state = Scheduler::ThreadState::Unused;
+            if (join_cycle_joined[joiner])
+            {
+                join_test_fail_if(
+                    &join_cycle_failures,
+                    join_test_resolves(join_cycle_ids[index], &state),
+                    CYCLE_JOINED_STILL_THERE);
+                continue;
+            }
+
+            int32_t code = 0;
+            const bool joined =
+                Scheduler::join_kernel_thread(join_cycle_ids[index], &code);
+            join_test_fail_if(&join_cycle_failures, !joined,
+                              CYCLE_SURVIVOR_JOIN);
+            join_test_fail_if(
+                &join_cycle_failures,
+                joined &&
+                    code != JOIN_TEST_CYCLE_CODE_BASE +
+                                static_cast<int32_t>(index),
+                CYCLE_SURVIVOR_CODE);
+        }
+        join_cycle_done = true;
+    }
+
+    /* Runs one scenario parent to idle and checks the pool is left clean. */
+    static bool join_test_run_scenario(Scheduler::ThreadEntry parent)
+    {
+        if (!ready_queue.initialized || ready_queue.head ||
+            ready_queue.tail || ready_queue.count != 0 || blocked_head ||
+            blocked_tail || current_thread)
+        {
+            return false;
+        }
+
+        bool passed = Scheduler::create_kernel_thread(parent, nullptr);
+        if (passed)
+            passed = Scheduler::run_until_idle();
+        passed = passed && !blocked_head && !blocked_tail;
+        return cleanup_thread_pool() && passed;
     }
 
     static void preempt_test_thread_a(void*)
@@ -879,7 +1586,8 @@ namespace Scheduler
 
         if (!caller || caller->id == 0 || !target || target == caller ||
             !target->joinable || target->join_claimed ||
-            caller->state != ThreadState::Running)
+            caller->state != ThreadState::Running ||
+            join_would_deadlock(caller, target))
         {
             restore_interrupts(saved_flags);
             return false;
@@ -1380,7 +2088,62 @@ namespace Scheduler
                  join_test_unrelated_wake_ignored &&
                  join_test_exit_code == 0x42 &&
                  !blocked_head && !blocked_tail;
-        return cleanup_thread_pool() && passed;
+        passed = cleanup_thread_pool() && passed;
+
+        /* Lifecycle edge cases. Every scenario runs even if an earlier one
+         * failed so the failure mask of each is reported. */
+        join_early_failures = 0;
+        join_early_done = false;
+        const bool early_ok =
+            join_test_run_scenario(join_test_early_exit_parent) &&
+            join_early_done && join_early_failures == 0;
+        if (!early_ok)
+            Log::hex("Scheduler join early-exit check failed; mask=",
+                     static_cast<uint64_t>(join_early_failures));
+
+        join_invalid_failures = 0;
+        join_invalid_done = false;
+        join_invalid_self_ran = false;
+        const bool invalid_ok =
+            join_test_run_scenario(join_test_invalid_parent) &&
+            join_invalid_done && join_invalid_failures == 0;
+        if (!invalid_ok)
+            Log::hex("Scheduler join invalid-join check failed; mask=",
+                     static_cast<uint64_t>(join_invalid_failures));
+
+        join_reclaim_failures = 0;
+        join_reclaim_done = false;
+        const bool reclaim_ok =
+            join_test_run_scenario(join_test_reclaim_parent) &&
+            join_reclaim_done && join_reclaim_failures == 0;
+        if (!reclaim_ok)
+            Log::hex("Scheduler join reclaim check failed; mask=",
+                     static_cast<uint64_t>(join_reclaim_failures));
+
+        /* Last: a regression here leaves threads blocked for good. */
+        bool cycle_ok = true;
+        for (size_t ring = 2; ring <= JOIN_TEST_CYCLE_MAX_RING; ++ring)
+        {
+            join_cycle_failures = 0;
+            join_cycle_done = false;
+            join_cycle_ring_size = ring;
+            for (size_t index = 0; index < JOIN_TEST_CYCLE_MAX_RING; ++index)
+            {
+                join_cycle_ids[index] = 0;
+                join_cycle_finished[index] = false;
+                join_cycle_joined[index] = false;
+                join_cycle_codes[index] = 0;
+            }
+            const bool ring_ok =
+                join_test_run_scenario(join_test_cycle_parent) &&
+                join_cycle_done && join_cycle_failures == 0;
+            if (!ring_ok)
+                Log::hex("Scheduler join cycle check failed; mask=",
+                         static_cast<uint64_t>(join_cycle_failures));
+            cycle_ok = ring_ok && cycle_ok;
+        }
+
+        return early_ok && invalid_ok && reclaim_ok && cycle_ok && passed;
     }
 
     bool timer_preemption_self_test()
