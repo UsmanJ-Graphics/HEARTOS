@@ -1,0 +1,385 @@
+#!/usr/bin/env python3
+"""Report imports from a PE32+ x86-64 executable without executing it.
+
+Example::
+
+    python3 scripts/pe_import_report.py path/to/program.exe
+    python3 scripts/pe_import_report.py --json path/to/program.exe
+
+The report describes imports only. It does not indicate that HeartOS supports
+any listed API. Delay-load import tables are identified but not parsed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import struct
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+
+MAX_FILE_SIZE = 128 * 1024 * 1024
+MAX_SECTIONS = 96
+MAX_IMPORT_DESCRIPTORS = 4096
+MAX_THUNKS_PER_DLL = 65536
+MAX_TOTAL_IMPORTS = 65536
+MAX_STRING_BYTES = 4096
+MAX_DIRECTORY_SIZE = 1024 * 1024
+IMAGE_FILE_MACHINE_AMD64 = 0x8664
+IMAGE_FILE_MACHINE_I386 = 0x014C
+IMAGE_FILE_MACHINE_ARM = 0x01C0
+IMAGE_FILE_MACHINE_ARMNT = 0x01C4
+IMAGE_FILE_MACHINE_ARM64 = 0xAA64
+IMAGE_NT_OPTIONAL_HDR32_MAGIC = 0x10B
+IMAGE_NT_OPTIONAL_HDR64_MAGIC = 0x20B
+IMAGE_ORDINAL_FLAG64 = 1 << 63
+IMAGE_DIRECTORY_ENTRY_IMPORT = 1
+IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT = 13
+
+
+class PEFormatError(ValueError):
+    """Raised when the input is truncated, malformed, or internally unsafe."""
+
+
+class UnsupportedPE(ValueError):
+    """Raised for structurally identifiable PE files outside the supported ABI."""
+
+
+@dataclass(frozen=True)
+class Section:
+    name: str
+    virtual_address: int
+    virtual_size: int
+    raw_offset: int
+    raw_size: int
+
+
+class PEImage:
+    def __init__(self, data: bytes):
+        self.data = data
+        self.sections: list[Section] = []
+        self.size_of_headers = 0
+        self.directories: list[tuple[int, int]] = []
+        self.machine = 0
+        self.image_base = 0
+        self._parse_headers()
+
+    def _require(self, offset: int, size: int, what: str) -> None:
+        if offset < 0 or size < 0 or offset > len(self.data) or size > len(self.data) - offset:
+            raise PEFormatError(f"truncated or out-of-range {what}")
+
+    def _u16(self, offset: int, what: str) -> int:
+        self._require(offset, 2, what)
+        return struct.unpack_from("<H", self.data, offset)[0]
+
+    def _u32(self, offset: int, what: str) -> int:
+        self._require(offset, 4, what)
+        return struct.unpack_from("<I", self.data, offset)[0]
+
+    def _parse_headers(self) -> None:
+        self._require(0, 64, "DOS header")
+        if self.data[:2] != b"MZ":
+            raise PEFormatError("missing MZ DOS signature")
+        pe_offset = self._u32(0x3C, "e_lfanew")
+        self._require(pe_offset, 24, "PE signature and COFF header")
+        if self.data[pe_offset:pe_offset + 4] != b"PE\0\0":
+            raise PEFormatError("missing PE signature")
+
+        coff = pe_offset + 4
+        self.machine = self._u16(coff, "COFF machine")
+        section_count = self._u16(coff + 2, "COFF section count")
+        optional_size = self._u16(coff + 16, "optional-header size")
+        if section_count == 0 or section_count > MAX_SECTIONS:
+            raise PEFormatError(f"invalid section count {section_count}")
+        optional = coff + 20
+        self._require(optional, optional_size, "optional header")
+        if optional_size < 2:
+            raise PEFormatError("optional header is too short")
+        magic = self._u16(optional, "optional-header magic")
+        if self.machine != IMAGE_FILE_MACHINE_AMD64:
+            machine_name = machine_description(self.machine)
+            if magic == IMAGE_NT_OPTIONAL_HDR32_MAGIC:
+                machine_name += " (PE32 image)"
+            raise UnsupportedPE(f"unsupported architecture: {machine_name}")
+        if magic == IMAGE_NT_OPTIONAL_HDR32_MAGIC:
+            raise UnsupportedPE("unsupported PE32 image; PE32+ x86-64 is required")
+        if magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC:
+            raise PEFormatError(f"unsupported optional-header magic 0x{magic:04X}")
+        if optional_size < 112:
+            raise PEFormatError("PE32+ optional header is shorter than its fixed fields")
+
+        self.image_base = struct.unpack_from("<Q", self.data, optional + 24)[0]
+        self.size_of_headers = self._u32(optional + 60, "SizeOfHeaders")
+        directory_count = self._u32(optional + 108, "NumberOfRvaAndSizes")
+        directory_capacity = (optional_size - 112) // 8
+        if directory_count > directory_capacity:
+            raise PEFormatError("data-directory count exceeds optional-header length")
+        if directory_count > 4096:
+            raise PEFormatError("unreasonable data-directory count")
+        for index in range(directory_count):
+            entry = optional + 112 + index * 8
+            self.directories.append((self._u32(entry, "data-directory RVA"),
+                                     self._u32(entry + 4, "data-directory size")))
+
+        section_table = optional + optional_size
+        section_table_size = section_count * 40
+        self._require(section_table, section_table_size, "section table")
+        if self.size_of_headers == 0 or self.size_of_headers > len(self.data):
+            raise PEFormatError("invalid SizeOfHeaders")
+        if section_table + section_table_size > self.size_of_headers:
+            raise PEFormatError("section table lies outside SizeOfHeaders")
+
+        for index in range(section_count):
+            entry = section_table + index * 40
+            raw_name = self.data[entry:entry + 8].split(b"\0", 1)[0]
+            name = raw_name.decode("ascii", errors="replace")
+            virtual_size, virtual_address, raw_size, raw_offset = struct.unpack_from(
+                "<IIII", self.data, entry + 8
+            )
+            if raw_size:
+                self._require(raw_offset, raw_size, f"raw data for section {name!r}")
+            if virtual_address + max(virtual_size, raw_size) > 0x100000000:
+                raise PEFormatError(f"RVA range overflows in section {name!r}")
+            self.sections.append(Section(name, virtual_address, virtual_size,
+                                         raw_offset, raw_size))
+
+    def rva_slice(self, rva: int, size: int, what: str) -> bytes:
+        if rva < 0 or size < 0 or rva > 0xFFFFFFFF or size > 0x100000000 - rva:
+            raise PEFormatError(f"invalid RVA range for {what}")
+        if rva < self.size_of_headers and rva + size <= self.size_of_headers:
+            self._require(rva, size, what)
+            return self.data[rva:rva + size]
+
+        matches = []
+        for section in self.sections:
+            span = max(section.virtual_size, section.raw_size)
+            if section.virtual_address <= rva and rva + size <= section.virtual_address + span:
+                matches.append(section)
+        if len(matches) != 1:
+            raise PEFormatError(f"RVA for {what} is unmapped or ambiguous")
+        section = matches[0]
+        delta = rva - section.virtual_address
+        if delta > section.raw_size or size > section.raw_size - delta:
+            raise PEFormatError(f"RVA for {what} points outside section raw data")
+        offset = section.raw_offset + delta
+        self._require(offset, size, what)
+        return self.data[offset:offset + size]
+
+    def rva_available(self, rva: int, what: str) -> int:
+        if rva < self.size_of_headers:
+            return self.size_of_headers - rva
+        matches = []
+        for section in self.sections:
+            span = max(section.virtual_size, section.raw_size)
+            if section.virtual_address <= rva < section.virtual_address + span:
+                matches.append(section)
+        if len(matches) != 1:
+            raise PEFormatError(f"RVA for {what} is unmapped or ambiguous")
+        section = matches[0]
+        delta = rva - section.virtual_address
+        if delta >= section.raw_size:
+            raise PEFormatError(f"RVA for {what} points outside section raw data")
+        return section.raw_size - delta
+
+    def c_string(self, rva: int, what: str) -> str:
+        available = min(self.rva_available(rva, what), MAX_STRING_BYTES)
+        raw = self.rva_slice(rva, available, what)
+        terminator = raw.find(b"\0")
+        if terminator < 0:
+            raise PEFormatError(f"unterminated or overlong {what}")
+        try:
+            value = raw[:terminator].decode("ascii", errors="strict")
+        except UnicodeDecodeError as exc:
+            raise PEFormatError(f"non-ASCII byte in {what}") from exc
+        if not value:
+            raise PEFormatError(f"empty {what}")
+        return value
+
+    def directory(self, index: int, name: str) -> tuple[int, int] | None:
+        if index >= len(self.directories):
+            return None
+        rva, size = self.directories[index]
+        if rva == 0 and size == 0:
+            return None
+        if rva == 0 or size == 0:
+            raise PEFormatError(f"incomplete {name} data-directory entry")
+        if size > MAX_DIRECTORY_SIZE:
+            raise PEFormatError(f"{name} data-directory exceeds safety limit")
+        return rva, size
+
+
+def machine_description(machine: int) -> str:
+    known = {
+        IMAGE_FILE_MACHINE_I386: "Intel 386",
+        IMAGE_FILE_MACHINE_ARM: "ARM",
+        IMAGE_FILE_MACHINE_ARMNT: "ARM Thumb-2",
+        IMAGE_FILE_MACHINE_AMD64: "AMD64 x86-64",
+        IMAGE_FILE_MACHINE_ARM64: "ARM64",
+    }
+    return known.get(machine, f"machine 0x{machine:04X}")
+
+
+def parse_bytes(data: bytes) -> dict[str, Any]:
+    """Parse a PE file into a JSON-ready import report."""
+    if len(data) > MAX_FILE_SIZE:
+        raise PEFormatError(f"file exceeds {MAX_FILE_SIZE}-byte safety limit")
+    image = PEImage(data)
+    imports: list[dict[str, Any]] = []
+    directory = image.directory(IMAGE_DIRECTORY_ENTRY_IMPORT, "import")
+    if directory:
+        rva, size = directory
+        if size < 20 or size % 20:
+            raise PEFormatError("import directory size is not a whole descriptor table")
+        table = image.rva_slice(rva, size, "import descriptor table")
+        groups: dict[str, dict[str, Any]] = {}
+        terminated = False
+        total_imports = 0
+        descriptors = min(size // 20, MAX_IMPORT_DESCRIPTORS)
+        for index in range(descriptors):
+            fields = struct.unpack_from("<IIIII", table, index * 20)
+            if not any(fields):
+                terminated = True
+                break
+            original_thunk, timestamp, forwarder_chain, name_rva, first_thunk = fields
+            if not name_rva or not first_thunk:
+                raise PEFormatError("import descriptor is missing a required RVA")
+            dll = image.c_string(name_rva, "import DLL name")
+            lookup_rva = original_thunk or first_thunk
+            if lookup_rva == 0:
+                raise PEFormatError("import descriptor has no thunk table")
+            functions: list[dict[str, Any]] = []
+            thunk_terminated = False
+            for thunk_index in range(MAX_THUNKS_PER_DLL):
+                thunk_rva = lookup_rva + thunk_index * 8
+                if thunk_rva > 0xFFFFFFFF:
+                    raise PEFormatError("import thunk table RVA overflows")
+                thunk = struct.unpack("<Q", image.rva_slice(thunk_rva, 8,
+                                                              "import thunk"))[0]
+                if thunk == 0:
+                    thunk_terminated = True
+                    break
+                if thunk & IMAGE_ORDINAL_FLAG64:
+                    if thunk & ~(IMAGE_ORDINAL_FLAG64 | 0xFFFF):
+                        raise PEFormatError("invalid reserved bits in ordinal import")
+                    functions.append({"ordinal": thunk & 0xFFFF})
+                else:
+                    if thunk > 0xFFFFFFFF:
+                        raise PEFormatError("import-by-name RVA exceeds 32 bits")
+                    hint = image.rva_slice(thunk, 2, "import hint")
+                    name = image.c_string(thunk + 2, "import function name")
+                    functions.append({"name": name, "hint": struct.unpack("<H", hint)[0]})
+                total_imports += 1
+                if total_imports > MAX_TOTAL_IMPORTS:
+                    raise PEFormatError("total import count exceeds safety limit")
+            if not thunk_terminated:
+                raise PEFormatError("import thunk table exceeds safety limit or lacks terminator")
+            if dll not in groups:
+                groups[dll] = {"dll": dll, "imports": []}
+                imports.append(groups[dll])
+            groups[dll]["imports"].extend(functions)
+        if not terminated:
+            raise PEFormatError("import descriptor table lacks a null terminator")
+
+    delay_directory = image.directory(IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT,
+                                      "delay-load import")
+    if delay_directory:
+        delay_rva, delay_size = delay_directory
+        if delay_size < 32 or delay_size % 32:
+            raise PEFormatError("delay-load import directory size is not a whole descriptor table")
+        image.rva_slice(delay_rva, delay_size, "delay-load descriptor table")
+    delay_status = {
+        "status": "unsupported",
+        "directory_present": delay_directory is not None,
+        "message": "delay-load imports are not parsed by this tool",
+    }
+    return {
+        "status": "ok",
+        "format": "PE32+",
+        "architecture": machine_description(image.machine),
+        "machine": f"0x{image.machine:04X}",
+        "image_base": f"0x{image.image_base:016X}",
+        "imports": imports,
+        "delay_load_imports": delay_status,
+        "support_note": "This report lists imports; it does not imply HeartOS supports them.",
+    }
+
+
+def parse_file(path: Path) -> dict[str, Any]:
+    try:
+        size = path.stat().st_size
+    except OSError:
+        raise
+    if size > MAX_FILE_SIZE:
+        raise PEFormatError(f"file exceeds {MAX_FILE_SIZE}-byte safety limit")
+    with path.open("rb") as stream:
+        data = stream.read(MAX_FILE_SIZE + 1)
+    if len(data) > MAX_FILE_SIZE:
+        raise PEFormatError(f"file exceeds {MAX_FILE_SIZE}-byte safety limit")
+    return parse_bytes(data)
+
+
+def unsupported_report(error: UnsupportedPE) -> dict[str, Any]:
+    return {
+        "status": "unsupported",
+        "reason": str(error),
+        "imports": [],
+        "delay_load_imports": {
+            "status": "unsupported",
+            "message": "not parsed for unsupported images",
+        },
+    }
+
+
+def text_report(report: dict[str, Any]) -> str:
+    if report["status"] == "unsupported":
+        return f"Unsupported PE image: {report['reason']}\n"
+    lines = [f"Format: {report['format']}",
+             f"Architecture: {report['architecture']} ({report['machine']})",
+             f"Image base: {report['image_base']}",
+             "Normal imports:"]
+    if not report["imports"]:
+        lines.append("  (none)")
+    for group in report["imports"]:
+        lines.append(f"  {group['dll']}:")
+        if not group["imports"]:
+            lines.append("    (none)")
+        for function in group["imports"]:
+            if "ordinal" in function:
+                lines.append(f"    ordinal #{function['ordinal']}")
+            else:
+                lines.append(f"    {function['name']} (hint {function['hint']})")
+    delay = report["delay_load_imports"]
+    suffix = "present" if delay["directory_present"] else "not present"
+    lines.append(f"Delay-load imports: unsupported ({suffix}; not parsed)")
+    lines.append("Note: listed imports are not a statement of HeartOS API support.")
+    return "\n".join(lines) + "\n"
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Read-only import report for PE32+ x86-64 files. Does not execute the input.")
+    parser.add_argument("--json", action="store_true", help="write JSON for automation")
+    parser.add_argument("pe_file", type=Path, help="PE file to inspect (never executed)")
+    args = parser.parse_args(argv)
+    try:
+        report = parse_file(args.pe_file)
+    except UnsupportedPE as exc:
+        report = unsupported_report(exc)
+    except (PEFormatError, OSError) as exc:
+        if args.json:
+            print(json.dumps({"status": "error", "error": str(exc)}, indent=2))
+        else:
+            print(f"Error: {exc}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        sys.stdout.write(text_report(report))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
