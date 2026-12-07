@@ -105,8 +105,9 @@ namespace Bridge
             return TelemetryStatus::InvalidArgument;
         if (!format_ok(current) || !values_ok(current))
             return TelemetryStatus::InvalidCurrent;
-        if (previous && (!format_ok(previous) ||
-                         previous->total_pages == 0))
+        /* The baseline must satisfy the same structural and value invariants
+         * as the current snapshot before any of its counters are used. */
+        if (previous && (!format_ok(previous) || !values_ok(previous)))
             return TelemetryStatus::InvalidPrevious;
 
         out->heart_state = current->system_state;
