@@ -41,6 +41,13 @@ This is a limited capability gate, not an authenticated account system. The
 current process profile is chosen by the kernel's launch path; there are no
 user credentials, capability delegation, persisted consent, or capabilities for
 individual files. The gate does not protect against physical keyboard
-injection or kernel bugs. The disposable launcher disk includes `CAPTEST.ELF`,
-which attempts guarded file creation and should be denied before a confirmation
-prompt. AI recommendations are not connected to privileged actions.
+injection or kernel bugs. The disposable launcher disk includes `CAPTEST.ELF`.
+It first calls `GET_CAPABILITIES` (25) and requires the full 64-bit mask to be
+zero (otherwise it prints an error and exits with code 2), then attempts guarded
+file creation (16) and requires `-EACCES` before any confirmation prompt
+(otherwise it exits with code 1). It exits 0 only if both checks hold.
+`make test-capability-probe` checks the generated ELF bytes with a small
+emulator of only the instructions the generator emits and fake syscall results;
+it does not run ring-3 code or the kernel. Booting in QEMU (`hrun CAPTEST.ELF`,
+expecting exit code 0 and no mutation prompt) is still required to validate the
+real ring-3 path. AI recommendations are not connected to privileged actions.

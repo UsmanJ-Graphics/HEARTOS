@@ -37,7 +37,7 @@ UEFI_USB_IMAGE:=$(BUILD)/heartos-uefi-usb.img
 AHCI_TEST_DISK:=$(BUILD)/heartos-ahci-test.img
 AHCI_LAUNCHER_DISK:=$(BUILD)/heartos-launcher-test.img
 
-.PHONY: all bios uefi usb-image run run-vga run-uefi run-uefi-existing-test-disk require-existing-test-disk clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-pe64 test-winapi-compat test-vfs-seek test-memory test-nx-permissions test-user-process-policy test-virtual-memory test-shell-path test-shell-hai check-shell-hai-production test-shell-config test-shell-config-persist test-elf64-disk test-valve-manager test-heart-state-machine test-heart-instincts test-heart-ai test-heart-ai-bridge heart-ai-bridge-freestanding test-heart-ai-training train-heart-ai test-cpu-accounting test-gui-transition test-reproducible-fixtures
+.PHONY: all bios uefi usb-image run run-vga run-uefi run-uefi-existing-test-disk require-existing-test-disk clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-pe64 test-winapi-compat test-vfs-seek test-memory test-nx-permissions test-user-process-policy test-virtual-memory test-shell-path test-shell-hai check-shell-hai-production test-shell-config test-shell-config-persist test-elf64-disk test-valve-manager test-heart-state-machine test-heart-instincts test-heart-ai test-heart-ai-bridge heart-ai-bridge-freestanding test-heart-ai-training train-heart-ai test-cpu-accounting test-gui-transition test-reproducible-fixtures test-capability-probe
 
 all: bios uefi
 
@@ -444,6 +444,10 @@ test-gui-transition: $(BUILD)/gui_transition_host_test
 test-reproducible-fixtures:
 	$(PYTHON) tests/reproducible_fixture_test.py
 
+# Host check of the generated CAPTEST.ELF bytes; does not run ring-3 code.
+test-capability-probe:
+	$(PYTHON) tests/capability_probe_fixture_test.py
+
 # Run the existing host regression checks serially. Several filesystem checks
 # use disposable disk images under build/, so keep their execution ordered.
 test:
@@ -471,6 +475,7 @@ test:
 	$(MAKE) test-cpu-accounting
 	$(MAKE) test-gui-transition
 	$(MAKE) test-reproducible-fixtures
+	$(MAKE) test-capability-probe
 
 test-filesystem: $(BUILD)/fat32_path_host_test prepare-ahci-test-disk
 	$(BUILD)/fat32_path_host_test $(AHCI_TEST_DISK)

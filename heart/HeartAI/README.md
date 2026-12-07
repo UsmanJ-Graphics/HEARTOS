@@ -173,9 +173,12 @@ and record seams, enabled by `HEARTOS_SHELL_HOST_TEST`), and
 `make check-shell-hai-production` to confirm the freestanding shell contains no
 test seam and the HeartAI user objects need no libc or C++ runtime symbols.
 
-Runtime verification under QEMU (the real `GET_HEART_RECORDS` read from the
-ring-3 shell, and the record-retention behaviour the "complete history" rule
-relies on) is **pending**; the host tests script both syscalls.
+QEMU runtime verification is complete for the ring-3 `hai` path: the user
+confirmed an empty-history read reports complete no-breach history, and
+`PROBE.ELF` produced a retained `SECURITY_BREACH` record that both `hai` and
+`Hrecords` displayed. The PROTECT policy also blocked a later program launch.
+Host and boot self-tests cover ring ordering and overwrite behavior; the QEMU
+run did not fill the ring to exercise rollover live.
 
 Phase 9 is **not complete**. Remaining: trusted I/O and temperature sensors
 (security evidence here is only recorded kernel events); a reviewed labeled

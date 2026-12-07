@@ -215,7 +215,7 @@ ValveManager, which remains the project's safety boundary.
 | 11 Telemetry | Snapshot and sampled CPU ticks | QEMU status reports PIT ticks, estimated uptime, idle/kernel/process-attributed tick samples, requesting process ticks, free pages, process count, and current state. Precise utilization, cross-process CPU measurements, device health, and tracing remain. |
 | 12 Heart state machine | Transition engine implemented | Security-breach signals escalate directly to PROTECT and ValveManager blocks sensitive actions. Detection and containment are not yet wired. |
 | 13 HeartAI neural network | Inference foundation | Fixed-point six-feature classifier and host scenarios exist, including a security-threat input. Trusted sensor inputs are unavailable. |
-| 14 Learning pipeline | Tooling implemented | Labeled CSV validation, stratified splitting, host-side training/validation, and fixed-point export are available. No real dataset or trained weights are provided. |
+| 14 Learning pipeline | Tooling implemented | Labeled CSV validation, deterministic stratified train/validation/test splitting, host-side training and separate metrics, and fixed-point export are available. No real dataset or validated trained weights are provided. |
 | 15 Instinct Engine | Three trusted monitors plus marked-app containment | Eight unsupported syscalls within one PIT second trigger a recorded security breach and PROTECT; critically low free memory triggers PROTECT; eight queued threads trigger ALERT, clearing at three through RECOVERY. The PIT terminates marked ELF apps in PROTECT/RECOVERY. Broader sensors and kernel-service containment remain. |
 | 16 Cardiac records | Volatile history exposed to shell | The newest 32 accepted Heart signals and resulting state transitions are retained in memory and displayed read-only by `Hrecords`. Persistence and richer cardiac records remain. |
 | 17 HeartMonitor GUI | Early foundation implemented | A ring-3 monitor reads a versioned kernel telemetry snapshot and draws a 2D dashboard. Earlier QEMU runs confirmed refresh, keyboard page navigation, pointer movement, and sidebar clicks. Current source renders its full pages inside a kernel-clipped Hdesktop window on supported display widths, falls back to full-screen on narrower displays, and compresses Machine-page rows in short windows. The latest overlap correction awaits QEMU confirmation. |
@@ -320,6 +320,8 @@ also active. This is not authenticated login: user credentials, capability
 delegation, persistent consent, and defenses against physical keyboard
 injection or kernel bugs remain future work.
 
+The `CAPTEST.ELF` fixture now also checks that `GET_CAPABILITIES` returns an exactly zero mask before the guarded-create denial check (success exit code is now 0). Host coverage (`make test-capability-probe`) inspects the generated ELF bytes with a small instruction-subset emulator; it does not run ring-3 code. QEMU execution of `hrun CAPTEST.ELF` is still pending, and Phase 10 is not complete.
+
 ## Earlier milestone: Heart state machine
 
 Added a deterministic four-state transition engine and made ValveManager use
@@ -356,11 +358,21 @@ resets at boot and is not persisted.
 ## HeartAI offline learning pipeline
 
 Added a standard-library Python trainer that requires user-supplied labeled
-CSV data, validates each class and feature range, creates a deterministic
-stratified validation split, and exports quantized weights for the fixed-point
-HeartAI inference code. Host training-tool checks pass. No real dataset is
-included, so the starter weights remain in use until reviewed data is trained
-and exported.
+CSV data, validates each class and feature range, creates deterministic
+stratified training, validation, and held-out test partitions, and exports
+quantized weights for the fixed-point HeartAI inference code. Validation gates
+export; test metrics are reported separately and do not affect training or
+export. Host training-tool checks pass. No real dataset is included, so the
+starter weights remain in use until reviewed data is trained and evaluated.
+
+The user verified the HeartAI shell bridge in QEMU. `hai` read the empty
+since-boot record history as complete no-breach evidence; after `PROBE.ELF`
+triggered PROTECT, it read the real breach record also displayed by `Hrecords`.
+The later application launch was blocked by ValveManager. QEMU did not exercise
+a full 32-entry history rollover; host and boot self-tests cover ring ordering
+and overwrite behavior. Phase 9 remains incomplete because trusted I/O and
+temperature sensors, reviewed model data and validation, voice integration,
+and BrainAI orchestration are absent.
 
 ## Previous milestone: HeartTelemetry snapshot
 
