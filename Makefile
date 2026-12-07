@@ -89,10 +89,10 @@ HEARTAI_USER_OBJECTS := $(BUILD)/heartai_classifier_user.o $(BUILD)/heartai_brid
 $(BUILD)/heartai_classifier_user.o: heart/HeartAI/classifier.cpp heart/HeartAI/classifier.hpp heart/HeartAI/starter_model.hpp $(wildcard heart/HeartAI/trained_model.hpp) | $(BUILD)
 	$(CXX) $(USER_CXXFLAGS) -c $< -o $@
 
-$(BUILD)/heartai_bridge_user.o: heart/HeartAI/bridge.cpp heart/HeartAI/bridge.hpp heart/HeartAI/classifier.hpp include/heartos_telemetry.h | $(BUILD)
+$(BUILD)/heartai_bridge_user.o: heart/HeartAI/bridge.cpp heart/HeartAI/bridge.hpp heart/HeartAI/classifier.hpp include/heartos_telemetry.h include/heartos_heart.h | $(BUILD)
 	$(CXX) $(USER_CXXFLAGS) -c $< -o $@
 
-$(BUILD)/heartai_bridge_shell_user.o: heart/HeartAI/bridge_shell.cpp heart/HeartAI/bridge_shell.h heart/HeartAI/bridge.hpp include/heartos_telemetry.h | $(BUILD)
+$(BUILD)/heartai_bridge_shell_user.o: heart/HeartAI/bridge_shell.cpp heart/HeartAI/bridge_shell.h heart/HeartAI/bridge.hpp include/heartos_telemetry.h include/heartos_heart.h | $(BUILD)
 	$(CXX) $(USER_CXXFLAGS) -c $< -o $@
 
 $(BUILD)/user_shell.elf: $(BUILD)/user_shell.o $(BUILD)/gui_toolkit.o $(BUILD)/gui_surface.o $(BUILD)/desktop_app.o $(BUILD)/monitor_app.o $(HEARTAI_USER_OBJECTS) user/shell/linker.ld
@@ -209,7 +209,7 @@ $(BUILD)/heart_ai_host_test: tests/heart_ai_host_test.cpp heart/HeartAI/classifi
 test-heart-ai: $(BUILD)/heart_ai_host_test
 	$(BUILD)/heart_ai_host_test
 
-$(BUILD)/heart_ai_bridge_host_test: tests/heart_ai_bridge_test.cpp heart/HeartAI/bridge.cpp heart/HeartAI/bridge.hpp heart/HeartAI/classifier.cpp heart/HeartAI/classifier.hpp heart/HeartAI/starter_model.hpp include/heartos_telemetry.h $(wildcard heart/HeartAI/trained_model.hpp) | $(BUILD)
+$(BUILD)/heart_ai_bridge_host_test: tests/heart_ai_bridge_test.cpp heart/HeartAI/bridge.cpp heart/HeartAI/bridge.hpp heart/HeartAI/classifier.cpp heart/HeartAI/classifier.hpp heart/HeartAI/starter_model.hpp include/heartos_telemetry.h include/heartos_heart.h $(wildcard heart/HeartAI/trained_model.hpp) | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. tests/heart_ai_bridge_test.cpp heart/HeartAI/bridge.cpp heart/HeartAI/classifier.cpp -o $@
 
 test-heart-ai-bridge: $(BUILD)/heart_ai_bridge_host_test
@@ -376,7 +376,7 @@ test-elf64-disk: $(BUILD)/elf64_disk_host_test prepare-ahci-launcher-disk
 	$(BUILD)/elf64_disk_host_test $(AHCI_LAUNCHER_DISK)
 
 HEARTAI_HOST_SOURCES := heart/HeartAI/bridge_shell.cpp heart/HeartAI/bridge.cpp heart/HeartAI/classifier.cpp
-HEARTAI_HOST_DEPS := $(HEARTAI_HOST_SOURCES) heart/HeartAI/bridge_shell.h heart/HeartAI/bridge.hpp heart/HeartAI/classifier.hpp heart/HeartAI/starter_model.hpp $(wildcard heart/HeartAI/trained_model.hpp)
+HEARTAI_HOST_DEPS := $(HEARTAI_HOST_SOURCES) heart/HeartAI/bridge_shell.h heart/HeartAI/bridge.hpp heart/HeartAI/classifier.hpp heart/HeartAI/starter_model.hpp include/heartos_telemetry.h include/heartos_heart.h $(wildcard heart/HeartAI/trained_model.hpp)
 
 $(BUILD)/heartai_host_objects.a: $(HEARTAI_HOST_DEPS) | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. -c heart/HeartAI/bridge_shell.cpp -o $(BUILD)/heartai_host_bridge_shell.o

@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "classifier.hpp"
+#include "../../include/heartos_heart.h"
 #include "../../include/heartos_telemetry.h"
 
 /*
@@ -14,9 +15,15 @@
  * change Heart state, capabilities, launches, files, or ValveManager policy.
  *
  * Only features that live telemetry can honestly supply are derived (CPU
- * load, memory pressure, process load). I/O load, temperature pressure and
- * security threat have NO live source today; they are never defaulted or
- * estimated, so live telemetry alone never yields a classification.
+ * load, memory pressure, process load). I/O load and temperature pressure
+ * have NO live source today; they are never defaulted or estimated, so the
+ * bridge never yields a classification.
+ *
+ * security_threat is an OPTIONAL feature with exactly one source: validated
+ * kernel-generated GET_HEART_RECORDS results (assess_heart_records below). It
+ * is never inferred from the Heart state (NORMAL/ALERT/PROTECT/RECOVERY),
+ * from other features, or from user-provided values. See "Security evidence
+ * semantics" in heart/HeartAI/README.md.
  */
 namespace HeartAI
 {
@@ -32,6 +39,8 @@ namespace Bridge
     /* Features GET_TELEMETRY v5 can supply. */
     constexpr uint8_t FEATURE_LIVE_SUPPORTED =
         FEATURE_CPU | FEATURE_MEMORY | FEATURE_PROCESS;
+    /* Features no kernel source exists for yet. */
+    constexpr uint8_t FEATURE_NO_SOURCE = FEATURE_IO | FEATURE_TEMPERATURE;
 
     /* Policy constant, not calibrated: active processes mapping to 1000. */
     constexpr uint64_t PROCESS_LOAD_REFERENCE = 8;
@@ -53,6 +62,28 @@ namespace Bridge
         OutOfRange
     };
 
+    /* Outcome of validating a GET_HEART_RECORDS read. The zero value is
+     * deliberately "NotRead" so a cleared structure fails closed. */
+    enum class SecurityEvidenceStatus : uint8_t
+    {
+        NotRead,                 /* no record read attempted: unavailable */
+        BreachRecorded,          /* valid: SECURITY_BREACH record retained */
+        NoBreachCompleteHistory, /* valid: complete since-boot history, none */
+        AmbiguousFullHistory,    /* unavailable: 32 records, none a breach;
+                                  * older records may have been overwritten */
+        ReadFailed,              /* unavailable: syscall returned an error */
+        MalformedRecords,        /* unavailable: validation failed */
+        InvalidArgument          /* unavailable: bad caller arguments */
+    };
+
+    struct SecurityEvidence
+    {
+        SecurityEvidenceStatus status;
+        uint32_t record_count;            /* validated records examined */
+        uint32_t breach_records;          /* SECURITY_BREACH records among them */
+        uint64_t latest_breach_sequence;  /* 0 if none */
+    };
+
     /* Features with per-feature validity. Values of invalid features are
      * meaningless and are never read by advise(). */
     struct Sample
@@ -61,6 +92,7 @@ namespace Bridge
         uint8_t valid_mask;
         CpuStatus cpu_status;
         uint32_t heart_state;   /* context only; not a model input */
+        SecurityEvidence security;  /* why security_threat is (un)available */
     };
 
     enum class AdviceStatus : uint8_t
@@ -83,6 +115,33 @@ namespace Bridge
     TelemetryStatus derive_from_telemetry(
         const HeartOSTelemetrySnapshot* previous,
         const HeartOSTelemetrySnapshot* current, Sample* out);
+
+    /* Validates the result of one GET_HEART_RECORDS call that requested
+     * exactly HEARTOS_HEART_RECORD_CAPACITY entries.
+     *
+     *   read_result  the syscall's RAX as a signed value: entries copied
+     *                (0..capacity) or a negative errno-style error.
+     *   records      the buffer the kernel filled, oldest to newest.
+     *   capacity     entries requested; must equal
+     *                HEARTOS_HEART_RECORD_CAPACITY, so "count == capacity"
+     *                reliably means the retained history is full.
+     *
+     * Every returned record must have the expected version and size, known
+     * states and signal, a zero reserved field, and a nonzero sequence that is
+     * strictly greater than its predecessor's. Any violation anywhere in the
+     * window yields MalformedRecords, even if a breach record was seen first.
+     * Clears *out first; the return value equals out->status. Read-only and
+     * pure: it performs no syscall and writes nothing but *out. */
+    SecurityEvidenceStatus assess_heart_records(
+        int64_t read_result, const HeartOSHeartRecord* records,
+        size_t capacity, SecurityEvidence* out);
+
+    /* Folds validated evidence into a Sample. Sets FEATURE_SECURITY (1000 for
+     * BreachRecorded, 0 for NoBreachCompleteHistory) only for those two
+     * statuses; for every other status the feature stays invalid with value 0.
+     * Touches no other feature. */
+    void apply_security_evidence(Sample* sample,
+                                 const SecurityEvidence* evidence);
 
     /* Classifies only when all six features are valid. */
     bool advise(const Sample* sample, Advice* out);

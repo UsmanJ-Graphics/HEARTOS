@@ -1318,9 +1318,11 @@ static int file_syscall_self_test(void)
 }
 
 #ifdef HEARTOS_SHELL_HOST_TEST
-/* Host-only seam: lets tests script GET_TELEMETRY results. It is not compiled
- * into the freestanding shell, which always uses the real syscall below. */
+/* Host-only seams: let tests script GET_TELEMETRY and GET_HEART_RECORDS
+ * results independently. They are not compiled into the freestanding shell,
+ * which always uses the real syscalls below. */
 uint64_t (*heartos_shell_test_telemetry_hook)(HeartOSTelemetrySnapshot*);
+int64_t (*heartos_shell_test_records_hook)(HeartOSHeartRecord*, size_t);
 #endif
 
 static uint64_t hai_read_telemetry(HeartOSTelemetrySnapshot* snapshot)
@@ -1334,12 +1336,30 @@ static uint64_t hai_read_telemetry(HeartOSTelemetrySnapshot* snapshot)
 #endif
 }
 
-/* Read-only HeartAI advisory. Uses only GET_TELEMETRY plus the bridge's own
- * validation and rendering; it changes no Heart state, capability, program,
- * file, or ValveManager decision. */
+/* One GET_HEART_RECORDS read for the advisory's security evidence. The result
+ * is the syscall's RAX as a signed value; the bridge validates everything. */
+static int64_t hai_read_records(HeartOSHeartRecord* records)
+{
+#ifdef HEARTOS_SHELL_HOST_TEST
+    /* Never fall back to int 0x80 on a host; fail closed instead. */
+    return heartos_shell_test_records_hook
+        ? heartos_shell_test_records_hook(records, HEARTOS_HEART_RECORD_CAPACITY)
+        : (int64_t)-1;
+#else
+    return (int64_t)syscall2(
+        SYS_GET_HEART_RECORDS, (uint64_t)(uintptr_t)records,
+        HEARTOS_HEART_RECORD_CAPACITY);
+#endif
+}
+
+/* Read-only HeartAI advisory. Uses only GET_TELEMETRY and GET_HEART_RECORDS
+ * plus the bridge's own validation and rendering; it changes no Heart state,
+ * capability, program, file, or ValveManager decision. A failed or malformed
+ * record read only makes the security feature unavailable. */
 static void execute_hai(void)
 {
     HeartOSTelemetrySnapshot snapshot = {0};
+    HeartOSHeartRecord records[HEARTOS_HEART_RECORD_CAPACITY] = {{0}};
     char report[HEARTAI_SHELL_REPORT_CAPACITY];
     size_t length = 0;
 
@@ -1349,8 +1369,10 @@ static void execute_hai(void)
         return;
     }
 
-    const int status = heartai_shell_report(
+    const int64_t records_result = hai_read_records(records);
+    const int status = heartai_shell_report_with_records(
         shell_hai_have_baseline ? &shell_hai_baseline : NULL, &snapshot,
+        records_result, records, HEARTOS_HEART_RECORD_CAPACITY,
         report, sizeof(report), &length);
     if (status == HEARTAI_SHELL_OK)
     {

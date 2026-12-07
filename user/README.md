@@ -10,11 +10,15 @@ utilization, per-process resource usage, and storage health are not measured
 yet. `Hrecords` displays the newest 32 kernel-recorded Heart signals with their
 state transitions. `hai` prints a read-only HeartAI advisory built from the
 same telemetry snapshot syscall: CPU load (after a second `hai` run supplies a
-baseline), memory pressure, and process load, with I/O, temperature, and
-security-threat shown as unavailable. It never prints a classification today,
-is labeled advisory and unvalidated (the starter model is hand-authored), and
-cannot change Heart state, capabilities, programs, files, or ValveManager
-decisions. See `heart/HeartAI/README.md` for its limits.
+baseline), memory pressure, and process load, with I/O and temperature shown
+as unavailable. It also reads the read-only Heart records once and reports
+security-threat only from validated kernel records: a recorded breach, or no
+breach in a complete (not full) history; a full history without a breach, a
+failed read, or malformed records leave it unavailable, and Heart state alone
+never sets it. It never prints a classification today, is labeled advisory and
+unvalidated (the starter model is hand-authored), and cannot change Heart state,
+capabilities, programs, files, or ValveManager decisions. See
+`heart/HeartAI/README.md` for its limits.
 Eight unsupported syscall numbers within one PIT second
 trigger the initial probe detector; the disposable QEMU disk includes
 `PROBE.ELF` for testing. `Heart::report` is kernel-only, so the shell can inspect

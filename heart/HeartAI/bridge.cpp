@@ -49,6 +49,16 @@ namespace
         }
     };
 
+    bool record_ok(const HeartOSHeartRecord* r)
+    {
+        return r->version == HEARTOS_HEART_RECORD_VERSION &&
+               r->size == sizeof(HeartOSHeartRecord) &&
+               r->previous_state <= HEARTOS_STATE_RECOVERY &&
+               r->next_state <= HEARTOS_STATE_RECOVERY &&
+               r->signal <= HEARTOS_HEART_SIGNAL_RECOVERY_COMPLETE &&
+               r->reserved == 0 && r->sequence != 0;
+    }
+
     const char* cpu_reason(CpuStatus status)
     {
         switch (status)
@@ -71,6 +81,48 @@ namespace
         case HEARTOS_STATE_RECOVERY: return "RECOVERY";
         default: return "UNKNOWN";
         }
+    }
+
+    void security_line(Writer& w, const Sample* sample)
+    {
+        w.put("security_threat: ");
+        const SecurityEvidence& e = sample->security;
+        if (sample->valid_mask & FEATURE_SECURITY)
+        {
+            w.number(sample->features.security_threat);
+            if (e.status == SecurityEvidenceStatus::BreachRecorded)
+            {
+                w.put("/1000 (recorded security-breach evidence in retained Heart history, latest #");
+                w.number(static_cast<int64_t>(e.latest_breach_sequence));
+                w.put("; not a claim that a threat is active now)\r\n");
+            }
+            else
+            {
+                w.put("/1000 (no breach record in the complete since-boot Heart history; "
+                      "not proof that no threat exists)\r\n");
+            }
+            return;
+        }
+        w.put("unavailable (");
+        switch (e.status)
+        {
+        case SecurityEvidenceStatus::AmbiguousFullHistory:
+            w.put("Heart history is full with no breach record; older records may be overwritten");
+            break;
+        case SecurityEvidenceStatus::ReadFailed:
+            w.put("Heart records could not be read");
+            break;
+        case SecurityEvidenceStatus::MalformedRecords:
+            w.put("Heart records failed validation");
+            break;
+        case SecurityEvidenceStatus::InvalidArgument:
+            w.put("invalid record-read arguments");
+            break;
+        default:
+            w.put("Heart records not read");
+            break;
+        }
+        w.put(")\r\n");
     }
 
     void feature_line(Writer& w, const char* name, uint8_t mask,
@@ -160,6 +212,91 @@ namespace Bridge
         return TelemetryStatus::Ok;
     }
 
+    SecurityEvidenceStatus assess_heart_records(
+        int64_t read_result, const HeartOSHeartRecord* records,
+        size_t capacity, SecurityEvidence* out)
+    {
+        if (!out)
+            return SecurityEvidenceStatus::InvalidArgument;
+        *out = SecurityEvidence{};
+        if (capacity != HEARTOS_HEART_RECORD_CAPACITY)
+        {
+            out->status = SecurityEvidenceStatus::InvalidArgument;
+            return out->status;
+        }
+        if (read_result < 0)
+        {
+            out->status = SecurityEvidenceStatus::ReadFailed;
+            return out->status;
+        }
+        if (static_cast<uint64_t>(read_result) > capacity ||
+            (read_result > 0 && !records))
+        {
+            out->status = SecurityEvidenceStatus::MalformedRecords;
+            return out->status;
+        }
+
+        const size_t count = static_cast<size_t>(read_result);
+        uint32_t breaches = 0;
+        uint64_t latest_breach = 0;
+        uint64_t previous_sequence = 0;
+        for (size_t index = 0; index < count; ++index)
+        {
+            const HeartOSHeartRecord* record = &records[index];
+            if (!record_ok(record) || record->sequence <= previous_sequence)
+            {
+                *out = SecurityEvidence{};
+                out->status = SecurityEvidenceStatus::MalformedRecords;
+                return out->status;
+            }
+            previous_sequence = record->sequence;
+            if (record->signal == HEARTOS_HEART_SIGNAL_SECURITY_BREACH)
+            {
+                ++breaches;
+                latest_breach = record->sequence;
+            }
+        }
+
+        out->record_count = static_cast<uint32_t>(count);
+        out->breach_records = breaches;
+        out->latest_breach_sequence = latest_breach;
+        if (breaches != 0)
+            out->status = SecurityEvidenceStatus::BreachRecorded;
+        else if (count == capacity)
+            /* Full: an older breach record may have been overwritten. */
+            out->status = SecurityEvidenceStatus::AmbiguousFullHistory;
+        else
+            /* Fewer than capacity entries: fewer events than the retention
+             * limit have occurred since boot, so nothing was overwritten. */
+            out->status = SecurityEvidenceStatus::NoBreachCompleteHistory;
+        return out->status;
+    }
+
+    void apply_security_evidence(Sample* sample,
+                                 const SecurityEvidence* evidence)
+    {
+        if (!sample)
+            return;
+        sample->valid_mask = static_cast<uint8_t>(
+            sample->valid_mask & ~FEATURE_SECURITY);
+        sample->features.security_threat = 0;
+        sample->security = SecurityEvidence{};
+        if (!evidence)
+            return;
+        sample->security = *evidence;
+        if (evidence->status == SecurityEvidenceStatus::BreachRecorded)
+        {
+            sample->features.security_threat = FEATURE_MAX;
+            sample->valid_mask |= FEATURE_SECURITY;
+        }
+        else if (evidence->status ==
+                 SecurityEvidenceStatus::NoBreachCompleteHistory)
+        {
+            sample->features.security_threat = 0;
+            sample->valid_mask |= FEATURE_SECURITY;
+        }
+    }
+
     bool advise(const Sample* sample, Advice* out)
     {
         if (!out)
@@ -231,9 +368,7 @@ namespace Bridge
         feature_line(w, "temperature_pressure", m, FEATURE_TEMPERATURE,
                      sample->features.temperature_pressure,
                      "no kernel temperature sensor");
-        feature_line(w, "security_threat", m, FEATURE_SECURITY,
-                     sample->features.security_threat,
-                     "no trusted threat measurement");
+        security_line(w, sample);
         if (advice->status == AdviceStatus::Classified)
         {
             w.put("classification: "); w.put(classification_name(advice->result.classification));

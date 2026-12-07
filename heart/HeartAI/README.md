@@ -67,14 +67,55 @@ Derived from live telemetry (each carries its own validity bit):
 | `memory_pressure` | used share of allocator pages below 4 GiB | not the kernel's 128-page low-memory trigger |
 | `process_load` | active process count against a reference of 8 | policy constant, uncalibrated |
 
-Not available, never defaulted or zero-filled: `io_load`, `temperature_pressure`,
-`security_threat`. The classifier needs all six, so live telemetry alone reports
-`classification: unavailable` and names what is missing. Heart state is shown as
-context only and is not mapped to `security_threat`, because ALERT/PROTECT can
-come from memory or run-queue monitors as well as security events. Any
-classification the bridge would emit is labeled raw/uncalibrated and the model
-is reported as not validated; the starter weights are hand-authored and no
-validation record exists for any model in this tree.
+Optional, from kernel records only: `security_threat` (see "Security evidence
+semantics" below).
+
+Not available, never defaulted or zero-filled: `io_load` and
+`temperature_pressure`; the kernel has no sensor for either. The classifier needs
+all six, so the bridge reports `classification: unavailable` and names what is
+missing, with or without security evidence. Heart state is shown as context only
+and is never mapped to `security_threat`, because ALERT/PROTECT can come from
+memory or run-queue monitors as well as security events. Any classification the
+bridge would emit is labeled raw/uncalibrated and the model is reported as not
+validated; the starter weights are hand-authored and no validation record exists
+for any model in this tree.
+
+#### Security evidence semantics
+
+`security_threat` has exactly one source: the result of one existing, read-only
+`GET_HEART_RECORDS` call (up to 32 kernel-generated `HeartOSHeartRecord`
+entries, returned oldest to newest; `RAX` is the number copied, `0` when empty,
+or a negative errno-style error). `assess_heart_records` validates the result
+and `apply_security_evidence` folds it into the sample. It is never inferred
+from the Heart state or from user-provided values, and no syscall was added.
+
+Validation is all-or-nothing over the returned window. Every record needs
+version `1`, `size == sizeof(HeartOSHeartRecord)`, previous/next state in
+NORMAL..RECOVERY, a known signal, a zero `reserved` field, and a nonzero
+`sequence` strictly greater than its predecessor's (gaps are allowed; they are
+what retention overwrites look like). A count above 32, or a positive count with
+no buffer, is malformed. One bad record anywhere discards the whole read.
+
+| Records result | `security_threat` | Meaning |
+| --- | --- | --- |
+| a `SECURITY_BREACH` record in the returned window (full or not) | `1000` | a breach was **recorded** in retained history; not a claim that a threat is active now, and not aged or cleared by later records |
+| fewer than 32 records (including 0), none a breach | `0` | the kernel returned the complete since-boot history, because entries are only overwritten after 32 events; "no recorded breach", not proof of safety |
+| exactly 32 records, none a breach | unavailable | history is full, so an older breach record may have been overwritten; absence is ambiguous |
+| negative result (read failed) | unavailable | nothing was learned |
+| malformed or misordered records, or a count above 32 | unavailable | fail closed |
+| records not read at all | unavailable | the default for a cleared sample |
+
+The "complete history" rule rests on the documented `GET_HEART_RECORDS`
+retention semantics (kernel/syscall/README.md: 32 entries, oldest overwritten
+after 32 events, reset at boot); the kernel record-keeping code is not part of
+this change and the behaviour has not been checked at runtime (see below). A
+record only exists for a signal the kernel accepted, so "no breach record" means
+no accepted breach signal, not that no attack occurred.
+
+A failed or malformed record read only makes the security feature unavailable.
+Valid CPU, memory, and process values are still reported, and the baseline is
+unaffected. An invalid telemetry snapshot still rejects the whole report, and the
+records are not read in that case.
 
 Run `make test-heart-ai-bridge` for host tests and
 `make heart-ai-bridge-freestanding` for a compile-only check with the kernel's
@@ -82,15 +123,20 @@ freestanding flags.
 
 ### HeartShell `hai` command
 
-`bridge_shell.h`/`bridge_shell.cpp` expose one C-callable function,
-`heartai_shell_report`, which runs the bridge's own `derive_from_telemetry`,
-`advise`, and `render_report` on snapshots the shell already read. It makes no
-syscalls and has no write path. The shell command (`user/shell/main.c`) reads
-one snapshot with the existing `GET_TELEMETRY` syscall; no syscall was added.
+`bridge_shell.h`/`bridge_shell.cpp` expose two C-callable functions:
+`heartai_shell_report` (telemetry only; security reported unavailable) and
+`heartai_shell_report_with_records`, which also takes the result and buffer of
+one `GET_HEART_RECORDS` call. They run the bridge's own `derive_from_telemetry`,
+`assess_heart_records`, `advise`, and `render_report` on data the shell already
+read. They make no syscalls and have no write path. The shell command
+(`user/shell/main.c`) reads one snapshot with the existing `GET_TELEMETRY`
+syscall, then one `GET_HEART_RECORDS` read of 32 entries; no syscall was added.
 `hai` works in the shell and the desktop Terminal, takes no arguments, and
-prints the advisory report: three derived features, three named-unavailable
-features, `classification: unavailable`, and a footer stating that no state,
-capability, launch, file, or ValveManager action is taken.
+prints the advisory report: three derived features, `security_threat` when
+validated record evidence allows (otherwise unavailable with the reason), two
+named-unavailable features (I/O, temperature), `classification: unavailable`,
+and a footer stating that no state, capability, launch, file, or ValveManager
+action is taken.
 
 Limits to keep in mind:
 
@@ -102,19 +148,28 @@ Limits to keep in mind:
 - A snapshot that fails validation, or a failed `GET_TELEMETRY` call, prints an
   "unavailable" message and no feature values; a rejected snapshot does not
   replace the baseline.
-- Live telemetry cannot supply I/O load, temperature pressure, or security
-  threat, so `hai` never prints a classification. If a classification path is
-  ever enabled, scores are raw and uncalibrated, not probabilities.
+- No kernel source exists for I/O load or temperature pressure, so `hai` never
+  prints a classification even when security evidence is available. If a
+  classification path is ever enabled, scores are raw and uncalibrated, not
+  probabilities. The model remains unvalidated.
 - Heart state is shown as context only and is not an input.
-- The desktop Terminal's output buffer is bounded; the report is about 650 to
-  700 bytes and is truncated safely if the buffer is smaller.
+- The record read is advisory evidence only: it writes no record, changes no
+  Heart state, authorizes nothing, and touches no capability, launch, or
+  ValveManager path.
+- The desktop Terminal's output buffer is bounded; the report is about 700 to
+  750 bytes (the 1280-byte limit leaves headroom) and is truncated safely if the
+  buffer is smaller.
 
 Run `make test-shell-hai` for the shell integration test (host-only telemetry
-seam, enabled by `HEARTOS_SHELL_HOST_TEST`), and `make check-shell-hai-production`
-to confirm the freestanding shell contains no test seam and the HeartAI user
-objects need no libc or C++ runtime symbols.
+and record seams, enabled by `HEARTOS_SHELL_HOST_TEST`), and
+`make check-shell-hai-production` to confirm the freestanding shell contains no
+test seam and the HeartAI user objects need no libc or C++ runtime symbols.
 
-Phase 9 is **not complete**. Remaining: sensors for I/O, temperature, and a
-trusted security signal; a labeled dataset and model validation; any use of
-classifications beyond this advisory display; voice integration; BrainAI
-orchestration.
+Runtime verification under QEMU (the real `GET_HEART_RECORDS` read from the
+ring-3 shell, and the record-retention behaviour the "complete history" rule
+relies on) is **pending**; the host tests script both syscalls.
+
+Phase 9 is **not complete**. Remaining: trusted I/O and temperature sensors
+(security evidence here is only recorded kernel events); a reviewed labeled
+dataset and model validation; any use of classifications beyond this advisory
+display; voice integration; BrainAI orchestration.

@@ -23,6 +23,292 @@ static HeartOSTelemetrySnapshot snap(uint64_t pit, uint64_t idle, uint64_t kerne
     return s;
 }
 
+static HeartOSHeartRecord rec(uint64_t sequence, uint32_t signal,
+                              uint32_t previous = HEARTOS_STATE_NORMAL,
+                              uint32_t next = HEARTOS_STATE_NORMAL)
+{
+    HeartOSHeartRecord r{};
+    r.version = HEARTOS_HEART_RECORD_VERSION;
+    r.size = sizeof(r);
+    r.sequence = sequence;
+    r.previous_state = previous;
+    r.signal = signal;
+    r.next_state = next;
+    return r;
+}
+
+/* Fill n records with sequences first, first+1, ... using `signal`. */
+static void fill(HeartOSHeartRecord* records, size_t n, uint64_t first,
+                 uint32_t signal)
+{
+    for (size_t i = 0; i < n; ++i)
+        records[i] = rec(first + i, signal);
+}
+
+static void security_tests()
+{
+    constexpr size_t CAP = HEARTOS_HEART_RECORD_CAPACITY;
+    HeartOSHeartRecord records[CAP] = {};
+    SecurityEvidence ev{};
+    Sample s{};
+    Advice adv{};
+    char text[1280];   /* HEARTAI_SHELL_REPORT_CAPACITY */
+    auto a = snap(100, 50, 10, 40, 800, 1000, 2);
+    auto b = snap(200, 100, 30, 70, 250, 1000, 4);
+
+    /* A cleared structure fails closed: the zero status is NotRead. */
+    CHECK(SecurityEvidence{}.status == SecurityEvidenceStatus::NotRead);
+    derive_from_telemetry(nullptr, &b, &s);
+    CHECK(s.security.status == SecurityEvidenceStatus::NotRead);
+
+    /* Direct breach record in a partial history: recorded evidence. */
+    fill(records, 3, 10, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
+    records[1] = rec(11, HEARTOS_HEART_SIGNAL_SECURITY_BREACH,
+                     HEARTOS_STATE_NORMAL, HEARTOS_STATE_PROTECT);
+    CHECK(assess_heart_records(3, records, CAP, &ev) ==
+          SecurityEvidenceStatus::BreachRecorded);
+    CHECK(ev.record_count == 3 && ev.breach_records == 1 &&
+          ev.latest_breach_sequence == 11);
+    derive_from_telemetry(nullptr, &b, &s);
+    apply_security_evidence(&s, &ev);
+    CHECK((s.valid_mask & FEATURE_SECURITY) && s.features.security_threat == 1000);
+    CHECK(s.valid_mask == (FEATURE_MEMORY | FEATURE_PROCESS | FEATURE_SECURITY));
+    advise(&s, &adv);
+    /* I/O and temperature stay unavailable: still no classification. */
+    CHECK(adv.status == AdviceStatus::InsufficientInputs);
+    CHECK(adv.missing_mask & FEATURE_IO && adv.missing_mask & FEATURE_TEMPERATURE);
+    CHECK(!(adv.missing_mask & FEATURE_SECURITY));
+    CHECK(render_report(&s, &adv, text, sizeof(text)) > 0);
+    CHECK(strstr(text, "security_threat: 1000/1000") && strstr(text, "latest #11"));
+    CHECK(strstr(text, "not a claim that a threat is active now"));
+    CHECK(strstr(text, "io_load: unavailable") &&
+          strstr(text, "temperature_pressure: unavailable"));
+    CHECK(strstr(text, "classification: unavailable") && strlen(text) < 1280);
+
+    /* A breach record in a FULL window is still evidence (newest and oldest). */
+    fill(records, CAP, 100, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
+    records[0] = rec(100, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
+    CHECK(assess_heart_records(CAP, records, CAP, &ev) ==
+          SecurityEvidenceStatus::BreachRecorded && ev.record_count == CAP);
+    fill(records, CAP, 100, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
+    records[CAP - 1] = rec(100 + CAP - 1, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
+    CHECK(assess_heart_records(CAP, records, CAP, &ev) ==
+          SecurityEvidenceStatus::BreachRecorded &&
+          ev.latest_breach_sequence == 100 + CAP - 1);
+
+    /* No breach, history not full: complete since-boot history, zero. */
+    fill(records, 5, 1, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
+    CHECK(assess_heart_records(5, records, CAP, &ev) ==
+          SecurityEvidenceStatus::NoBreachCompleteHistory);
+    derive_from_telemetry(nullptr, &b, &s);
+    apply_security_evidence(&s, &ev);
+    CHECK((s.valid_mask & FEATURE_SECURITY) && s.features.security_threat == 0);
+    advise(&s, &adv);
+    render_report(&s, &adv, text, sizeof(text));
+    CHECK(strstr(text, "security_threat: 0/1000") &&
+          strstr(text, "complete since-boot Heart history") &&
+          strstr(text, "not proof that no threat exists"));
+    CHECK(adv.status == AdviceStatus::InsufficientInputs);
+    /* Empty history is complete too (kernel returns zero when empty). */
+    CHECK(assess_heart_records(0, records, CAP, &ev) ==
+          SecurityEvidenceStatus::NoBreachCompleteHistory && ev.record_count == 0);
+    CHECK(assess_heart_records(0, nullptr, CAP, &ev) ==
+          SecurityEvidenceStatus::NoBreachCompleteHistory);
+    /* Capacity - 1 records is still not full. */
+    fill(records, CAP - 1, 1, HEARTOS_HEART_SIGNAL_ALERT_CLEARED);
+    CHECK(assess_heart_records(CAP - 1, records, CAP, &ev) ==
+          SecurityEvidenceStatus::NoBreachCompleteHistory);
+
+    /* Full history without a breach is ambiguous: unavailable, never zero. */
+    fill(records, CAP, 1, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
+    CHECK(assess_heart_records(CAP, records, CAP, &ev) ==
+          SecurityEvidenceStatus::AmbiguousFullHistory);
+    derive_from_telemetry(nullptr, &b, &s);
+    apply_security_evidence(&s, &ev);
+    CHECK(!(s.valid_mask & FEATURE_SECURITY) && s.features.security_threat == 0);
+    CHECK(s.valid_mask == (FEATURE_MEMORY | FEATURE_PROCESS));
+    advise(&s, &adv);
+    render_report(&s, &adv, text, sizeof(text));
+    CHECK(strstr(text, "security_threat: unavailable (Heart history is full") &&
+          strstr(text, "may be overwritten"));
+
+    /* Syscall failure: unavailable, other features preserved. */
+    const int64_t errors[] = {-1, -14, -22, INT64_MIN};
+    for (int64_t err : errors)
+    {
+        memset(records, 0, sizeof(records));
+        CHECK(assess_heart_records(err, records, CAP, &ev) ==
+              SecurityEvidenceStatus::ReadFailed);
+        CHECK(ev.record_count == 0 && ev.breach_records == 0);
+        derive_from_telemetry(nullptr, &b, &s);
+        apply_security_evidence(&s, &ev);
+        CHECK(s.valid_mask == (FEATURE_MEMORY | FEATURE_PROCESS) &&
+              s.features.security_threat == 0 &&
+              s.features.memory_pressure == 750);
+    }
+    derive_from_telemetry(nullptr, &b, &s);
+    assess_heart_records(-14, records, CAP, &ev);
+    apply_security_evidence(&s, &ev);
+    advise(&s, &adv);
+    render_report(&s, &adv, text, sizeof(text));
+    CHECK(strstr(text, "security_threat: unavailable (Heart records could not be read)"));
+
+    /* Counts outside 0..capacity are malformed, not errors and not usable. */
+    fill(records, CAP, 1, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
+    CHECK(assess_heart_records(CAP + 1, records, CAP, &ev) ==
+          SecurityEvidenceStatus::MalformedRecords && ev.breach_records == 0);
+    CHECK(assess_heart_records(3, nullptr, CAP, &ev) ==
+          SecurityEvidenceStatus::MalformedRecords);
+
+    /* Malformed records anywhere in the window fail closed, even after (or
+     * before) a valid breach record; the evidence is cleared. */
+    auto expect_malformed = [&](HeartOSHeartRecord* r, size_t n, int line)
+    {
+        memset(&ev, 0xA5, sizeof(ev));
+        const SecurityEvidenceStatus st =
+            assess_heart_records((int64_t)n, r, CAP, &ev);
+        if (st != SecurityEvidenceStatus::MalformedRecords ||
+            ev.status != st || ev.record_count != 0 ||
+            ev.breach_records != 0 || ev.latest_breach_sequence != 0)
+        {
+            printf("FAIL line %d: records not rejected cleanly\n", line);
+            ++failures;
+        }
+        derive_from_telemetry(nullptr, &b, &s);
+        apply_security_evidence(&s, &ev);
+        if ((s.valid_mask & FEATURE_SECURITY) || s.features.security_threat != 0)
+        {
+            printf("FAIL line %d: malformed records produced a value\n", line);
+            ++failures;
+        }
+    };
+    for (int where = 0; where < 2; ++where)
+    {
+        const size_t n = 4;
+        const size_t bad = where == 0 ? 0 : 3;   /* before / after the breach */
+        auto fresh = [&]()
+        {
+            fill(records, n, 1, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
+            records[where == 0 ? 2 : 1] =
+                rec(where == 0 ? 3 : 2, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
+        };
+        fresh(); records[bad].version = HEARTOS_HEART_RECORD_VERSION + 1;
+        expect_malformed(records, n, __LINE__);
+        fresh(); records[bad].version = 0;
+        expect_malformed(records, n, __LINE__);
+        fresh(); records[bad].size = sizeof(HeartOSHeartRecord) - 1;
+        expect_malformed(records, n, __LINE__);
+        fresh(); records[bad].size = sizeof(HeartOSHeartRecord) + 1;
+        expect_malformed(records, n, __LINE__);
+        fresh(); records[bad].previous_state = HEARTOS_STATE_RECOVERY + 1;
+        expect_malformed(records, n, __LINE__);
+        fresh(); records[bad].next_state = 99;
+        expect_malformed(records, n, __LINE__);
+        fresh(); records[bad].signal = HEARTOS_HEART_SIGNAL_RECOVERY_COMPLETE + 1;
+        expect_malformed(records, n, __LINE__);
+        fresh(); records[bad].signal = 0xFFFFFFFFu;
+        expect_malformed(records, n, __LINE__);
+        fresh(); records[bad].reserved = 1;
+        expect_malformed(records, n, __LINE__);
+        fresh(); records[bad].sequence = 0;
+        expect_malformed(records, n, __LINE__);
+    }
+
+    /* Ordering: sequences must be strictly increasing and nonzero. */
+    fill(records, 4, 1, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
+    records[3] = rec(3, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);   /* duplicate */
+    expect_malformed(records, 4, __LINE__);
+    fill(records, 4, 1, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
+    records[3] = rec(2, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);   /* decreasing */
+    expect_malformed(records, 4, __LINE__);
+    fill(records, 4, 10, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
+    records[0].sequence = 11; records[1].sequence = 10;           /* swapped */
+    expect_malformed(records, 4, __LINE__);
+    fill(records, 3, 1, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
+    records[0].sequence = UINT64_MAX; records[1].sequence = 1;    /* wraparound */
+    expect_malformed(records, 3, __LINE__);
+    /* A gap (events dropped by retention) is fine; only order matters. */
+    records[0] = rec(5, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
+    records[1] = rec(9, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
+    records[2] = rec(UINT64_MAX, HEARTOS_HEART_SIGNAL_ALERT_CLEARED);
+    CHECK(assess_heart_records(3, records, CAP, &ev) ==
+          SecurityEvidenceStatus::BreachRecorded && ev.latest_breach_sequence == 9);
+    /* Malformed records after a good breach must not leave a stale value. */
+    derive_from_telemetry(nullptr, &b, &s);
+    apply_security_evidence(&s, &ev);
+    CHECK(s.valid_mask & FEATURE_SECURITY);
+    fill(records, 3, 1, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
+    records[2].reserved = 7;
+    assess_heart_records(3, records, CAP, &ev);
+    apply_security_evidence(&s, &ev);
+    CHECK(!(s.valid_mask & FEATURE_SECURITY) && s.features.security_threat == 0);
+    advise(&s, &adv);
+    render_report(&s, &adv, text, sizeof(text));
+    CHECK(strstr(text, "security_threat: unavailable (Heart records failed validation)"));
+
+    /* Argument errors. */
+    CHECK(assess_heart_records(0, records, CAP, nullptr) ==
+          SecurityEvidenceStatus::InvalidArgument);
+    CHECK(assess_heart_records(0, records, CAP - 1, &ev) ==
+          SecurityEvidenceStatus::InvalidArgument);
+    CHECK(assess_heart_records(0, records, CAP + 1, &ev) ==
+          SecurityEvidenceStatus::InvalidArgument &&
+          ev.status == SecurityEvidenceStatus::InvalidArgument);
+    apply_security_evidence(&s, &ev);
+    CHECK(!(s.valid_mask & FEATURE_SECURITY));
+    apply_security_evidence(nullptr, &ev);   /* must not crash */
+    apply_security_evidence(&s, nullptr);
+    CHECK(!(s.valid_mask & FEATURE_SECURITY));
+
+    /* General Heart state alone never sets the feature, in any state and in
+     * combination with the strongest telemetry. */
+    const uint32_t states[] = {HEARTOS_STATE_NORMAL, HEARTOS_STATE_ALERT,
+                               HEARTOS_STATE_PROTECT, HEARTOS_STATE_RECOVERY};
+    for (uint32_t state : states)
+    {
+        auto st = snap(200, 100, 30, 70, 0, 1000, 99, state);
+        derive_from_telemetry(&b, &st, &s);
+        CHECK(!(s.valid_mask & FEATURE_SECURITY) &&
+              s.features.security_threat == 0 && s.heart_state == state);
+        /* Records that only mention state transitions (no breach signal)
+         * in a partial history give zero, never a breach. */
+        fill(records, 2, 1, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
+        records[1] = rec(2, HEARTOS_HEART_SIGNAL_HIGH_LOAD, HEARTOS_STATE_NORMAL, state);
+        assess_heart_records(2, records, CAP, &ev);
+        apply_security_evidence(&s, &ev);
+        CHECK(ev.status == SecurityEvidenceStatus::NoBreachCompleteHistory &&
+              ev.breach_records == 0 && s.features.security_threat == 0);
+        /* Every non-breach signal, including the severe ones, is not breach. */
+        for (uint32_t signal = 0; signal <= HEARTOS_HEART_SIGNAL_RECOVERY_COMPLETE; ++signal)
+        {
+            if (signal == HEARTOS_HEART_SIGNAL_SECURITY_BREACH)
+                continue;
+            records[0] = rec(1, signal, HEARTOS_STATE_NORMAL, HEARTOS_STATE_PROTECT);
+            CHECK(assess_heart_records(1, records, CAP, &ev) ==
+                  SecurityEvidenceStatus::NoBreachCompleteHistory);
+        }
+    }
+
+    /* apply never touches the other five features or their validity. */
+    derive_from_telemetry(&a, &b, &s);
+    const Features before = s.features;
+    const uint8_t mask_before = s.valid_mask;
+    records[0] = rec(1, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
+    assess_heart_records(1, records, CAP, &ev);
+    apply_security_evidence(&s, &ev);
+    CHECK(s.features.cpu_load == before.cpu_load &&
+          s.features.memory_pressure == before.memory_pressure &&
+          s.features.process_load == before.process_load &&
+          s.features.io_load == 0 && s.features.temperature_pressure == 0);
+    CHECK((s.valid_mask & ~FEATURE_SECURITY) == (mask_before & ~FEATURE_SECURITY));
+
+    /* Even a recorded breach plus valid CPU/memory/process cannot classify
+     * while I/O and temperature have no source. */
+    advise(&s, &adv);
+    CHECK(adv.status == AdviceStatus::InsufficientInputs &&
+          adv.missing_mask == FEATURE_NO_SOURCE);
+}
+
 int main()
 {
     /* Live telemetry derives exactly three features. */
@@ -185,6 +471,8 @@ int main()
     CHECK(!advise(&full, &adv) && adv.status == AdviceStatus::InvalidInput);
     CHECK(!advise(nullptr, &adv) && adv.status == AdviceStatus::InvalidInput);
     CHECK(!advise(&full, nullptr));
+
+    security_tests();
 
     if (failures) { printf("%d failure(s)\n", failures); return 1; }
     printf("heart_ai_bridge_test: OK\n");

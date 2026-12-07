@@ -28,6 +28,47 @@ static uint64_t scripted_hook(HeartOSTelemetrySnapshot* out)
     return script_result[i];
 }
 
+/* Scripted GET_HEART_RECORDS seam, independent of the telemetry script. */
+static HeartOSHeartRecord rec_buf[HEARTOS_HEART_RECORD_CAPACITY];
+static size_t rec_filled;
+static int64_t rec_result;
+static unsigned rec_calls;
+static size_t rec_last_capacity;
+
+static int64_t scripted_records_hook(HeartOSHeartRecord* out, size_t capacity)
+{
+    ++rec_calls;
+    rec_last_capacity = capacity;
+    if (rec_result > 0 && (size_t)rec_result <= capacity)
+        memcpy(out, rec_buf, (size_t)rec_result * sizeof(*out));
+    else if (rec_filled)
+        memcpy(out, rec_buf, rec_filled * sizeof(*out));
+    return rec_result;
+}
+
+static HeartOSHeartRecord rec(uint64_t sequence, uint32_t signal)
+{
+    HeartOSHeartRecord r;
+    memset(&r, 0, sizeof(r));
+    r.version = HEARTOS_HEART_RECORD_VERSION;
+    r.size = sizeof(r);
+    r.sequence = sequence;
+    r.previous_state = HEARTOS_STATE_NORMAL;
+    r.signal = signal;
+    r.next_state = HEARTOS_STATE_NORMAL;
+    return r;
+}
+
+/* n records, sequences 1..n, all `signal`; result = n. */
+static void records(size_t n, uint32_t signal)
+{
+    memset(rec_buf, 0, sizeof(rec_buf));
+    for (size_t i = 0; i < n; ++i)
+        rec_buf[i] = rec(i + 1, signal);
+    rec_filled = n;
+    rec_result = (int64_t)n;
+}
+
 static HeartOSTelemetrySnapshot snap(uint64_t pit, uint64_t idle, uint64_t kernel,
                                      uint64_t process, uint64_t free_pages,
                                      uint64_t total, uint64_t procs,
@@ -45,6 +86,9 @@ static HeartOSTelemetrySnapshot snap(uint64_t pit, uint64_t idle, uint64_t kerne
 
 static void reset(void)
 {
+    rec_calls = 0; rec_filled = 0; rec_last_capacity = 0;
+    rec_result = -1;   /* default: record read fails, security unavailable */
+    memset(rec_buf, 0, sizeof(rec_buf));
     script_count = script_next = hook_calls = 0;
     shell_hai_have_baseline = 0;
     memset(&shell_hai_baseline, 0, sizeof(shell_hai_baseline));
@@ -76,6 +120,17 @@ static int never_classified(void)
 int main(void)
 {
     heartos_shell_test_telemetry_hook = scripted_hook;
+    heartos_shell_test_records_hook = NULL;   /* records seam starts unhooked */
+
+    /* An unhooked records seam fails closed (never int 0x80 on a host): the
+     * security feature is unavailable but telemetry features still report. */
+    reset();
+    push(snap(100, 50, 10, 40, 800, 1000, 2, HEARTOS_STATE_NORMAL), 0);
+    CHECK(run("hai") > 0 && has("memory_pressure: 200/1000"));
+    CHECK(has("security_threat: unavailable (Heart records could not be read)"));
+    CHECK(never_classified());
+
+    heartos_shell_test_records_hook = scripted_records_hook;
 
     /* First call: derived memory/process values, CPU honestly unavailable. */
     reset();
@@ -134,6 +189,143 @@ int main(void)
     CHECK(shell_hai_baseline.pit_ticks == 100);
     push(snap(200, 100, 30, 70, 250, 1000, 4, HEARTOS_STATE_NORMAL), 0);
     CHECK(run("hai") > 0 && has("cpu_load: 500/1000"));
+
+    /* ---- Security evidence from GET_HEART_RECORDS ---- */
+    /* Direct breach record: recorded evidence, not an active-threat claim. */
+    reset();
+    records(3, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
+    rec_buf[1] = rec(2, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
+    push(snap(100, 50, 10, 40, 800, 1000, 2, HEARTOS_STATE_NORMAL), 0);
+    CHECK(run("hai") > 0);
+    CHECK(rec_calls == 1 && rec_last_capacity == HEARTOS_HEART_RECORD_CAPACITY);
+    CHECK(has("security_threat: 1000/1000") && has("recorded security-breach evidence"));
+    CHECK(has("not a claim that a threat is active now"));
+    CHECK(has("memory_pressure: 200/1000") && has("process_load: 250/1000"));
+    CHECK(has("io_load: unavailable") && has("temperature_pressure: unavailable"));
+    CHECK(has("classification: unavailable") && has("none were guessed"));
+    CHECK(never_classified() && strlen(out) < HEARTAI_SHELL_REPORT_CAPACITY);
+
+    /* No breach, not full: complete since-boot history, reported as zero. */
+    reset();
+    records(5, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
+    push(snap(100, 50, 10, 40, 800, 1000, 2, HEARTOS_STATE_ALERT), 0);
+    CHECK(run("hai") > 0 && has("security_threat: 0/1000"));
+    CHECK(has("complete since-boot Heart history") && has("not proof that no threat exists"));
+    CHECK(never_classified());
+    /* Empty history is complete too. */
+    reset();
+    rec_result = 0;
+    push(snap(100, 50, 10, 40, 800, 1000, 2, HEARTOS_STATE_NORMAL), 0);
+    CHECK(run("hai") > 0 && has("security_threat: 0/1000"));
+
+    /* Full history without a breach: ambiguous, unavailable, never zero. */
+    reset();
+    records(HEARTOS_HEART_RECORD_CAPACITY, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
+    push(snap(100, 50, 10, 40, 800, 1000, 2, HEARTOS_STATE_NORMAL), 0);
+    CHECK(run("hai") > 0 && has("security_threat: unavailable (Heart history is full"));
+    CHECK(!has("security_threat: 0/1000") && has("memory_pressure: 200/1000"));
+    CHECK(never_classified());
+    /* ... but a breach record in a full window is still evidence. */
+    records(HEARTOS_HEART_RECORD_CAPACITY, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
+    rec_buf[HEARTOS_HEART_RECORD_CAPACITY - 1] =
+        rec(HEARTOS_HEART_RECORD_CAPACITY, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
+    push(snap(200, 100, 30, 70, 250, 1000, 4, HEARTOS_STATE_NORMAL), 0);
+    CHECK(run("hai") > 0 && has("security_threat: 1000/1000") && has("cpu_load: 500/1000"));
+
+    /* Syscall failure: security unavailable, valid telemetry still shown. */
+    reset();
+    rec_result = -14;
+    push(snap(100, 50, 10, 40, 800, 1000, 2, HEARTOS_STATE_NORMAL), 0);
+    CHECK(run("hai") > 0 && has("security_threat: unavailable (Heart records could not be read)"));
+    CHECK(has("memory_pressure: 200/1000") && has("process_load: 250/1000"));
+    CHECK(!has("1000/1000") && never_classified());
+    reset();
+    rec_result = -22;
+    push(snap(100, 50, 10, 40, 800, 1000, 2, HEARTOS_STATE_NORMAL), 0);
+    CHECK(run("hai") > 0 && has("Heart records could not be read"));
+
+    /* Malformed records (also a count above capacity): unavailable. */
+    reset();
+    records(4, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
+    rec_buf[3].reserved = 1;                    /* breach seen first, then bad */
+    push(snap(100, 50, 10, 40, 800, 1000, 2, HEARTOS_STATE_NORMAL), 0);
+    CHECK(run("hai") > 0 && has("security_threat: unavailable (Heart records failed validation)"));
+    CHECK(!has("1000/1000") && has("memory_pressure: 200/1000") && never_classified());
+    reset();
+    records(2, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
+    rec_buf[0].version = HEARTOS_HEART_RECORD_VERSION + 1;
+    push(snap(100, 50, 10, 40, 800, 1000, 2, HEARTOS_STATE_NORMAL), 0);
+    CHECK(run("hai") > 0 && has("failed validation") && !has("1000/1000"));
+    reset();
+    records(2, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
+    rec_result = HEARTOS_HEART_RECORD_CAPACITY + 1;
+    push(snap(100, 50, 10, 40, 800, 1000, 2, HEARTOS_STATE_NORMAL), 0);
+    CHECK(run("hai") > 0 && has("failed validation") && !has("1000/1000"));
+
+    /* Bad ordering: duplicate and decreasing sequences are rejected. */
+    reset();
+    records(3, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
+    rec_buf[2].sequence = rec_buf[1].sequence;
+    push(snap(100, 50, 10, 40, 800, 1000, 2, HEARTOS_STATE_NORMAL), 0);
+    CHECK(run("hai") > 0 && has("failed validation") && !has("1000/1000"));
+    reset();
+    records(3, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
+    rec_buf[0].sequence = 9;
+    push(snap(100, 50, 10, 40, 800, 1000, 2, HEARTOS_STATE_NORMAL), 0);
+    CHECK(run("hai") > 0 && has("failed validation") && !has("1000/1000"));
+
+    /* General Heart state alone never sets the feature, in any state, even
+     * with an unavailable or ambiguous record read. */
+    for (uint32_t state = HEARTOS_STATE_NORMAL; state <= HEARTOS_STATE_RECOVERY; ++state)
+    {
+        reset();
+        rec_result = -1;
+        push(snap(100, 50, 10, 40, 0, 1000, 99, state), 0);
+        CHECK(run("hai") > 0 && !has("security_threat: 1000") &&
+              !has("security_threat: 0/1000") && has("security_threat: unavailable"));
+        reset();
+        records(HEARTOS_HEART_RECORD_CAPACITY, HEARTOS_HEART_SIGNAL_CRITICAL_FAILURE);
+        push(snap(100, 50, 10, 40, 0, 1000, 99, state), 0);
+        CHECK(run("hai") > 0 && has("security_threat: unavailable") && never_classified());
+    }
+
+    /* Invalid telemetry rejects the report before any record is read, and a
+     * telemetry syscall failure never reaches the record read either. */
+    reset();
+    records(2, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
+    HeartOSTelemetrySnapshot invalid = snap(100, 50, 10, 40, 800, 1000, 2, HEARTOS_STATE_NORMAL);
+    invalid.version = HEARTOS_TELEMETRY_VERSION + 1;
+    push(invalid, 0);
+    CHECK(run("hai") > 0 && has("failed validation") && !has("security_threat"));
+    CHECK(!has("1000/1000") && shell_hai_have_baseline == 0);
+    reset();
+    records(2, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
+    push(snap(100, 50, 10, 40, 800, 1000, 2, HEARTOS_STATE_NORMAL), (uint64_t)-14);
+    CHECK(run("hai") > 0 && has("could not be read") && rec_calls == 0 &&
+          !has("security_threat"));
+
+    /* A record problem does not discard or poison the CPU baseline. */
+    reset();
+    rec_result = -14;
+    push(snap(100, 50, 10, 40, 800, 1000, 2, HEARTOS_STATE_NORMAL), 0);
+    CHECK(run("hai") > 0 && shell_hai_have_baseline == 1);
+    records(1, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
+    push(snap(200, 100, 30, 70, 250, 1000, 4, HEARTOS_STATE_NORMAL), 0);
+    CHECK(run("hai") > 0 && has("cpu_load: 500/1000") && has("security_threat: 1000/1000"));
+    CHECK(rec_calls == 2);   /* exactly one record read per hai run */
+
+    /* The record seam is read-only: the scripted hook sees a zeroed buffer
+     * of exactly the documented capacity and nothing else runs. `hai` rejects
+     * arguments before reading records. */
+    reset();
+    CHECK(run("hai now") > 0 && has("Usage: hai") && hook_calls == 0 && rec_calls == 0);
+
+    /* An empty or unhooked seam never fabricates a value. */
+    reset();
+    heartos_shell_test_records_hook = NULL;
+    push(snap(100, 50, 10, 40, 800, 1000, 2, HEARTOS_STATE_NORMAL), 0);
+    CHECK(run("hai") > 0 && has("security_threat: unavailable") && never_classified());
+    heartos_shell_test_records_hook = scripted_records_hook;
 
     /* Syscall failure: nothing is reported or invented. */
     reset();
