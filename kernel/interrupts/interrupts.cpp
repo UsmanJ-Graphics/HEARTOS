@@ -514,7 +514,10 @@ extern "C" uint64_t __attribute__((sysv_abi))
         Scheduler::record_current_user_exit(
             Process::USER_FAULT_EXIT_CODE))
     {
-        Serial::write("\n[USER FAULT] ring-3 exception; terminating process\n");
+        if (Process::current_expects_user_fault_self_test())
+            Serial::write("\n[USER FAULT] expected kernel self-test fault; terminating test process\n");
+        else
+            Serial::write("\n[USER FAULT] ring-3 exception; terminating process\n");
         Serial::write("pid=");
         serial_hex(Scheduler::current_process_id());
         Serial::write(" vector=");

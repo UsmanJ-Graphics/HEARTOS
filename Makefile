@@ -37,7 +37,7 @@ UEFI_USB_IMAGE:=$(BUILD)/heartos-uefi-usb.img
 AHCI_TEST_DISK:=$(BUILD)/heartos-ahci-test.img
 AHCI_LAUNCHER_DISK:=$(BUILD)/heartos-launcher-test.img
 
-.PHONY: all bios uefi usb-image run run-vga run-uefi run-uefi-existing-test-disk require-existing-test-disk clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-pe64 test-winapi-compat test-vfs-seek test-memory test-nx-permissions test-virtual-memory test-shell-path test-shell-hai check-shell-hai-production test-shell-config test-shell-config-persist test-elf64-disk test-valve-manager test-heart-state-machine test-heart-instincts test-heart-ai test-heart-ai-bridge heart-ai-bridge-freestanding test-heart-ai-training train-heart-ai test-cpu-accounting test-gui-transition test-reproducible-fixtures
+.PHONY: all bios uefi usb-image run run-vga run-uefi run-uefi-existing-test-disk require-existing-test-disk clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-pe64 test-winapi-compat test-vfs-seek test-memory test-nx-permissions test-user-process-policy test-virtual-memory test-shell-path test-shell-hai check-shell-hai-production test-shell-config test-shell-config-persist test-elf64-disk test-valve-manager test-heart-state-machine test-heart-instincts test-heart-ai test-heart-ai-bridge heart-ai-bridge-freestanding test-heart-ai-training train-heart-ai test-cpu-accounting test-gui-transition test-reproducible-fixtures
 
 all: bios uefi
 
@@ -158,7 +158,7 @@ $(BUILD)/mouse.o: kernel/drivers/mouse.cpp kernel/drivers/mouse.hpp kernel/drive
 $(BUILD)/scheduler.o: kernel/process/scheduler.cpp kernel/process/scheduler.hpp kernel/memory/heap.hpp kernel/memory/virtual.hpp kernel/cpu/segments.hpp kernel/interrupts/interrupts.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/process.o: kernel/process/process.cpp kernel/process/process.hpp kernel/process/scheduler.hpp kernel/memory/virtual.hpp kernel/memory/physical.hpp kernel/cpu/user_mode.hpp kernel/interrupts/interrupts.hpp kernel/syscall/syscall.hpp kernel/core/logger.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp kernel/security/capabilities.hpp include/heartos_ipc.h include/heartos_syscall.h | $(BUILD)
+$(BUILD)/process.o: kernel/process/process.cpp kernel/process/process.hpp kernel/process/user_process_policy.hpp kernel/process/scheduler.hpp kernel/memory/virtual.hpp kernel/memory/physical.hpp kernel/cpu/user_mode.hpp kernel/interrupts/interrupts.hpp kernel/syscall/syscall.hpp kernel/core/logger.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp kernel/security/capabilities.hpp include/heartos_ipc.h include/heartos_syscall.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/elf64.o: kernel/process/elf64.cpp kernel/process/elf64.hpp kernel/memory/user_permissions.hpp | $(BUILD)
@@ -351,6 +351,12 @@ $(BUILD)/nx_permissions_host_test: tests/nx_permissions_host_test.cpp kernel/mem
 test-nx-permissions: $(BUILD)/nx_permissions_host_test
 	$(BUILD)/nx_permissions_host_test
 
+$(BUILD)/user_process_policy_host_test: tests/user_process_policy_host_test.cpp kernel/process/user_process_policy.hpp kernel/security/capabilities.hpp include/heartos_syscall.h | $(BUILD)
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. $< -o $@
+
+test-user-process-policy: $(BUILD)/user_process_policy_host_test
+	$(BUILD)/user_process_policy_host_test
+
 # Runs the real kernel/memory/virtual.cpp page-table code on simulated RAM; the
 # hardware-only operations (CR3, INVLPG, CPUID, EFER) are host test hooks.
 $(BUILD)/virtual_memory_host_test: tests/virtual_memory_host_test.cpp kernel/memory/virtual.cpp kernel/memory/virtual.hpp kernel/memory/physical.cpp kernel/memory/physical.hpp kernel/memory/critical_section.hpp kernel/memory/phys_access.hpp kernel/memory/nx.hpp kernel/memory/user_permissions.hpp | $(BUILD)
@@ -449,6 +455,7 @@ test:
 	$(MAKE) test-vfs-seek
 	$(MAKE) test-memory
 	$(MAKE) test-nx-permissions
+	$(MAKE) test-user-process-policy
 	$(MAKE) test-virtual-memory
 	$(MAKE) test-shell-path
 	$(MAKE) test-shell-hai

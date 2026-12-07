@@ -85,8 +85,17 @@ the excluded vectors still print a diagnostic and halt. The startup self-test
 runs three faulting programs (`ud2`, a null store, and ring-3 `cli`) and checks
 the exit status, reaping, active root, and page counts. `Hrun` and the shell do
 print `Program stopped after a CPU fault. See the serial log for details.` for
-status `-126`. This is a single-CPU
-change: it does not add SMP safety, orphan reparenting, or release of a mutex
+status `-126`. The three startup fault programs are created with
+`UserProcessKind::FaultSelfTest`, an explicit per-process marker that is set
+only by the kernel's self-test code. The marker only changes diagnostics: those
+processes keep no capabilities and stay untrusted, so PROTECT can still
+terminate them. For a marked process the serial record reads `[USER FAULT]
+expected kernel self-test fault; terminating test process` and the exit is
+logged as info, so these expected events do not add to the runtime warning
+count. A fault in any other process still logs the original `[USER FAULT]` line
+and a warning, and PROTECT termination is always a warning. The policy lives in
+`user_process_policy.hpp` and is checked by `make test-user-process-policy`.
+This is a single-CPU change: it does not add SMP safety, orphan reparenting, or release of a mutex
 held by an exiting thread.
 
 The PE32+ loader validates bounded AMD64 executable headers, sections, imports,

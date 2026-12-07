@@ -45,6 +45,7 @@ namespace
         void* argument;
         bool user_mode;
         bool untrusted_application;
+        bool expected_fault_self_test;
         Security::CapabilitySet capabilities;
         uint64_t cpu_ticks;
         uint64_t user_entry;
@@ -261,6 +262,7 @@ namespace
         process->argument = nullptr;
         process->user_mode = false;
         process->untrusted_application = false;
+        process->expected_fault_self_test = false;
         process->capabilities = Security::NO_CAPABILITIES;
         process->cpu_ticks = 0;
         process->user_entry = 0;
@@ -313,10 +315,22 @@ namespace
                                  process->user_stack_top);
             int32_t user_exit_code = -1;
             Scheduler::current_user_exit_code(&user_exit_code);
-            if (user_exit_code == Process::PROTECT_TERMINATION_EXIT_CODE)
+            switch (Process::classify_user_exit(
+                        user_exit_code, process->expected_fault_self_test))
+            {
+            case Process::ExitDiagnostic::ProtectTerminationWarning:
                 Log::warn("Heart PROTECT terminated a running user application.");
-            else if (user_exit_code == Process::USER_FAULT_EXIT_CODE)
+                break;
+            case Process::ExitDiagnostic::UserFaultWarning:
                 Log::warn("A ring-3 CPU fault terminated a user process.");
+                break;
+            case Process::ExitDiagnostic::ExpectedSelfTestFault:
+                /* Expected startup self-test: serial evidence, no warning. */
+                Log::info("Expected ring-3 fault self-test process terminated.");
+                break;
+            case Process::ExitDiagnostic::None:
+                break;
+            }
             close_process_files(process);
             const uint64_t flags = save_and_disable_interrupts();
             process->exit_code = user_exit_code;
@@ -660,7 +674,7 @@ namespace
             Process::create_user_process(
                 &space, USER_CODE_ADDRESS,
                 USER_STACK_ADDRESS + Memory::Virtual::PAGE_SIZE,
-                &process_id, Process::UserProcessKind::Application);
+                &process_id, Process::UserProcessKind::FaultSelfTest);
         int32_t exit_code = 0;
         const bool waited = created &&
             Process::wait_for_process(process_id, &exit_code);
@@ -901,8 +915,7 @@ namespace Process
         if (!process_table_initialized || !address_space ||
             !address_space->root_physical_address || !process_id ||
             user_stack_top == 0 ||
-            (kind != UserProcessKind::InteractiveShell &&
-             kind != UserProcessKind::Application))
+            !user_process_kind_valid(kind))
         {
             Log::error("User process creation rejected invalid state or arguments.");
             return false;
@@ -947,10 +960,10 @@ namespace Process
         process->state = State::Starting;
         process->address_space_root = address_space->root_physical_address;
         process->user_mode = true;
-        process->untrusted_application = kind == UserProcessKind::Application;
-        process->capabilities = kind == UserProcessKind::InteractiveShell
-            ? Security::INTERACTIVE_SHELL_CAPABILITIES
-            : Security::NO_CAPABILITIES;
+        process->untrusted_application = user_process_kind_untrusted(kind);
+        process->expected_fault_self_test =
+            user_process_kind_expects_fault(kind);
+        process->capabilities = user_process_kind_capabilities(kind);
         process->user_entry = user_entry;
         process->user_stack_top = user_stack_top;
 
@@ -990,6 +1003,21 @@ namespace Process
     bool current_is_untrusted_application()
     {
         return is_untrusted_application(Scheduler::current_process_id());
+    }
+
+    bool current_expects_user_fault_self_test()
+    {
+        const uint64_t process_id = Scheduler::current_process_id();
+        if (!process_table_initialized || !process_id)
+            return false;
+
+        const uint64_t flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(process_id);
+        const bool expected = process && process->user_mode &&
+                              process->expected_fault_self_test &&
+                              process->state != State::Exited;
+        restore_interrupts(flags);
+        return expected;
     }
 
     bool get_capabilities(uint64_t process_id,

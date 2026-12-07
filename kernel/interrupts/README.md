@@ -3,7 +3,9 @@
 The kernel installs its own 256-entry IDT after initializing COM1. CPU
 exceptions 0-31 have dedicated stubs that normalize the stack frame and report
 the vector, error code, RIP, CS, and RFLAGS over serial. Page faults also report
-CR2. The 8259 PIC is remapped to vectors 32-47, and PIT channel 0 can deliver a
+CR2. A ring-3 fault from a kernel startup self-test process reports that it is an
+expected self-test fault; faults from other processes keep the original text.
+The 8259 PIC is remapped to vectors 32-47, and PIT channel 0 can deliver a
 100 Hz timer interrupt on vector 32. Its initial handler only increments a
 tick counter and acknowledges the PIC; task scheduling and APIC routing remain
 future work. IRQ1 can deliver PS/2 keyboard scancodes into a small ring buffer;

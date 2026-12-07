@@ -6,6 +6,7 @@
 #include "../../include/heartos_syscall.h"
 #include "../filesystem/vfs.hpp"
 #include "../security/capabilities.hpp"
+#include "user_process_policy.hpp"
 
 namespace IPC { using Message = HeartOSIPCMessage; }
 
@@ -27,12 +28,6 @@ namespace Process
         Running,
         Blocked,
         Exited
-    };
-
-    enum class UserProcessKind : uint8_t
-    {
-        InteractiveShell,
-        Application
     };
 
     using Entry = int32_t (*)(void* argument);
@@ -58,6 +53,9 @@ namespace Process
                              uint64_t* process_id, UserProcessKind kind);
     bool is_untrusted_application(uint64_t process_id);
     bool current_is_untrusted_application();
+    /* True only for the current process when it was created as a startup
+       self-test that is expected to fault in ring 3. */
+    bool current_expects_user_fault_self_test();
     bool get_capabilities(uint64_t process_id,
                           Security::CapabilitySet* capabilities);
     bool wait_for_process(uint64_t process_id, int32_t* exit_code = nullptr);
