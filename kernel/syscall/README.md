@@ -96,6 +96,12 @@ the existing guarded test-disk overwrite syscall and its capability,
 ValveManager confirmation, and disposable-disk restrictions. These commands do
 not authenticate a user or change capabilities, and no syscall for account
 identity was added.
+`GUARDED_FAT32_OVERWRITE` validates its path and checks that the whole data
+buffer is readable in the caller's address space (`user_range_readable`) before
+the ValveManager confirmation prompt, so a malformed pointer returns `-14`
+(`EFAULT`) without asking the operator to approve anything. The bytes are still
+copied, and re-validated, after approval. Other user-pointer syscalls already
+validated or copied their buffers before side effects.
 `OPEN_FILE` (number `7`) takes a NUL-terminated absolute path in `RDI` and open
 flags in `RSI`, returning a process-local descriptor in `RAX`. The flags are
 `HEARTOS_FILE_OPEN_READ`, `HEARTOS_FILE_OPEN_WRITE`,

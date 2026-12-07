@@ -720,6 +720,14 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
             number = EFAULT_VALUE;
             return 0;
         }
+        /* Reject an unreadable data buffer before asking the operator to
+           confirm; the bytes are still copied (and re-validated) below. */
+        if (!Memory::Virtual::user_range_readable(
+                argument2, static_cast<size_t>(argument3)))
+        {
+            number = EFAULT_VALUE;
+            return 0;
+        }
         if (!ValveManager::authorize(ValveManager::Action::WriteTestDisk,
                                      "overwrite a test-disk file"))
         {

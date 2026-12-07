@@ -645,6 +645,30 @@ namespace Memory
             return true;
         }
 
+        bool user_range_readable(uint64_t source, size_t length)
+        {
+            Memory::IrqSpinLockGuard lock_guard(page_table_lock);
+            if (length == 0)
+                return true;
+            if (!paging_initialized || source > UINT64_MAX - (length - 1))
+                return false;
+
+            const uint64_t active_root = current_cr3();
+            const uint64_t final_page =
+                (source + length - 1) & ~(PAGE_SIZE - 1);
+            uint64_t page_address = source & ~(PAGE_SIZE - 1);
+            for (;;)
+            {
+                if (!translate_user_root_with_permissions(
+                        active_root, page_address, nullptr, false))
+                    return false;
+                if (page_address == final_page)
+                    break;
+                page_address += PAGE_SIZE;
+            }
+            return true;
+        }
+
         bool copy_to_user(uint64_t destination, const void* source,
                           size_t length)
         {

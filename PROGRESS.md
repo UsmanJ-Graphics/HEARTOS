@@ -131,6 +131,17 @@ zero. During that work, a KERNEL32 stub overlap was found and fixed: the
 `WriteFile` thunk had overlapped `GetLastError` and changed its `int 0x80`
 instruction. Host tests now check the syscall bytes remain intact.
 
+A syscall user-pointer audit found one ordering defect: `GUARDED_FAT32_OVERWRITE`
+asked for ValveManager confirmation before it checked the data buffer, so a bad
+pointer could still produce a prompt. It now checks the buffer first through a
+new validation-only `Memory::Virtual::user_range_readable`, which the real
+`virtual.cpp` host test covers. The changed kernel compiled and booted in QEMU
+with zero recorded boot errors, and the existing scheduled syscall/IPC
+fault-injection self-test passed. That boot did not invoke
+`GUARDED_FAT32_OVERWRITE` with an invalid ring-3 buffer, so the confirmation-order
+behavior still needs a targeted QEMU probe. Host tests do not execute the
+syscall dispatcher.
+
 The relocation-aware runtime path compiles and the PE host test validates
 DIR64 fixups, but a QEMU fixture with a nonpreferred load base has not yet
 exercised that runtime branch.

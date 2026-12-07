@@ -703,6 +703,29 @@ static void test_user_permissions_wx_and_page_table_validation()
     CHECK(!V::user_range_writable(0x10000, 8));                 // kernel identity map
     CHECK(!V::user_range_writable(0x8000000000ULL, 8));         // outside the user window
 
+    // user_range_readable uses the same page walk without the write bit, so it
+    // accepts exactly the ranges copy_from_user may read, and nothing else.
+    CHECK(V::user_range_readable(VA_USER, 0));                   // empty range
+    CHECK(V::user_range_readable(VA_USER, PAGE));
+    CHECK(V::user_range_readable(VA_USER + 0xFF0, 0x20));        // RW -> RW
+    CHECK(V::user_range_readable(VA_USER + 0x1FF0, 0x20));       // RW -> RX: readable
+    CHECK(V::user_range_readable(VA_USER + 2 * PAGE, 1));        // RX
+    CHECK(V::user_range_readable(VA_USER + 3 * PAGE, PAGE));     // R
+    CHECK(V::user_range_readable(VA_USER, 5 * PAGE));            // pages 0..4 all mapped
+    CHECK(!V::user_range_readable(VA_USER, 5 * PAGE + 1));       // one byte into unmapped page 5
+    CHECK(!V::user_range_readable(VA_USER + 4 * PAGE + 0xFF0, 0x20));   // runs into unmapped
+    CHECK(!V::user_range_readable(VA_USER + 5 * PAGE, 1));       // unmapped
+    CHECK(!V::user_range_readable(UINT64_MAX - 0x10, 0x100));    // wraps
+    CHECK(!V::user_range_readable(UINT64_MAX, 2));               // wraps by one byte
+    CHECK(!V::user_range_readable(0, 1));                        // null
+    CHECK(!V::user_range_readable(0x10000, 8));                  // kernel identity map
+    CHECK(!V::user_range_readable(0x8000000000ULL, 8));          // outside the user window
+    // Readable must be a superset of writable on the same range.
+    CHECK(V::user_range_readable(VA_USER + 4 * PAGE, PAGE) &&
+          V::user_range_writable(VA_USER + 4 * PAGE, PAGE));
+    CHECK(V::user_range_readable(VA_USER + 3 * PAGE, 1) &&
+          !V::user_range_writable(VA_USER + 3 * PAGE, 1));       // read-only page
+
     // copy_to_user/copy_from_user: only rejected paths, which stop during
     // validation and never touch the (fake) user addresses.
     uint8_t scratch[16] = {};
@@ -720,6 +743,7 @@ static void test_user_permissions_wx_and_page_table_validation()
     const V::AddressSpace original{k.root};
     CHECK(V::activate_address_space(&original));
     CHECK(!V::user_range_writable(VA_USER, 1));
+    CHECK(!V::user_range_readable(VA_USER, 1));                 // kernel root active again
     CHECK(!V::unmap_user_page(&s, VA_USER + 5 * PAGE));         // never mapped
     CHECK(!V::unmap_user_page(&s, VA_USER + 0x100000));         // tables absent for that PT
     for (unsigned i = 0; i < 5; ++i)

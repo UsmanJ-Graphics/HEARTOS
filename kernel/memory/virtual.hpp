@@ -29,6 +29,9 @@ namespace Memory
         bool copy_to_user(uint64_t destination, const void* source,
                           size_t length);
         bool user_range_writable(uint64_t destination, size_t length);
+        /* Validation only: true when copy_from_user would pass the page-table
+           checks for this range in the active address space. */
+        bool user_range_readable(uint64_t source, size_t length);
 
         /* Clone the kernel mappings into a private page-table root. */
         bool create_address_space(AddressSpace* address_space);
