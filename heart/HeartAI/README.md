@@ -26,11 +26,16 @@ cpu_load,memory_pressure,process_load,io_load,temperature_pressure,security_thre
 
 Each feature is an integer from 0 to 1000. Labels are `NORMAL`, `HIGH_LOAD`,
 `MEMORY_PRESSURE`, `ANOMALY`, and `CRITICAL`; provide at least two rows for
-each label so each one appears in both the training and validation splits. The
-tool does not generate or infer labels. Its deterministic stratified split
-reserves 20% for validation by default, trains the same 6-input/5-hidden/5-class
-network, prints validation accuracy and a confusion matrix, then quantizes and
-exports a C++ header.
+each label so each one appears in the training, validation, and test splits
+(at least three per label; fewer is rejected). The tool does not generate or
+infer labels. Its deterministic, seeded stratified split reserves 20% for
+validation (`--validation-fraction`) and 20% for a held-out test set
+(`--test-fraction`); the two fractions must each be in (0, 0.5) and sum to at
+most 0.5. The partitions are disjoint and every label appears in each. It trains
+the same 6-input/5-hidden/5-class network on the training split, prints
+validation and test accuracy with confusion matrices, then quantizes and exports
+a C++ header. The test split is reported only: it is evaluated once after
+training and never drives export or tuning.
 
 In Ubuntu, train and export with:
 
@@ -41,7 +46,10 @@ make HEARTAI_DATA=path/to/labeled.csv train-heart-ai
 The output is `heart/HeartAI/trained_model.hpp`; the C++ classifier uses it
 when present, otherwise it falls back to the hand-authored starter weights.
 For an explicit validation gate, run the script directly with
-`--min-validation-accuracy 0.80`. Inspect the dataset and validation results
+`--min-validation-accuracy 0.80`; the gate uses validation accuracy only, not
+the test split. Small datasets give very noisy test numbers, and a test result
+is evidence about that dataset only, not proof the labels or model are valid for
+real systems. Inspect the dataset and validation results
 before using or committing generated weights. This model classifies OS health
 and security features; it is not a model of human cardiac physiology. Trusted
 security-event sources, real hardware signals, suitable labels, and connecting
