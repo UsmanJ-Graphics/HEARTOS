@@ -102,6 +102,20 @@ the ValveManager confirmation prompt, so a malformed pointer returns `-14`
 (`EFAULT`) without asking the operator to approve anything. The bytes are still
 copied, and re-validated, after approval. Other user-pointer syscalls already
 validated or copied their buffers before side effects.
+The disposable `BADWRITE.ELF` fixture (`make test-overwrite-pointer-probe`,
+disk file `/BADWRITE.ELF`) calls `GUARDED_FAT32_OVERWRITE` (number `15`) with a
+valid path, a valid nonzero length, and a canonical but unmapped user data
+pointer, and exits `0` only when the result is exactly `-14`. It exits `2` if
+the call returns `-13` (the buffer check did not run first) and `1` for any
+other result. Host tests parse the generated ELF, emulate its instructions with
+fake syscall results, and check the arguments and exit codes; they do not run
+ring-3 code or `heartos_syscall_dispatch`, so only QEMU
+(`hrun BADWRITE.ELF`, approving the normal program-launch prompt) exercises the
+real dispatcher. An `hrun`-launched ELF has no capabilities, so it can never
+receive an overwrite confirmation prompt: the probe shows that an invalid buffer
+returns `-14` rather than reaching authorization (`-13`) and that the kernel
+survives it. It cannot show the order relative to the operator prompt, which
+would need a caller holding `MUTATE_TEST_DISK`.
 `OPEN_FILE` (number `7`) takes a NUL-terminated absolute path in `RDI` and open
 flags in `RSI`, returning a process-local descriptor in `RAX`. The flags are
 `HEARTOS_FILE_OPEN_READ`, `HEARTOS_FILE_OPEN_WRITE`,

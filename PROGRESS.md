@@ -333,6 +333,17 @@ injection or kernel bugs remain future work.
 
 The `CAPTEST.ELF` fixture now also checks that `GET_CAPABILITIES` returns an exactly zero mask before the guarded-create denial check (success exit code is now 0). Host coverage (`make test-capability-probe`) inspects the generated ELF bytes with a small instruction-subset emulator; it does not run ring-3 code. QEMU execution of `hrun CAPTEST.ELF` is still pending, and Phase 10 is not complete.
 
+A second disposable fixture, `BADWRITE.ELF`, probes the `GUARDED_FAT32_OVERWRITE`
+validation order: valid path and length, unmapped user data pointer, success
+(exit 0) only on exactly `-14`. `make test-overwrite-pointer-probe` checks the
+generated ELF bytes with an instruction-subset emulator, the syscall arguments,
+return handling, exit codes, and its FAT32 placement on the launcher disk. Host
+emulation does not execute the kernel; QEMU (`hrun BADWRITE.ELF`) is still
+needed to exercise the real dispatcher and has not been run for this fixture. An
+`hrun`-launched app lacks `MUTATE_TEST_DISK`, so this probe cannot show the
+order relative to the operator confirmation prompt, only that a bad buffer
+returns `-14` before authorization. Phase 10 is not complete.
+
 ## Earlier milestone: Heart state machine
 
 Added a deterministic four-state transition engine and made ValveManager use

@@ -54,7 +54,7 @@ int main(int argc, char** argv)
 
     char root_names[128]{};
     constexpr char expected_root_names[] =
-        "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0";
+        "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0";
     const int64_t root_bytes = VFS::list_root(root_names, sizeof(root_names));
     if (root_bytes != static_cast<int64_t>(sizeof(expected_root_names) - 1))
     {
@@ -101,6 +101,22 @@ int main(int argc, char** argv)
         probe_plan.segment_count != 1)
     {
         std::cerr << "PROBE.ELF failed static ELF64 inspection\n";
+        return 1;
+    }
+
+    image_size = 0;
+    if (VFS::load_file("/BADWRITE.ELF", image, sizeof(image), &image_size) !=
+            VFS::FileLoadResult::Loaded)
+    {
+        std::cerr << "VFS did not load BADWRITE.ELF\n";
+        return 1;
+    }
+    Process::ELF64::ImagePlan badwrite_plan{};
+    if (!Process::ELF64::inspect(image, image_size, &badwrite_plan) ||
+        badwrite_plan.entry < Process::ELF64::USER_IMAGE_BASE ||
+        badwrite_plan.segment_count != 1)
+    {
+        std::cerr << "BADWRITE.ELF failed static ELF64 inspection\n";
         return 1;
     }
 

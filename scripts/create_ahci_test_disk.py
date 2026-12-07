@@ -98,9 +98,9 @@ def make_long_name_entries(name: str, short_name: bytes):
 
 
 def main() -> None:
-    if len(sys.argv) not in (2, 3, 4, 5, 6, 7):
+    if len(sys.argv) not in (2, 3, 4, 5, 6, 7, 8):
         raise SystemExit(
-            f"usage: {sys.argv[0]} OUTPUT.img [HELLO.ELF [PROBE.ELF [CAPABILITY.ELF [HELLO.EXE [MEMTEST.EXE]]]]]"
+            f"usage: {sys.argv[0]} OUTPUT.img [HELLO.ELF [PROBE.ELF [CAPABILITY.ELF [HELLO.EXE [MEMTEST.EXE [BADWRITE.ELF]]]]]]"
         )
 
     image_path = pathlib.Path(sys.argv[1])
@@ -110,9 +110,11 @@ def main() -> None:
     if len(sys.argv) >= 6:
         capability_elf = pathlib.Path(sys.argv[4]).read_bytes()
     hello_pe = pathlib.Path(sys.argv[5]).read_bytes() if len(sys.argv) >= 6 else None
-    memory_pe = pathlib.Path(sys.argv[6]).read_bytes() if len(sys.argv) == 7 else None
+    memory_pe = pathlib.Path(sys.argv[6]).read_bytes() if len(sys.argv) >= 7 else None
+    badwrite_elf = pathlib.Path(sys.argv[7]).read_bytes() if len(sys.argv) == 8 else None
     for name, elf in (("HELLO.ELF", hello_elf), ("PROBE.ELF", probe_elf),
-                      ("CAPABILITY.ELF", capability_elf)):
+                      ("CAPABILITY.ELF", capability_elf),
+                      ("BADWRITE.ELF", badwrite_elf)):
         if elf is not None and (not elf or len(elf) > SECTOR_SIZE):
             raise SystemExit(f"{name} must fit within one 512-byte FAT32 cluster")
     if hello_pe is not None and (not hello_pe or len(hello_pe) > 4096):
@@ -128,6 +130,8 @@ def main() -> None:
         (len(memory_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE
         if memory_pe is not None else 0
     )
+    # BADWRITE.ELF (one cluster) follows the last PE fixture cluster.
+    badwrite_first_cluster = memory_pe_first_cluster + memory_pe_cluster_count
     image_path.parent.mkdir(parents=True, exist_ok=True)
 
     entries = bytearray(ENTRY_COUNT * ENTRY_SIZE)
@@ -216,6 +220,8 @@ def main() -> None:
         for index in range(memory_pe_cluster_count):
             next_cluster = memory_pe_first_cluster + index + 1 if index + 1 < memory_pe_cluster_count else 0x0FFFFFFF
             struct.pack_into("<I", fat, (memory_pe_first_cluster + index) * 4, next_cluster)
+    if badwrite_elf is not None:
+        struct.pack_into("<I", fat, badwrite_first_cluster * 4, 0x0FFFFFFF)
 
     root_directory = bytearray(SECTOR_SIZE)
     root_directory[0:32] = make_directory_entry(
@@ -244,6 +250,10 @@ def main() -> None:
     if memory_pe is not None:
         root_directory[224:256] = make_directory_entry(
             b"MEMTEST EXE", 0x20, memory_pe_first_cluster, len(memory_pe)
+        )
+    if badwrite_elf is not None:
+        root_directory[256:288] = make_directory_entry(
+            b"BADWRITEELF", 0x20, badwrite_first_cluster, len(badwrite_elf)
         )
 
     docs_directory = bytearray(SECTOR_SIZE)
@@ -326,6 +336,9 @@ def main() -> None:
         if memory_pe is not None:
             image.seek((first_data_lba + memory_pe_first_cluster - 2) * SECTOR_SIZE)
             image.write(memory_pe)
+        if badwrite_elf is not None:
+            image.seek((first_data_lba + badwrite_first_cluster - 2) * SECTOR_SIZE)
+            image.write(badwrite_elf)
         image.seek((first_data_lba + 3) * SECTOR_SIZE)
         image.write(docs_directory)
         image.seek((first_data_lba + 4) * SECTOR_SIZE)
@@ -350,6 +363,8 @@ def main() -> None:
         suffix += " and HELLO.EXE Win64 launcher fixture"
     if memory_pe is not None:
         suffix += " and MEMTEST.EXE Win64 memory API fixture"
+    if badwrite_elf is not None:
+        suffix += " and BADWRITE.ELF invalid overwrite-pointer fixture"
     print(f"Created {image_path} with FAT32 read/write fixtures{suffix}.")
 
 
