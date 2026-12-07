@@ -35,6 +35,20 @@ Unicorn or third-party packages. The freestanding `desktop.c` compiles warning
 free against stub headers, but the transitions have not been observed in QEMU,
 so that acceptance item stays open.
 
+A Phase 8 audit of every open, minimize, and close call site in `desktop.c` found
+the timing wiring sound (every site sets a full redraw, the clock starts after
+the first drawn frame, and every wakeup advances the helper). It fixed two small
+defects. The border was painted after the dock, so the Monitor window's lower
+edge, which extends under the dock band, drew a border stripe over the dock; the
+border is now painted first and the dock repainted after each phase change.
+The small-display Monitor fallback (`heart_monitor_run`) did not cancel an
+in-flight transition as Settings does, so a stale border frame could flash on
+return; it now cancels first. No change was needed to `transition.h`. The host
+test already covers its timing and geometry, and no gap was found. The
+freestanding `desktop.c` compiles against stub headers with the repository's
+user flags, and the transitions are still not observed in QEMU, so Phase 8
+stays open until that visual acceptance is recorded.
+
 ## Windows executable compatibility increment
 
 ## Compact roadmap checkpoint: Phases 3–7

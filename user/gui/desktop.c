@@ -1162,10 +1162,13 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                 draw_terminal_window(&desktop_terminal, &terminal_window, 1);
             if (monitor_window.visible && focus == 2)
                 draw_monitor_window(&monitor_window, monitor_tab, 1);
+            /* Border first, dock last: the dock sits above the windows (the
+             * Monitor window's lower edge extends under it), so a border
+             * must not be painted over the dock. */
+            draw_window_transition(display, &window_transition);
             draw_desktop_dock(display, focus, dock_pulse_phase,
                               desktop_motion_enabled &&
                                   dock_pulse_remaining != 0);
-            draw_window_transition(display, &window_transition);
             (void)HeartGui_set_pointer(*pointer_x, *pointer_y,
                                        *pointer_buttons);
             redraw = 0;
@@ -1178,10 +1181,13 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
              * the entire desktop framebuffer for every character. */
             draw_terminal_window(&desktop_terminal, &terminal_window,
                                 focus == 3);
+            /* Border first, dock last: the dock sits above the windows (the
+             * Monitor window's lower edge extends under it), so a border
+             * must not be painted over the dock. */
+            draw_window_transition(display, &window_transition);
             draw_desktop_dock(display, focus, dock_pulse_phase,
                               desktop_motion_enabled &&
                                   dock_pulse_remaining != 0);
-            draw_window_transition(display, &window_transition);
             (void)HeartGui_set_pointer(*pointer_x, *pointer_y,
                                        *pointer_buttons);
             redraw_terminal_only = 0;
@@ -1227,6 +1233,9 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                      WINDOW_TRANSITION_EVENT_PHASE_CHANGED)
             {
                 draw_window_transition(display, &window_transition);
+                draw_desktop_dock(display, focus, dock_pulse_phase,
+                                  desktop_motion_enabled &&
+                                      dock_pulse_remaining != 0);
                 (void)HeartGui_set_pointer(*pointer_x, *pointer_y,
                                            *pointer_buttons);
             }
@@ -1337,6 +1346,7 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                 }
                 else
                 {
+                    window_transition_cancel(&window_transition);
                     heart_monitor_run();
                     focus = 0;
                 }
@@ -1740,6 +1750,7 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                             }
                             else
                             {
+                                window_transition_cancel(&window_transition);
                                 heart_monitor_run();
                                 focus = 0;
                             }

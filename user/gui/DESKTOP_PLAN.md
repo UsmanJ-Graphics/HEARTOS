@@ -67,7 +67,9 @@ those limits clear.
    PIT ticks on every event-loop wakeup, so held keys cannot freeze the border
    and slow redraws cannot stretch it. The clock starts when the first frame is
    drawn, border strips are clipped to the display, and Settings cancels an
-   in-flight transition. The final full redraw erases the border. The dock-motion
+   in-flight transition (as does the small-display Monitor fallback). The border
+   is painted before the dock, which sits above windows, so it never covers the
+   dock. The final full redraw erases the border. The dock-motion
    toggle does not yet gate window transitions. Host timing and geometry checks
    run with `make test-gui-transition`. QEMU verification of these latest
    settings and transition changes remains; broader visual refinement is next.

@@ -22,7 +22,8 @@ path/argument parsing, and Htree child-path construction on the host.
 `make test-gui-transition` checks the desktop's 120 ms window-border transition
 timing against elapsed PIT ticks and verifies clipped, non-overlapping border
 geometry at screen edges and for small or degenerate windows. It tests the
-transition state logic only; the visual effect still needs QEMU verification.
+transition state logic only. It does not exercise `desktop.c` (call sites, draw
+order, or redraw), so the visual effect still needs QEMU verification.
 
 `make test-filesystem` builds a host test, generates the disposable GPT/FAT32
 image, then checks case-insensitive nested file reads, root and subdirectory
