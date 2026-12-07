@@ -1,6 +1,6 @@
 # HeartOS Progress Report
 
-**Reviewed:** 2026-12-05
+**Reviewed:** 2026-12-08
 
 **Current work:** Compact roadmap review through Phase 7; Phase 17 work is preserved while earlier phases are closed out.
 
@@ -16,12 +16,16 @@ Escape navigation. The Terminal integration uncovered an unmapped BSS page in
 the embedded shell image; the linker now includes its zero-fill extent and
 shell pages are mapped writable for its globals.
 
+The user has confirmed that the 120 ms window-border transitions and HeartMonitor
+display work correctly in QEMU. All compact Phase 8 GUI checklist items are now
+accepted; no Phase 8 visual check remains open.
+
 After those QEMU checks, Terminal rendering was aligned with the renderer's
 12-pixel font cell, and per-key redraw work was reduced. The desktop now has a
 session-only Settings page for toggling dock motion and reporting live GOP
 display metrics. Opening, minimizing, and closing windows now has a
-120 ms tick-driven border transition. These latest changes pass host C syntax
-checks; their visual behavior still needs a fresh QEMU run.
+120 ms tick-driven border transition. The user has confirmed the transitions
+and Monitor display work correctly in QEMU.
 
 The transition review found that the border advanced only when the event loop
 woke on an idle tick, so held keys could freeze it with a stale border and slow
@@ -31,9 +35,9 @@ frame is drawn, a late wakeup skips to the matching phase, and the border
 rectangles are clipped to the display. Opening Settings cancels an in-flight
 transition, and the existing full redraw at the end erases the border. The new
 `make test-gui-transition` host test covers the timing and geometry without
-Unicorn or third-party packages. The freestanding `desktop.c` compiles warning
-free against stub headers, but the transitions have not been observed in QEMU,
-so that acceptance item stays open.
+Unicorn or third-party packages. The freestanding `desktop.c` compiles against
+stub headers. The user has since confirmed the transitions and Monitor display
+in QEMU.
 
 A Phase 8 audit of every open, minimize, and close call site in `desktop.c` found
 the timing wiring sound (every site sets a full redraw, the clock starts after
@@ -46,8 +50,8 @@ in-flight transition as Settings does, so a stale border frame could flash on
 return; it now cancels first. No change was needed to `transition.h`. The host
 test already covers its timing and geometry, and no gap was found. The
 freestanding `desktop.c` compiles against stub headers with the repository's
-user flags, and the transitions are still not observed in QEMU, so Phase 8
-stays open until that visual acceptance is recorded.
+user flags. The user has confirmed the transitions and Monitor display in QEMU;
+the compact Phase 8 GUI checklist is complete.
 
 ## Windows executable compatibility increment
 

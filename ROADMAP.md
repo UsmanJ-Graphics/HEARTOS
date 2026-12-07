@@ -93,7 +93,7 @@ checked only by the boot self-tests (`make run-uefi`).
 - [x] Mouse pointer rendering and sidebar click navigation in HeartMonitor
 - [x] Nonblocking dock focus pulse; timer updates redraw only the dock band, and QEMU input checks remain responsive
 - [x] Session-only Settings page toggles dock motion and reports live GOP resolution and font-cell size
-- [ ] Tick-driven 120 ms window-border transitions on open, minimize, and close: elapsed-PIT-tick timing and border geometry are host-tested (`make test-gui-transition`); QEMU verification pending
+- [x] Tick-driven 120 ms window-border transitions on open, minimize, and close: elapsed-PIT-tick timing and border geometry are host-tested (`make test-gui-transition`); user confirmed visible behavior in QEMU
 
 ## Phase 9 — HeartAI / BrainAI
 - AI bridge
