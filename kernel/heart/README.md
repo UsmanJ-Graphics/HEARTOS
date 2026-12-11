@@ -27,6 +27,32 @@ count toward the breach detector; this is a narrow probe heuristic, not general
 malware detection. Single-CPU operation and the volatile history are unchanged
 limits.
 
+### Unsupported-syscall window semantics
+
+These rules are covered by deterministic host tests in
+`tests/heart_instincts_host_test.cpp` (`make test-heart-instincts`). The window
+is defined in PIT ticks (`Interrupts::timer_ticks()`), 100 of them, which is one
+second only while the PIT runs at 100 Hz.
+
+- A window starts at its first event and covers ticks `[start, start + 99]`. An
+  event at `start + 100` or later begins a fresh window at that tick and counts
+  from one, so seven old events plus one new event never add up to a breach.
+- The eighth event in a window emits exactly one `SecurityBreach` observation.
+  Later events in the same window, including any number at the same tick, emit
+  nothing and add no record. A fresh window can emit one more.
+- Elapsed time uses unsigned subtraction, so a tick counter that wraps past
+  `UINT64_MAX` continues the same window across the wrap.
+- A counter that moves backward or resets (the PIT counter is reset only when
+  the timer is started) looks like a very large elapsed time. It starts a fresh
+  window and discards the earlier count, so it cannot complete a window by
+  itself; a reset after a breach allows one further breach for eight new events.
+- Windows are fixed and anchored at their first event, not sliding. A burst of
+  eight that straddles a boundary can be split across two windows and go
+  unreported. The tests record this as a known limitation, not a requirement.
+
+This remains a narrow probe heuristic on one signal (rejected syscall numbers,
+from any process). It is not general malware detection or whole-system security.
+
 The state machine keeps the most recent 32 accepted signals in a volatile ring
 history. Kernel code can read records by sequence number; the read-only ring-3
 syscall and `Hrecords` command expose the latest entries in chronological order.

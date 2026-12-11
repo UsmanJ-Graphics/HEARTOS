@@ -409,7 +409,11 @@ unsupported syscall numbers in one PIT second; the disposable test disk's
 `PROBE.ELF` exercises it. The PIT also samples free physical memory once per
 second and triggers severe-memory protection at 128 pages, clearing its
 detector latch after recovery to 256 pages. These are limited trusted signals,
-not broad threat detection. ELF-launched applications are terminated on a PIT
+not broad threat detection. The syscall-probe window's boundary, same-tick,
+counter-reset, and unsigned-wraparound behavior is now pinned by host tests (an
+event exactly 100 ticks after the window start begins a fresh window; one breach
+per window; fixed, non-sliding windows can miss a burst split across a boundary).
+No detector behavior changed. ELF-launched applications are terminated on a PIT
 tick while PROTECT/RECOVERY is active; generic kernel services are not
 quarantined. A once-per-second ready-queue sample enters ALERT at eight queued
 threads and clears after two low samples at three or fewer. It reports queued

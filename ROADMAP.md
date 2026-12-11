@@ -144,6 +144,7 @@ checked only by the boot self-tests (`make run-uefi`).
 - [x] Security breach and severe memory pressure escalate to PROTECT
 - [x] PROTECT reuses ValveManager gates to deny program launches and guarded disk changes
 - [x] Repeated unsupported syscall probe detector with QEMU fixture
+- [x] Syscall-probe window boundary, reset, and unsigned-wrap behavior covered by host tests (fixed window; heuristic only)
 - [x] Once-per-second low-free-memory monitor with hysteresis
 - [x] Run-queue pressure monitor with ALERT/recovery hysteresis
 - [x] PIT containment for running ELF-launched applications while protected
