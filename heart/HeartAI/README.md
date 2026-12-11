@@ -15,6 +15,35 @@ model score, not a probability or calibrated confidence. This library is not
 linked into the kernel and must not authorize actions. No live sensor pipeline
 currently supplies these features.
 
+### Inference contract
+
+`HeartAI::classify` returns false and leaves the caller's result untouched when
+either pointer is null or any feature exceeds 1000; it never writes a partial
+result. Otherwise the arithmetic is integer-only and deterministic. A hidden
+activation is `(bias*1000 + sum(feature*weight)) / 1000`, truncated toward zero
+and then clamped at 0 (ReLU). Each output term `hidden*weight/1000` is truncated
+toward zero on its own and added to the output bias. The highest raw score wins;
+a tie goes to the earliest label in the order NORMAL, HIGH_LOAD,
+MEMORY_PRESSURE, ANOMALY, CRITICAL. The score is that raw fixed-point value, not a
+probability or calibrated confidence.
+
+Supported model envelope: every weight and bias is scaled by 1000 and must be
+within +/-8000 (the range `tools/train_heart_ai.py` can export), with exactly 6
+inputs, 5 hidden units, and 5 classes. `classifier.cpp` enforces this with
+`static_assert`, so a model outside it fails to compile instead of wrapping. In
+that envelope hidden activations are at most 56000 and the score stays within
++/-2,248,000 (`HeartAI::SCORE_ABS_BOUND`), well inside `int32_t`.
+
+`make test-heart-ai` checks rejection without partial results, every
+all-0/all-1000 feature combination, tie and truncation behavior for the starter
+weights, the exact maximum and minimum scores for models at the +/-8000 limit,
+truncation toward zero for negative terms, and that a model one unit past the
+limit does not compile. These are host tests of the arithmetic only; they do not
+validate any model's quality. The classification stays advisory: the shell
+reports it unavailable while I/O load and temperature have no live source, and
+no model result affects Heart state, ValveManager, or any action.
+
+
 ## Offline training and export
 
 `tools/train_heart_ai.py` uses only Python's standard library. It requires a

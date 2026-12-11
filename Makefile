@@ -37,7 +37,7 @@ UEFI_USB_IMAGE:=$(BUILD)/heartos-uefi-usb.img
 AHCI_TEST_DISK:=$(BUILD)/heartos-ahci-test.img
 AHCI_LAUNCHER_DISK:=$(BUILD)/heartos-launcher-test.img
 
-.PHONY: all bios uefi usb-image run run-vga run-uefi run-uefi-existing-test-disk require-existing-test-disk clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-pe64 test-winapi-compat test-vfs-seek test-memory test-nx-permissions test-user-process-policy test-virtual-memory test-shell-path test-shell-hai check-shell-hai-production test-shell-config test-shell-config-persist test-elf64-disk test-valve-manager test-valve-authorization test-heart-state-machine test-heart-instincts test-heart-protection-flow test-heart-ai test-heart-ai-bridge heart-ai-bridge-freestanding test-heart-ai-training train-heart-ai test-cpu-accounting test-telemetry-sample test-gui-transition test-reproducible-fixtures test-capability-probe test-overwrite-pointer-probe test-syscall-buffer-probe test-heart-self-test-history test-ring3-selftest-code
+.PHONY: all bios uefi usb-image run run-vga run-uefi run-uefi-existing-test-disk require-existing-test-disk clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-pe64 test-winapi-compat test-vfs-seek test-memory test-nx-permissions test-user-process-policy test-virtual-memory test-shell-path test-shell-hai check-shell-hai-production test-shell-config test-shell-config-persist test-elf64-disk test-valve-manager test-valve-authorization test-heart-state-machine test-heart-instincts test-heart-protection-flow test-heart-ai test-heart-ai-model-bounds test-heart-ai-bridge heart-ai-bridge-freestanding test-heart-ai-training train-heart-ai test-cpu-accounting test-telemetry-sample test-gui-transition test-reproducible-fixtures test-capability-probe test-overwrite-pointer-probe test-syscall-buffer-probe test-heart-self-test-history test-ring3-selftest-code
 
 all: bios uefi
 
@@ -228,8 +228,31 @@ test-ring3-selftest-code:
 $(BUILD)/heart_ai_host_test: tests/heart_ai_host_test.cpp heart/HeartAI/classifier.cpp heart/HeartAI/classifier.hpp heart/HeartAI/starter_model.hpp $(wildcard heart/HeartAI/trained_model.hpp) | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. tests/heart_ai_host_test.cpp heart/HeartAI/classifier.cpp -o $@
 
-test-heart-ai: $(BUILD)/heart_ai_host_test
+test-heart-ai: $(BUILD)/heart_ai_host_test test-heart-ai-model-bounds
 	$(BUILD)/heart_ai_host_test
+
+# Boundary models at the +/-8000 weight limit: classifier.cpp is rebuilt with a
+# fixture model (host-only HEARTAI_TEST_MODEL_HEADER seam) and the exact score
+# is checked; a model one unit past the limit must fail to compile.
+HEARTAI_BOUNDS_CXX = $(CXX) -std=c++17 -O2 -Wall -Wextra -I.
+HEARTAI_BOUNDS_DEPS = tests/heart_ai_bounds_test.cpp heart/HeartAI/classifier.cpp heart/HeartAI/classifier.hpp | $(BUILD)
+
+$(BUILD)/heart_ai_bounds_max: $(HEARTAI_BOUNDS_DEPS) tests/heart_ai_models/model_max.hpp
+	$(HEARTAI_BOUNDS_CXX) '-DHEARTAI_TEST_MODEL_HEADER="tests/heart_ai_models/model_max.hpp"' '-DFEATURES={1000,1000,1000,1000,1000,1000}' -DEXPECT_SCORE=2248000 tests/heart_ai_bounds_test.cpp heart/HeartAI/classifier.cpp -o $@
+
+$(BUILD)/heart_ai_bounds_min: $(HEARTAI_BOUNDS_DEPS) tests/heart_ai_models/model_min.hpp
+	$(HEARTAI_BOUNDS_CXX) '-DHEARTAI_TEST_MODEL_HEADER="tests/heart_ai_models/model_min.hpp"' '-DFEATURES={1000,1000,1000,1000,1000,1000}' -DEXPECT_SCORE=-2248000 tests/heart_ai_bounds_test.cpp heart/HeartAI/classifier.cpp -o $@
+
+$(BUILD)/heart_ai_bounds_round: $(HEARTAI_BOUNDS_DEPS) tests/heart_ai_models/model_round.hpp
+	$(HEARTAI_BOUNDS_CXX) '-DHEARTAI_TEST_MODEL_HEADER="tests/heart_ai_models/model_round.hpp"' '-DFEATURES={1,0,0,0,0,0}' -DEXPECT_SCORE=0 tests/heart_ai_bounds_test.cpp heart/HeartAI/classifier.cpp -o $@
+
+test-heart-ai-model-bounds: $(BUILD)/heart_ai_bounds_max $(BUILD)/heart_ai_bounds_min $(BUILD)/heart_ai_bounds_round tests/heart_ai_models/model_over.hpp
+	$(BUILD)/heart_ai_bounds_max
+	$(BUILD)/heart_ai_bounds_min
+	$(BUILD)/heart_ai_bounds_round
+	@if $(HEARTAI_BOUNDS_CXX) '-DHEARTAI_TEST_MODEL_HEADER="tests/heart_ai_models/model_over.hpp"' -fsyntax-only heart/HeartAI/classifier.cpp > $(BUILD)/heart_ai_model_over.log 2>&1; then echo "FAIL: out-of-range model compiled"; exit 1; fi; \
+	grep -q "outside the supported" $(BUILD)/heart_ai_model_over.log || { echo "FAIL: wrong compile error"; cat $(BUILD)/heart_ai_model_over.log; exit 1; }; \
+	echo "PASS: model one unit past the weight limit is rejected at compile time"
 
 $(BUILD)/heart_ai_bridge_host_test: tests/heart_ai_bridge_test.cpp heart/HeartAI/bridge.cpp heart/HeartAI/bridge.hpp heart/HeartAI/classifier.cpp heart/HeartAI/classifier.hpp heart/HeartAI/starter_model.hpp include/heartos_telemetry.h include/heartos_heart.h $(wildcard heart/HeartAI/trained_model.hpp) | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. tests/heart_ai_bridge_test.cpp heart/HeartAI/bridge.cpp heart/HeartAI/classifier.cpp -o $@

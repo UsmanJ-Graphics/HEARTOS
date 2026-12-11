@@ -2,7 +2,11 @@
 
 #include <stddef.h>
 
-#if __has_include("trained_model.hpp")
+#if defined(HEARTAI_TEST_MODEL_HEADER)
+/* Host tests only: substitute boundary-case models. Never defined by the
+   kernel or user-space builds. */
+#include HEARTAI_TEST_MODEL_HEADER
+#elif __has_include("trained_model.hpp")
 #include "trained_model.hpp"
 #else
 #include "starter_model.hpp"
@@ -19,6 +23,66 @@ namespace
     using HeartAIModel::hidden_weights;
     using HeartAIModel::output_bias;
     using HeartAIModel::output_weights;
+
+    /* Model contract, enforced at compile time so an unsupported model can
+       never be linked into a build. */
+    static_assert(sizeof(hidden_weights) / sizeof(hidden_weights[0]) ==
+                      HIDDEN_COUNT &&
+                  sizeof(hidden_weights[0]) / sizeof(hidden_weights[0][0]) ==
+                      INPUT_COUNT &&
+                  sizeof(hidden_bias) / sizeof(hidden_bias[0]) ==
+                      HIDDEN_COUNT &&
+                  sizeof(output_weights) / sizeof(output_weights[0]) ==
+                      CLASS_COUNT &&
+                  sizeof(output_weights[0]) / sizeof(output_weights[0][0]) ==
+                      HIDDEN_COUNT &&
+                  sizeof(output_bias) / sizeof(output_bias[0]) == CLASS_COUNT,
+                  "HeartAI model dimensions must be 6 inputs, 5 hidden, 5 classes");
+
+    template <typename T, size_t Count>
+    constexpr bool within_limit(const T (&values)[Count])
+    {
+        for (size_t index = 0; index < Count; ++index)
+        {
+            const int64_t value = values[index];
+            if (value < -HeartAI::MODEL_PARAMETER_LIMIT ||
+                value > HeartAI::MODEL_PARAMETER_LIMIT)
+                return false;
+        }
+        return true;
+    }
+
+    template <typename T, size_t Rows, size_t Columns>
+    constexpr bool within_limit(const T (&values)[Rows][Columns])
+    {
+        for (size_t row = 0; row < Rows; ++row)
+        {
+            if (!within_limit(values[row]))
+                return false;
+        }
+        return true;
+    }
+
+    static_assert(within_limit(hidden_weights) && within_limit(hidden_bias) &&
+                  within_limit(output_weights) && within_limit(output_bias),
+                  "HeartAI model parameter is outside the supported +/-8000 "
+                  "fixed-point range");
+
+    /* Worst case over valid inputs: hidden <= (L*1000 + 6*1000*L) / 1000 and
+       |score| <= L + 5 * (hidden * L / 1000). */
+    constexpr int64_t HIDDEN_ABS_MAX =
+        (static_cast<int64_t>(HeartAI::MODEL_PARAMETER_LIMIT) * WEIGHT_SCALE +
+         static_cast<int64_t>(INPUT_COUNT) * HeartAI::FEATURE_MAX *
+             HeartAI::MODEL_PARAMETER_LIMIT) / WEIGHT_SCALE;
+    constexpr int64_t SCORE_ABS_MAX =
+        HeartAI::MODEL_PARAMETER_LIMIT +
+        static_cast<int64_t>(HIDDEN_COUNT) *
+            (HIDDEN_ABS_MAX * HeartAI::MODEL_PARAMETER_LIMIT / WEIGHT_SCALE);
+    static_assert(HIDDEN_ABS_MAX <= INT32_MAX &&
+                  SCORE_ABS_MAX == HeartAI::SCORE_ABS_BOUND &&
+                  SCORE_ABS_MAX <= INT32_MAX,
+                  "HeartAI score bound must fit int32");
+
     constexpr HeartAI::Classification classes[CLASS_COUNT] = {
         HeartAI::Classification::Normal,
         HeartAI::Classification::HighLoad,
