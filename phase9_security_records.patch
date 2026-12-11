@@ -1,0 +1,1180 @@
+diff -ru phase9_orig/Makefile phase9_src/Makefile
+--- phase9_orig/Makefile	2026-12-07 13:28:42.642192687 +0500
++++ phase9_src/Makefile	2026-12-07 13:29:09.046724763 +0500
+@@ -89,10 +89,10 @@
+ $(BUILD)/heartai_classifier_user.o: heart/HeartAI/classifier.cpp heart/HeartAI/classifier.hpp heart/HeartAI/starter_model.hpp $(wildcard heart/HeartAI/trained_model.hpp) | $(BUILD)
+ 	$(CXX) $(USER_CXXFLAGS) -c $< -o $@
+ 
+-$(BUILD)/heartai_bridge_user.o: heart/HeartAI/bridge.cpp heart/HeartAI/bridge.hpp heart/HeartAI/classifier.hpp include/heartos_telemetry.h | $(BUILD)
++$(BUILD)/heartai_bridge_user.o: heart/HeartAI/bridge.cpp heart/HeartAI/bridge.hpp heart/HeartAI/classifier.hpp include/heartos_telemetry.h include/heartos_heart.h | $(BUILD)
+ 	$(CXX) $(USER_CXXFLAGS) -c $< -o $@
+ 
+-$(BUILD)/heartai_bridge_shell_user.o: heart/HeartAI/bridge_shell.cpp heart/HeartAI/bridge_shell.h heart/HeartAI/bridge.hpp include/heartos_telemetry.h | $(BUILD)
++$(BUILD)/heartai_bridge_shell_user.o: heart/HeartAI/bridge_shell.cpp heart/HeartAI/bridge_shell.h heart/HeartAI/bridge.hpp include/heartos_telemetry.h include/heartos_heart.h | $(BUILD)
+ 	$(CXX) $(USER_CXXFLAGS) -c $< -o $@
+ 
+ $(BUILD)/user_shell.elf: $(BUILD)/user_shell.o $(BUILD)/gui_toolkit.o $(BUILD)/gui_surface.o $(BUILD)/desktop_app.o $(BUILD)/monitor_app.o $(HEARTAI_USER_OBJECTS) user/shell/linker.ld
+@@ -209,7 +209,7 @@
+ test-heart-ai: $(BUILD)/heart_ai_host_test
+ 	$(BUILD)/heart_ai_host_test
+ 
+-$(BUILD)/heart_ai_bridge_host_test: tests/heart_ai_bridge_test.cpp heart/HeartAI/bridge.cpp heart/HeartAI/bridge.hpp heart/HeartAI/classifier.cpp heart/HeartAI/classifier.hpp heart/HeartAI/starter_model.hpp include/heartos_telemetry.h $(wildcard heart/HeartAI/trained_model.hpp) | $(BUILD)
++$(BUILD)/heart_ai_bridge_host_test: tests/heart_ai_bridge_test.cpp heart/HeartAI/bridge.cpp heart/HeartAI/bridge.hpp heart/HeartAI/classifier.cpp heart/HeartAI/classifier.hpp heart/HeartAI/starter_model.hpp include/heartos_telemetry.h include/heartos_heart.h $(wildcard heart/HeartAI/trained_model.hpp) | $(BUILD)
+ 	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. tests/heart_ai_bridge_test.cpp heart/HeartAI/bridge.cpp heart/HeartAI/classifier.cpp -o $@
+ 
+ test-heart-ai-bridge: $(BUILD)/heart_ai_bridge_host_test
+@@ -376,7 +376,7 @@
+ 	$(BUILD)/elf64_disk_host_test $(AHCI_LAUNCHER_DISK)
+ 
+ HEARTAI_HOST_SOURCES := heart/HeartAI/bridge_shell.cpp heart/HeartAI/bridge.cpp heart/HeartAI/classifier.cpp
+-HEARTAI_HOST_DEPS := $(HEARTAI_HOST_SOURCES) heart/HeartAI/bridge_shell.h heart/HeartAI/bridge.hpp heart/HeartAI/classifier.hpp heart/HeartAI/starter_model.hpp $(wildcard heart/HeartAI/trained_model.hpp)
++HEARTAI_HOST_DEPS := $(HEARTAI_HOST_SOURCES) heart/HeartAI/bridge_shell.h heart/HeartAI/bridge.hpp heart/HeartAI/classifier.hpp heart/HeartAI/starter_model.hpp include/heartos_telemetry.h include/heartos_heart.h $(wildcard heart/HeartAI/trained_model.hpp)
+ 
+ $(BUILD)/heartai_host_objects.a: $(HEARTAI_HOST_DEPS) | $(BUILD)
+ 	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. -c heart/HeartAI/bridge_shell.cpp -o $(BUILD)/heartai_host_bridge_shell.o
+diff -ru phase9_orig/heart/HeartAI/README.md phase9_src/heart/HeartAI/README.md
+--- phase9_orig/heart/HeartAI/README.md	2026-12-07 13:28:42.642346215 +0500
++++ phase9_src/heart/HeartAI/README.md	2026-12-07 13:33:40.393199529 +0500
+@@ -67,14 +67,55 @@
+ | `memory_pressure` | used share of allocator pages below 4 GiB | not the kernel's 128-page low-memory trigger |
+ | `process_load` | active process count against a reference of 8 | policy constant, uncalibrated |
+ 
+-Not available, never defaulted or zero-filled: `io_load`, `temperature_pressure`,
+-`security_threat`. The classifier needs all six, so live telemetry alone reports
+-`classification: unavailable` and names what is missing. Heart state is shown as
+-context only and is not mapped to `security_threat`, because ALERT/PROTECT can
+-come from memory or run-queue monitors as well as security events. Any
+-classification the bridge would emit is labeled raw/uncalibrated and the model
+-is reported as not validated; the starter weights are hand-authored and no
+-validation record exists for any model in this tree.
++Optional, from kernel records only: `security_threat` (see "Security evidence
++semantics" below).
++
++Not available, never defaulted or zero-filled: `io_load` and
++`temperature_pressure`; the kernel has no sensor for either. The classifier needs
++all six, so the bridge reports `classification: unavailable` and names what is
++missing, with or without security evidence. Heart state is shown as context only
++and is never mapped to `security_threat`, because ALERT/PROTECT can come from
++memory or run-queue monitors as well as security events. Any classification the
++bridge would emit is labeled raw/uncalibrated and the model is reported as not
++validated; the starter weights are hand-authored and no validation record exists
++for any model in this tree.
++
++#### Security evidence semantics
++
++`security_threat` has exactly one source: the result of one existing, read-only
++`GET_HEART_RECORDS` call (up to 32 kernel-generated `HeartOSHeartRecord`
++entries, returned oldest to newest; `RAX` is the number copied, `0` when empty,
++or a negative errno-style error). `assess_heart_records` validates the result
++and `apply_security_evidence` folds it into the sample. It is never inferred
++from the Heart state or from user-provided values, and no syscall was added.
++
++Validation is all-or-nothing over the returned window. Every record needs
++version `1`, `size == sizeof(HeartOSHeartRecord)`, previous/next state in
++NORMAL..RECOVERY, a known signal, a zero `reserved` field, and a nonzero
++`sequence` strictly greater than its predecessor's (gaps are allowed; they are
++what retention overwrites look like). A count above 32, or a positive count with
++no buffer, is malformed. One bad record anywhere discards the whole read.
++
++| Records result | `security_threat` | Meaning |
++| --- | --- | --- |
++| a `SECURITY_BREACH` record in the returned window (full or not) | `1000` | a breach was **recorded** in retained history; not a claim that a threat is active now, and not aged or cleared by later records |
++| fewer than 32 records (including 0), none a breach | `0` | the kernel returned the complete since-boot history, because entries are only overwritten after 32 events; "no recorded breach", not proof of safety |
++| exactly 32 records, none a breach | unavailable | history is full, so an older breach record may have been overwritten; absence is ambiguous |
++| negative result (read failed) | unavailable | nothing was learned |
++| malformed or misordered records, or a count above 32 | unavailable | fail closed |
++| records not read at all | unavailable | the default for a cleared sample |
++
++The "complete history" rule rests on the documented `GET_HEART_RECORDS`
++retention semantics (kernel/syscall/README.md: 32 entries, oldest overwritten
++after 32 events, reset at boot); the kernel record-keeping code is not part of
++this change and the behaviour has not been checked at runtime (see below). A
++record only exists for a signal the kernel accepted, so "no breach record" means
++no accepted breach signal, not that no attack occurred.
++
++A failed or malformed record read only makes the security feature unavailable.
++Valid CPU, memory, and process values are still reported, and the baseline is
++unaffected. An invalid telemetry snapshot still rejects the whole report, and the
++records are not read in that case.
+ 
+ Run `make test-heart-ai-bridge` for host tests and
+ `make heart-ai-bridge-freestanding` for a compile-only check with the kernel's
+@@ -82,15 +123,20 @@
+ 
+ ### HeartShell `hai` command
+ 
+-`bridge_shell.h`/`bridge_shell.cpp` expose one C-callable function,
+-`heartai_shell_report`, which runs the bridge's own `derive_from_telemetry`,
+-`advise`, and `render_report` on snapshots the shell already read. It makes no
+-syscalls and has no write path. The shell command (`user/shell/main.c`) reads
+-one snapshot with the existing `GET_TELEMETRY` syscall; no syscall was added.
++`bridge_shell.h`/`bridge_shell.cpp` expose two C-callable functions:
++`heartai_shell_report` (telemetry only; security reported unavailable) and
++`heartai_shell_report_with_records`, which also takes the result and buffer of
++one `GET_HEART_RECORDS` call. They run the bridge's own `derive_from_telemetry`,
++`assess_heart_records`, `advise`, and `render_report` on data the shell already
++read. They make no syscalls and have no write path. The shell command
++(`user/shell/main.c`) reads one snapshot with the existing `GET_TELEMETRY`
++syscall, then one `GET_HEART_RECORDS` read of 32 entries; no syscall was added.
+ `hai` works in the shell and the desktop Terminal, takes no arguments, and
+-prints the advisory report: three derived features, three named-unavailable
+-features, `classification: unavailable`, and a footer stating that no state,
+-capability, launch, file, or ValveManager action is taken.
++prints the advisory report: three derived features, `security_threat` when
++validated record evidence allows (otherwise unavailable with the reason), two
++named-unavailable features (I/O, temperature), `classification: unavailable`,
++and a footer stating that no state, capability, launch, file, or ValveManager
++action is taken.
+ 
+ Limits to keep in mind:
+ 
+@@ -102,19 +148,28 @@
+ - A snapshot that fails validation, or a failed `GET_TELEMETRY` call, prints an
+   "unavailable" message and no feature values; a rejected snapshot does not
+   replace the baseline.
+-- Live telemetry cannot supply I/O load, temperature pressure, or security
+-  threat, so `hai` never prints a classification. If a classification path is
+-  ever enabled, scores are raw and uncalibrated, not probabilities.
++- No kernel source exists for I/O load or temperature pressure, so `hai` never
++  prints a classification even when security evidence is available. If a
++  classification path is ever enabled, scores are raw and uncalibrated, not
++  probabilities. The model remains unvalidated.
+ - Heart state is shown as context only and is not an input.
+-- The desktop Terminal's output buffer is bounded; the report is about 650 to
+-  700 bytes and is truncated safely if the buffer is smaller.
++- The record read is advisory evidence only: it writes no record, changes no
++  Heart state, authorizes nothing, and touches no capability, launch, or
++  ValveManager path.
++- The desktop Terminal's output buffer is bounded; the report is about 700 to
++  750 bytes (the 1280-byte limit leaves headroom) and is truncated safely if the
++  buffer is smaller.
+ 
+ Run `make test-shell-hai` for the shell integration test (host-only telemetry
+-seam, enabled by `HEARTOS_SHELL_HOST_TEST`), and `make check-shell-hai-production`
+-to confirm the freestanding shell contains no test seam and the HeartAI user
+-objects need no libc or C++ runtime symbols.
+-
+-Phase 9 is **not complete**. Remaining: sensors for I/O, temperature, and a
+-trusted security signal; a labeled dataset and model validation; any use of
+-classifications beyond this advisory display; voice integration; BrainAI
+-orchestration.
++and record seams, enabled by `HEARTOS_SHELL_HOST_TEST`), and
++`make check-shell-hai-production` to confirm the freestanding shell contains no
++test seam and the HeartAI user objects need no libc or C++ runtime symbols.
++
++Runtime verification under QEMU (the real `GET_HEART_RECORDS` read from the
++ring-3 shell, and the record-retention behaviour the "complete history" rule
++relies on) is **pending**; the host tests script both syscalls.
++
++Phase 9 is **not complete**. Remaining: trusted I/O and temperature sensors
++(security evidence here is only recorded kernel events); a reviewed labeled
++dataset and model validation; any use of classifications beyond this advisory
++display; voice integration; BrainAI orchestration.
+diff -ru phase9_orig/heart/HeartAI/bridge.cpp phase9_src/heart/HeartAI/bridge.cpp
+--- phase9_orig/heart/HeartAI/bridge.cpp	2026-12-07 13:28:42.642356833 +0500
++++ phase9_src/heart/HeartAI/bridge.cpp	2026-12-07 13:28:42.702060709 +0500
+@@ -49,6 +49,16 @@
+         }
+     };
+ 
++    bool record_ok(const HeartOSHeartRecord* r)
++    {
++        return r->version == HEARTOS_HEART_RECORD_VERSION &&
++               r->size == sizeof(HeartOSHeartRecord) &&
++               r->previous_state <= HEARTOS_STATE_RECOVERY &&
++               r->next_state <= HEARTOS_STATE_RECOVERY &&
++               r->signal <= HEARTOS_HEART_SIGNAL_RECOVERY_COMPLETE &&
++               r->reserved == 0 && r->sequence != 0;
++    }
++
+     const char* cpu_reason(CpuStatus status)
+     {
+         switch (status)
+@@ -73,6 +83,48 @@
+         }
+     }
+ 
++    void security_line(Writer& w, const Sample* sample)
++    {
++        w.put("security_threat: ");
++        const SecurityEvidence& e = sample->security;
++        if (sample->valid_mask & FEATURE_SECURITY)
++        {
++            w.number(sample->features.security_threat);
++            if (e.status == SecurityEvidenceStatus::BreachRecorded)
++            {
++                w.put("/1000 (recorded security-breach evidence in retained Heart history, latest #");
++                w.number(static_cast<int64_t>(e.latest_breach_sequence));
++                w.put("; not a claim that a threat is active now)\r\n");
++            }
++            else
++            {
++                w.put("/1000 (no breach record in the complete since-boot Heart history; "
++                      "not proof that no threat exists)\r\n");
++            }
++            return;
++        }
++        w.put("unavailable (");
++        switch (e.status)
++        {
++        case SecurityEvidenceStatus::AmbiguousFullHistory:
++            w.put("Heart history is full with no breach record; older records may be overwritten");
++            break;
++        case SecurityEvidenceStatus::ReadFailed:
++            w.put("Heart records could not be read");
++            break;
++        case SecurityEvidenceStatus::MalformedRecords:
++            w.put("Heart records failed validation");
++            break;
++        case SecurityEvidenceStatus::InvalidArgument:
++            w.put("invalid record-read arguments");
++            break;
++        default:
++            w.put("Heart records not read");
++            break;
++        }
++        w.put(")\r\n");
++    }
++
+     void feature_line(Writer& w, const char* name, uint8_t mask,
+                       uint8_t bit, uint16_t value, const char* note)
+     {
+@@ -160,6 +212,91 @@
+         return TelemetryStatus::Ok;
+     }
+ 
++    SecurityEvidenceStatus assess_heart_records(
++        int64_t read_result, const HeartOSHeartRecord* records,
++        size_t capacity, SecurityEvidence* out)
++    {
++        if (!out)
++            return SecurityEvidenceStatus::InvalidArgument;
++        *out = SecurityEvidence{};
++        if (capacity != HEARTOS_HEART_RECORD_CAPACITY)
++        {
++            out->status = SecurityEvidenceStatus::InvalidArgument;
++            return out->status;
++        }
++        if (read_result < 0)
++        {
++            out->status = SecurityEvidenceStatus::ReadFailed;
++            return out->status;
++        }
++        if (static_cast<uint64_t>(read_result) > capacity ||
++            (read_result > 0 && !records))
++        {
++            out->status = SecurityEvidenceStatus::MalformedRecords;
++            return out->status;
++        }
++
++        const size_t count = static_cast<size_t>(read_result);
++        uint32_t breaches = 0;
++        uint64_t latest_breach = 0;
++        uint64_t previous_sequence = 0;
++        for (size_t index = 0; index < count; ++index)
++        {
++            const HeartOSHeartRecord* record = &records[index];
++            if (!record_ok(record) || record->sequence <= previous_sequence)
++            {
++                *out = SecurityEvidence{};
++                out->status = SecurityEvidenceStatus::MalformedRecords;
++                return out->status;
++            }
++            previous_sequence = record->sequence;
++            if (record->signal == HEARTOS_HEART_SIGNAL_SECURITY_BREACH)
++            {
++                ++breaches;
++                latest_breach = record->sequence;
++            }
++        }
++
++        out->record_count = static_cast<uint32_t>(count);
++        out->breach_records = breaches;
++        out->latest_breach_sequence = latest_breach;
++        if (breaches != 0)
++            out->status = SecurityEvidenceStatus::BreachRecorded;
++        else if (count == capacity)
++            /* Full: an older breach record may have been overwritten. */
++            out->status = SecurityEvidenceStatus::AmbiguousFullHistory;
++        else
++            /* Fewer than capacity entries: fewer events than the retention
++             * limit have occurred since boot, so nothing was overwritten. */
++            out->status = SecurityEvidenceStatus::NoBreachCompleteHistory;
++        return out->status;
++    }
++
++    void apply_security_evidence(Sample* sample,
++                                 const SecurityEvidence* evidence)
++    {
++        if (!sample)
++            return;
++        sample->valid_mask = static_cast<uint8_t>(
++            sample->valid_mask & ~FEATURE_SECURITY);
++        sample->features.security_threat = 0;
++        sample->security = SecurityEvidence{};
++        if (!evidence)
++            return;
++        sample->security = *evidence;
++        if (evidence->status == SecurityEvidenceStatus::BreachRecorded)
++        {
++            sample->features.security_threat = FEATURE_MAX;
++            sample->valid_mask |= FEATURE_SECURITY;
++        }
++        else if (evidence->status ==
++                 SecurityEvidenceStatus::NoBreachCompleteHistory)
++        {
++            sample->features.security_threat = 0;
++            sample->valid_mask |= FEATURE_SECURITY;
++        }
++    }
++
+     bool advise(const Sample* sample, Advice* out)
+     {
+         if (!out)
+@@ -231,9 +368,7 @@
+         feature_line(w, "temperature_pressure", m, FEATURE_TEMPERATURE,
+                      sample->features.temperature_pressure,
+                      "no kernel temperature sensor");
+-        feature_line(w, "security_threat", m, FEATURE_SECURITY,
+-                     sample->features.security_threat,
+-                     "no trusted threat measurement");
++        security_line(w, sample);
+         if (advice->status == AdviceStatus::Classified)
+         {
+             w.put("classification: "); w.put(classification_name(advice->result.classification));
+diff -ru phase9_orig/heart/HeartAI/bridge.hpp phase9_src/heart/HeartAI/bridge.hpp
+--- phase9_orig/heart/HeartAI/bridge.hpp	2026-12-07 13:28:42.642368943 +0500
++++ phase9_src/heart/HeartAI/bridge.hpp	2026-12-07 13:28:42.701596630 +0500
+@@ -4,6 +4,7 @@
+ #include <stdint.h>
+ 
+ #include "classifier.hpp"
++#include "../../include/heartos_heart.h"
+ #include "../../include/heartos_telemetry.h"
+ 
+ /*
+@@ -14,9 +15,15 @@
+  * change Heart state, capabilities, launches, files, or ValveManager policy.
+  *
+  * Only features that live telemetry can honestly supply are derived (CPU
+- * load, memory pressure, process load). I/O load, temperature pressure and
+- * security threat have NO live source today; they are never defaulted or
+- * estimated, so live telemetry alone never yields a classification.
++ * load, memory pressure, process load). I/O load and temperature pressure
++ * have NO live source today; they are never defaulted or estimated, so the
++ * bridge never yields a classification.
++ *
++ * security_threat is an OPTIONAL feature with exactly one source: validated
++ * kernel-generated GET_HEART_RECORDS results (assess_heart_records below). It
++ * is never inferred from the Heart state (NORMAL/ALERT/PROTECT/RECOVERY),
++ * from other features, or from user-provided values. See "Security evidence
++ * semantics" in heart/HeartAI/README.md.
+  */
+ namespace HeartAI
+ {
+@@ -32,6 +39,8 @@
+     /* Features GET_TELEMETRY v5 can supply. */
+     constexpr uint8_t FEATURE_LIVE_SUPPORTED =
+         FEATURE_CPU | FEATURE_MEMORY | FEATURE_PROCESS;
++    /* Features no kernel source exists for yet. */
++    constexpr uint8_t FEATURE_NO_SOURCE = FEATURE_IO | FEATURE_TEMPERATURE;
+ 
+     /* Policy constant, not calibrated: active processes mapping to 1000. */
+     constexpr uint64_t PROCESS_LOAD_REFERENCE = 8;
+@@ -53,6 +62,28 @@
+         OutOfRange
+     };
+ 
++    /* Outcome of validating a GET_HEART_RECORDS read. The zero value is
++     * deliberately "NotRead" so a cleared structure fails closed. */
++    enum class SecurityEvidenceStatus : uint8_t
++    {
++        NotRead,                 /* no record read attempted: unavailable */
++        BreachRecorded,          /* valid: SECURITY_BREACH record retained */
++        NoBreachCompleteHistory, /* valid: complete since-boot history, none */
++        AmbiguousFullHistory,    /* unavailable: 32 records, none a breach;
++                                  * older records may have been overwritten */
++        ReadFailed,              /* unavailable: syscall returned an error */
++        MalformedRecords,        /* unavailable: validation failed */
++        InvalidArgument          /* unavailable: bad caller arguments */
++    };
++
++    struct SecurityEvidence
++    {
++        SecurityEvidenceStatus status;
++        uint32_t record_count;            /* validated records examined */
++        uint32_t breach_records;          /* SECURITY_BREACH records among them */
++        uint64_t latest_breach_sequence;  /* 0 if none */
++    };
++
+     /* Features with per-feature validity. Values of invalid features are
+      * meaningless and are never read by advise(). */
+     struct Sample
+@@ -61,6 +92,7 @@
+         uint8_t valid_mask;
+         CpuStatus cpu_status;
+         uint32_t heart_state;   /* context only; not a model input */
++        SecurityEvidence security;  /* why security_threat is (un)available */
+     };
+ 
+     enum class AdviceStatus : uint8_t
+@@ -84,6 +116,33 @@
+         const HeartOSTelemetrySnapshot* previous,
+         const HeartOSTelemetrySnapshot* current, Sample* out);
+ 
++    /* Validates the result of one GET_HEART_RECORDS call that requested
++     * exactly HEARTOS_HEART_RECORD_CAPACITY entries.
++     *
++     *   read_result  the syscall's RAX as a signed value: entries copied
++     *                (0..capacity) or a negative errno-style error.
++     *   records      the buffer the kernel filled, oldest to newest.
++     *   capacity     entries requested; must equal
++     *                HEARTOS_HEART_RECORD_CAPACITY, so "count == capacity"
++     *                reliably means the retained history is full.
++     *
++     * Every returned record must have the expected version and size, known
++     * states and signal, a zero reserved field, and a nonzero sequence that is
++     * strictly greater than its predecessor's. Any violation anywhere in the
++     * window yields MalformedRecords, even if a breach record was seen first.
++     * Clears *out first; the return value equals out->status. Read-only and
++     * pure: it performs no syscall and writes nothing but *out. */
++    SecurityEvidenceStatus assess_heart_records(
++        int64_t read_result, const HeartOSHeartRecord* records,
++        size_t capacity, SecurityEvidence* out);
++
++    /* Folds validated evidence into a Sample. Sets FEATURE_SECURITY (1000 for
++     * BreachRecorded, 0 for NoBreachCompleteHistory) only for those two
++     * statuses; for every other status the feature stays invalid with value 0.
++     * Touches no other feature. */
++    void apply_security_evidence(Sample* sample,
++                                 const SecurityEvidence* evidence);
++
+     /* Classifies only when all six features are valid. */
+     bool advise(const Sample* sample, Advice* out);
+ 
+diff -ru phase9_orig/heart/HeartAI/bridge_shell.cpp phase9_src/heart/HeartAI/bridge_shell.cpp
+--- phase9_orig/heart/HeartAI/bridge_shell.cpp	2026-12-07 13:28:42.642403634 +0500
++++ phase9_src/heart/HeartAI/bridge_shell.cpp	2026-12-07 13:29:09.044874320 +0500
+@@ -2,11 +2,43 @@
+ 
+ #include "bridge.hpp"
+ 
++namespace
++{
++    int build_report(const HeartOSTelemetrySnapshot* previous,
++                     const HeartOSTelemetrySnapshot* current,
++                     bool records_read, int64_t records_result,
++                     const HeartOSHeartRecord* records, size_t record_capacity,
++                     char* out, size_t capacity, size_t* length);
++}
++
+ extern "C" int heartai_shell_report(
+     const HeartOSTelemetrySnapshot* previous,
+     const HeartOSTelemetrySnapshot* current,
+     char* out, size_t capacity, size_t* length)
+ {
++    return build_report(previous, current, false, 0, nullptr, 0,
++                        out, capacity, length);
++}
++
++extern "C" int heartai_shell_report_with_records(
++    const HeartOSTelemetrySnapshot* previous,
++    const HeartOSTelemetrySnapshot* current,
++    int64_t records_result, const HeartOSHeartRecord* records,
++    size_t record_capacity,
++    char* out, size_t capacity, size_t* length)
++{
++    return build_report(previous, current, true, records_result, records,
++                        record_capacity, out, capacity, length);
++}
++
++namespace
++{
++int build_report(const HeartOSTelemetrySnapshot* previous,
++                 const HeartOSTelemetrySnapshot* current,
++                 bool records_read, int64_t records_result,
++                 const HeartOSHeartRecord* records, size_t record_capacity,
++                 char* out, size_t capacity, size_t* length)
++{
+     using namespace HeartAI::Bridge;
+ 
+     if (!out || capacity == 0 || !length || !current)
+@@ -27,6 +59,16 @@
+         return HEARTAI_SHELL_INVALID_ARGUMENT;
+     }
+ 
++    /* Security evidence comes only from validated kernel records; telemetry
++     * features above are unaffected by whatever the record read returned. */
++    if (records_read)
++    {
++        SecurityEvidence evidence{};
++        assess_heart_records(records_result, records, record_capacity,
++                             &evidence);
++        apply_security_evidence(&sample, &evidence);
++    }
++
+     Advice advice{};
+     if (!advise(&sample, &advice))
+         return HEARTAI_SHELL_INTERNAL_ERROR;
+@@ -40,3 +82,4 @@
+     *length = written;
+     return HEARTAI_SHELL_OK;
+ }
++}
+diff -ru phase9_orig/heart/HeartAI/bridge_shell.h phase9_src/heart/HeartAI/bridge_shell.h
+--- phase9_orig/heart/HeartAI/bridge_shell.h	2026-12-07 13:28:42.642412289 +0500
++++ phase9_src/heart/HeartAI/bridge_shell.h	2026-12-07 13:29:09.044066392 +0500
+@@ -3,6 +3,7 @@
+ #include <stddef.h>
+ #include <stdint.h>
+ 
++#include "../../include/heartos_heart.h"
+ #include "../../include/heartos_telemetry.h"
+ 
+ /*
+@@ -31,11 +32,29 @@
+ 
+ /* previous may be NULL (no baseline). On HEARTAI_SHELL_OK the NUL-terminated
+  * advisory report is in out and *length is its length. On any other status
+- * out holds an empty string and no feature values are reported. */
++ * out holds an empty string and no feature values are reported. Heart records
++ * are treated as not read, so security_threat is reported unavailable. */
+ int heartai_shell_report(const HeartOSTelemetrySnapshot* previous,
+                          const HeartOSTelemetrySnapshot* current,
+                          char* out, size_t capacity, size_t* length);
+ 
++/* As heartai_shell_report, plus the result of ONE GET_HEART_RECORDS call that
++ * requested HEARTOS_HEART_RECORD_CAPACITY entries (records_result is the
++ * syscall's RAX as a signed value; records is the buffer it filled).
++ *
++ * Telemetry validity is independent of record validity: a failed read or
++ * malformed/misordered records only make security_threat unavailable with the
++ * reason shown; valid CPU/memory/process values are still reported. An invalid
++ * telemetry snapshot still rejects the whole report. I/O and temperature stay
++ * unavailable, so no classification is ever produced. Read-only: this
++ * function makes no syscall and has no write path. */
++int heartai_shell_report_with_records(
++    const HeartOSTelemetrySnapshot* previous,
++    const HeartOSTelemetrySnapshot* current,
++    int64_t records_result, const HeartOSHeartRecord* records,
++    size_t record_capacity,
++    char* out, size_t capacity, size_t* length);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff -ru phase9_orig/tests/heart_ai_bridge_test.cpp phase9_src/tests/heart_ai_bridge_test.cpp
+--- phase9_orig/tests/heart_ai_bridge_test.cpp	2026-12-07 13:28:42.642455798 +0500
++++ phase9_src/tests/heart_ai_bridge_test.cpp	2026-12-07 13:29:54.394523611 +0500
+@@ -23,6 +23,292 @@
+     return s;
+ }
+ 
++static HeartOSHeartRecord rec(uint64_t sequence, uint32_t signal,
++                              uint32_t previous = HEARTOS_STATE_NORMAL,
++                              uint32_t next = HEARTOS_STATE_NORMAL)
++{
++    HeartOSHeartRecord r{};
++    r.version = HEARTOS_HEART_RECORD_VERSION;
++    r.size = sizeof(r);
++    r.sequence = sequence;
++    r.previous_state = previous;
++    r.signal = signal;
++    r.next_state = next;
++    return r;
++}
++
++/* Fill n records with sequences first, first+1, ... using `signal`. */
++static void fill(HeartOSHeartRecord* records, size_t n, uint64_t first,
++                 uint32_t signal)
++{
++    for (size_t i = 0; i < n; ++i)
++        records[i] = rec(first + i, signal);
++}
++
++static void security_tests()
++{
++    constexpr size_t CAP = HEARTOS_HEART_RECORD_CAPACITY;
++    HeartOSHeartRecord records[CAP] = {};
++    SecurityEvidence ev{};
++    Sample s{};
++    Advice adv{};
++    char text[1280];   /* HEARTAI_SHELL_REPORT_CAPACITY */
++    auto a = snap(100, 50, 10, 40, 800, 1000, 2);
++    auto b = snap(200, 100, 30, 70, 250, 1000, 4);
++
++    /* A cleared structure fails closed: the zero status is NotRead. */
++    CHECK(SecurityEvidence{}.status == SecurityEvidenceStatus::NotRead);
++    derive_from_telemetry(nullptr, &b, &s);
++    CHECK(s.security.status == SecurityEvidenceStatus::NotRead);
++
++    /* Direct breach record in a partial history: recorded evidence. */
++    fill(records, 3, 10, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
++    records[1] = rec(11, HEARTOS_HEART_SIGNAL_SECURITY_BREACH,
++                     HEARTOS_STATE_NORMAL, HEARTOS_STATE_PROTECT);
++    CHECK(assess_heart_records(3, records, CAP, &ev) ==
++          SecurityEvidenceStatus::BreachRecorded);
++    CHECK(ev.record_count == 3 && ev.breach_records == 1 &&
++          ev.latest_breach_sequence == 11);
++    derive_from_telemetry(nullptr, &b, &s);
++    apply_security_evidence(&s, &ev);
++    CHECK((s.valid_mask & FEATURE_SECURITY) && s.features.security_threat == 1000);
++    CHECK(s.valid_mask == (FEATURE_MEMORY | FEATURE_PROCESS | FEATURE_SECURITY));
++    advise(&s, &adv);
++    /* I/O and temperature stay unavailable: still no classification. */
++    CHECK(adv.status == AdviceStatus::InsufficientInputs);
++    CHECK(adv.missing_mask & FEATURE_IO && adv.missing_mask & FEATURE_TEMPERATURE);
++    CHECK(!(adv.missing_mask & FEATURE_SECURITY));
++    CHECK(render_report(&s, &adv, text, sizeof(text)) > 0);
++    CHECK(strstr(text, "security_threat: 1000/1000") && strstr(text, "latest #11"));
++    CHECK(strstr(text, "not a claim that a threat is active now"));
++    CHECK(strstr(text, "io_load: unavailable") &&
++          strstr(text, "temperature_pressure: unavailable"));
++    CHECK(strstr(text, "classification: unavailable") && strlen(text) < 1280);
++
++    /* A breach record in a FULL window is still evidence (newest and oldest). */
++    fill(records, CAP, 100, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
++    records[0] = rec(100, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
++    CHECK(assess_heart_records(CAP, records, CAP, &ev) ==
++          SecurityEvidenceStatus::BreachRecorded && ev.record_count == CAP);
++    fill(records, CAP, 100, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
++    records[CAP - 1] = rec(100 + CAP - 1, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
++    CHECK(assess_heart_records(CAP, records, CAP, &ev) ==
++          SecurityEvidenceStatus::BreachRecorded &&
++          ev.latest_breach_sequence == 100 + CAP - 1);
++
++    /* No breach, history not full: complete since-boot history, zero. */
++    fill(records, 5, 1, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
++    CHECK(assess_heart_records(5, records, CAP, &ev) ==
++          SecurityEvidenceStatus::NoBreachCompleteHistory);
++    derive_from_telemetry(nullptr, &b, &s);
++    apply_security_evidence(&s, &ev);
++    CHECK((s.valid_mask & FEATURE_SECURITY) && s.features.security_threat == 0);
++    advise(&s, &adv);
++    render_report(&s, &adv, text, sizeof(text));
++    CHECK(strstr(text, "security_threat: 0/1000") &&
++          strstr(text, "complete since-boot Heart history") &&
++          strstr(text, "not proof that no threat exists"));
++    CHECK(adv.status == AdviceStatus::InsufficientInputs);
++    /* Empty history is complete too (kernel returns zero when empty). */
++    CHECK(assess_heart_records(0, records, CAP, &ev) ==
++          SecurityEvidenceStatus::NoBreachCompleteHistory && ev.record_count == 0);
++    CHECK(assess_heart_records(0, nullptr, CAP, &ev) ==
++          SecurityEvidenceStatus::NoBreachCompleteHistory);
++    /* Capacity - 1 records is still not full. */
++    fill(records, CAP - 1, 1, HEARTOS_HEART_SIGNAL_ALERT_CLEARED);
++    CHECK(assess_heart_records(CAP - 1, records, CAP, &ev) ==
++          SecurityEvidenceStatus::NoBreachCompleteHistory);
++
++    /* Full history without a breach is ambiguous: unavailable, never zero. */
++    fill(records, CAP, 1, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
++    CHECK(assess_heart_records(CAP, records, CAP, &ev) ==
++          SecurityEvidenceStatus::AmbiguousFullHistory);
++    derive_from_telemetry(nullptr, &b, &s);
++    apply_security_evidence(&s, &ev);
++    CHECK(!(s.valid_mask & FEATURE_SECURITY) && s.features.security_threat == 0);
++    CHECK(s.valid_mask == (FEATURE_MEMORY | FEATURE_PROCESS));
++    advise(&s, &adv);
++    render_report(&s, &adv, text, sizeof(text));
++    CHECK(strstr(text, "security_threat: unavailable (Heart history is full") &&
++          strstr(text, "may be overwritten"));
++
++    /* Syscall failure: unavailable, other features preserved. */
++    const int64_t errors[] = {-1, -14, -22, INT64_MIN};
++    for (int64_t err : errors)
++    {
++        memset(records, 0, sizeof(records));
++        CHECK(assess_heart_records(err, records, CAP, &ev) ==
++              SecurityEvidenceStatus::ReadFailed);
++        CHECK(ev.record_count == 0 && ev.breach_records == 0);
++        derive_from_telemetry(nullptr, &b, &s);
++        apply_security_evidence(&s, &ev);
++        CHECK(s.valid_mask == (FEATURE_MEMORY | FEATURE_PROCESS) &&
++              s.features.security_threat == 0 &&
++              s.features.memory_pressure == 750);
++    }
++    derive_from_telemetry(nullptr, &b, &s);
++    assess_heart_records(-14, records, CAP, &ev);
++    apply_security_evidence(&s, &ev);
++    advise(&s, &adv);
++    render_report(&s, &adv, text, sizeof(text));
++    CHECK(strstr(text, "security_threat: unavailable (Heart records could not be read)"));
++
++    /* Counts outside 0..capacity are malformed, not errors and not usable. */
++    fill(records, CAP, 1, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
++    CHECK(assess_heart_records(CAP + 1, records, CAP, &ev) ==
++          SecurityEvidenceStatus::MalformedRecords && ev.breach_records == 0);
++    CHECK(assess_heart_records(3, nullptr, CAP, &ev) ==
++          SecurityEvidenceStatus::MalformedRecords);
++
++    /* Malformed records anywhere in the window fail closed, even after (or
++     * before) a valid breach record; the evidence is cleared. */
++    auto expect_malformed = [&](HeartOSHeartRecord* r, size_t n, int line)
++    {
++        memset(&ev, 0xA5, sizeof(ev));
++        const SecurityEvidenceStatus st =
++            assess_heart_records((int64_t)n, r, CAP, &ev);
++        if (st != SecurityEvidenceStatus::MalformedRecords ||
++            ev.status != st || ev.record_count != 0 ||
++            ev.breach_records != 0 || ev.latest_breach_sequence != 0)
++        {
++            printf("FAIL line %d: records not rejected cleanly\n", line);
++            ++failures;
++        }
++        derive_from_telemetry(nullptr, &b, &s);
++        apply_security_evidence(&s, &ev);
++        if ((s.valid_mask & FEATURE_SECURITY) || s.features.security_threat != 0)
++        {
++            printf("FAIL line %d: malformed records produced a value\n", line);
++            ++failures;
++        }
++    };
++    for (int where = 0; where < 2; ++where)
++    {
++        const size_t n = 4;
++        const size_t bad = where == 0 ? 0 : 3;   /* before / after the breach */
++        auto fresh = [&]()
++        {
++            fill(records, n, 1, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
++            records[where == 0 ? 2 : 1] =
++                rec(where == 0 ? 3 : 2, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
++        };
++        fresh(); records[bad].version = HEARTOS_HEART_RECORD_VERSION + 1;
++        expect_malformed(records, n, __LINE__);
++        fresh(); records[bad].version = 0;
++        expect_malformed(records, n, __LINE__);
++        fresh(); records[bad].size = sizeof(HeartOSHeartRecord) - 1;
++        expect_malformed(records, n, __LINE__);
++        fresh(); records[bad].size = sizeof(HeartOSHeartRecord) + 1;
++        expect_malformed(records, n, __LINE__);
++        fresh(); records[bad].previous_state = HEARTOS_STATE_RECOVERY + 1;
++        expect_malformed(records, n, __LINE__);
++        fresh(); records[bad].next_state = 99;
++        expect_malformed(records, n, __LINE__);
++        fresh(); records[bad].signal = HEARTOS_HEART_SIGNAL_RECOVERY_COMPLETE + 1;
++        expect_malformed(records, n, __LINE__);
++        fresh(); records[bad].signal = 0xFFFFFFFFu;
++        expect_malformed(records, n, __LINE__);
++        fresh(); records[bad].reserved = 1;
++        expect_malformed(records, n, __LINE__);
++        fresh(); records[bad].sequence = 0;
++        expect_malformed(records, n, __LINE__);
++    }
++
++    /* Ordering: sequences must be strictly increasing and nonzero. */
++    fill(records, 4, 1, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
++    records[3] = rec(3, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);   /* duplicate */
++    expect_malformed(records, 4, __LINE__);
++    fill(records, 4, 1, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
++    records[3] = rec(2, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);   /* decreasing */
++    expect_malformed(records, 4, __LINE__);
++    fill(records, 4, 10, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
++    records[0].sequence = 11; records[1].sequence = 10;           /* swapped */
++    expect_malformed(records, 4, __LINE__);
++    fill(records, 3, 1, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
++    records[0].sequence = UINT64_MAX; records[1].sequence = 1;    /* wraparound */
++    expect_malformed(records, 3, __LINE__);
++    /* A gap (events dropped by retention) is fine; only order matters. */
++    records[0] = rec(5, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
++    records[1] = rec(9, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
++    records[2] = rec(UINT64_MAX, HEARTOS_HEART_SIGNAL_ALERT_CLEARED);
++    CHECK(assess_heart_records(3, records, CAP, &ev) ==
++          SecurityEvidenceStatus::BreachRecorded && ev.latest_breach_sequence == 9);
++    /* Malformed records after a good breach must not leave a stale value. */
++    derive_from_telemetry(nullptr, &b, &s);
++    apply_security_evidence(&s, &ev);
++    CHECK(s.valid_mask & FEATURE_SECURITY);
++    fill(records, 3, 1, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
++    records[2].reserved = 7;
++    assess_heart_records(3, records, CAP, &ev);
++    apply_security_evidence(&s, &ev);
++    CHECK(!(s.valid_mask & FEATURE_SECURITY) && s.features.security_threat == 0);
++    advise(&s, &adv);
++    render_report(&s, &adv, text, sizeof(text));
++    CHECK(strstr(text, "security_threat: unavailable (Heart records failed validation)"));
++
++    /* Argument errors. */
++    CHECK(assess_heart_records(0, records, CAP, nullptr) ==
++          SecurityEvidenceStatus::InvalidArgument);
++    CHECK(assess_heart_records(0, records, CAP - 1, &ev) ==
++          SecurityEvidenceStatus::InvalidArgument);
++    CHECK(assess_heart_records(0, records, CAP + 1, &ev) ==
++          SecurityEvidenceStatus::InvalidArgument &&
++          ev.status == SecurityEvidenceStatus::InvalidArgument);
++    apply_security_evidence(&s, &ev);
++    CHECK(!(s.valid_mask & FEATURE_SECURITY));
++    apply_security_evidence(nullptr, &ev);   /* must not crash */
++    apply_security_evidence(&s, nullptr);
++    CHECK(!(s.valid_mask & FEATURE_SECURITY));
++
++    /* General Heart state alone never sets the feature, in any state and in
++     * combination with the strongest telemetry. */
++    const uint32_t states[] = {HEARTOS_STATE_NORMAL, HEARTOS_STATE_ALERT,
++                               HEARTOS_STATE_PROTECT, HEARTOS_STATE_RECOVERY};
++    for (uint32_t state : states)
++    {
++        auto st = snap(200, 100, 30, 70, 0, 1000, 99, state);
++        derive_from_telemetry(&b, &st, &s);
++        CHECK(!(s.valid_mask & FEATURE_SECURITY) &&
++              s.features.security_threat == 0 && s.heart_state == state);
++        /* Records that only mention state transitions (no breach signal)
++         * in a partial history give zero, never a breach. */
++        fill(records, 2, 1, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
++        records[1] = rec(2, HEARTOS_HEART_SIGNAL_HIGH_LOAD, HEARTOS_STATE_NORMAL, state);
++        assess_heart_records(2, records, CAP, &ev);
++        apply_security_evidence(&s, &ev);
++        CHECK(ev.status == SecurityEvidenceStatus::NoBreachCompleteHistory &&
++              ev.breach_records == 0 && s.features.security_threat == 0);
++        /* Every non-breach signal, including the severe ones, is not breach. */
++        for (uint32_t signal = 0; signal <= HEARTOS_HEART_SIGNAL_RECOVERY_COMPLETE; ++signal)
++        {
++            if (signal == HEARTOS_HEART_SIGNAL_SECURITY_BREACH)
++                continue;
++            records[0] = rec(1, signal, HEARTOS_STATE_NORMAL, HEARTOS_STATE_PROTECT);
++            CHECK(assess_heart_records(1, records, CAP, &ev) ==
++                  SecurityEvidenceStatus::NoBreachCompleteHistory);
++        }
++    }
++
++    /* apply never touches the other five features or their validity. */
++    derive_from_telemetry(&a, &b, &s);
++    const Features before = s.features;
++    const uint8_t mask_before = s.valid_mask;
++    records[0] = rec(1, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
++    assess_heart_records(1, records, CAP, &ev);
++    apply_security_evidence(&s, &ev);
++    CHECK(s.features.cpu_load == before.cpu_load &&
++          s.features.memory_pressure == before.memory_pressure &&
++          s.features.process_load == before.process_load &&
++          s.features.io_load == 0 && s.features.temperature_pressure == 0);
++    CHECK((s.valid_mask & ~FEATURE_SECURITY) == (mask_before & ~FEATURE_SECURITY));
++
++    /* Even a recorded breach plus valid CPU/memory/process cannot classify
++     * while I/O and temperature have no source. */
++    advise(&s, &adv);
++    CHECK(adv.status == AdviceStatus::InsufficientInputs &&
++          adv.missing_mask == FEATURE_NO_SOURCE);
++}
++
+ int main()
+ {
+     /* Live telemetry derives exactly three features. */
+@@ -186,6 +472,8 @@
+     CHECK(!advise(nullptr, &adv) && adv.status == AdviceStatus::InvalidInput);
+     CHECK(!advise(&full, nullptr));
+ 
++    security_tests();
++
+     if (failures) { printf("%d failure(s)\n", failures); return 1; }
+     printf("heart_ai_bridge_test: OK\n");
+     return 0;
+diff -ru phase9_orig/tests/shell_hai_host_test.c phase9_src/tests/shell_hai_host_test.c
+--- phase9_orig/tests/shell_hai_host_test.c	2026-12-07 13:28:42.642468894 +0500
++++ phase9_src/tests/shell_hai_host_test.c	2026-12-07 13:32:44.645660833 +0500
+@@ -28,6 +28,47 @@
+     return script_result[i];
+ }
+ 
++/* Scripted GET_HEART_RECORDS seam, independent of the telemetry script. */
++static HeartOSHeartRecord rec_buf[HEARTOS_HEART_RECORD_CAPACITY];
++static size_t rec_filled;
++static int64_t rec_result;
++static unsigned rec_calls;
++static size_t rec_last_capacity;
++
++static int64_t scripted_records_hook(HeartOSHeartRecord* out, size_t capacity)
++{
++    ++rec_calls;
++    rec_last_capacity = capacity;
++    if (rec_result > 0 && (size_t)rec_result <= capacity)
++        memcpy(out, rec_buf, (size_t)rec_result * sizeof(*out));
++    else if (rec_filled)
++        memcpy(out, rec_buf, rec_filled * sizeof(*out));
++    return rec_result;
++}
++
++static HeartOSHeartRecord rec(uint64_t sequence, uint32_t signal)
++{
++    HeartOSHeartRecord r;
++    memset(&r, 0, sizeof(r));
++    r.version = HEARTOS_HEART_RECORD_VERSION;
++    r.size = sizeof(r);
++    r.sequence = sequence;
++    r.previous_state = HEARTOS_STATE_NORMAL;
++    r.signal = signal;
++    r.next_state = HEARTOS_STATE_NORMAL;
++    return r;
++}
++
++/* n records, sequences 1..n, all `signal`; result = n. */
++static void records(size_t n, uint32_t signal)
++{
++    memset(rec_buf, 0, sizeof(rec_buf));
++    for (size_t i = 0; i < n; ++i)
++        rec_buf[i] = rec(i + 1, signal);
++    rec_filled = n;
++    rec_result = (int64_t)n;
++}
++
+ static HeartOSTelemetrySnapshot snap(uint64_t pit, uint64_t idle, uint64_t kernel,
+                                      uint64_t process, uint64_t free_pages,
+                                      uint64_t total, uint64_t procs,
+@@ -45,6 +86,9 @@
+ 
+ static void reset(void)
+ {
++    rec_calls = 0; rec_filled = 0; rec_last_capacity = 0;
++    rec_result = -1;   /* default: record read fails, security unavailable */
++    memset(rec_buf, 0, sizeof(rec_buf));
+     script_count = script_next = hook_calls = 0;
+     shell_hai_have_baseline = 0;
+     memset(&shell_hai_baseline, 0, sizeof(shell_hai_baseline));
+@@ -76,6 +120,17 @@
+ int main(void)
+ {
+     heartos_shell_test_telemetry_hook = scripted_hook;
++    heartos_shell_test_records_hook = NULL;   /* records seam starts unhooked */
++
++    /* An unhooked records seam fails closed (never int 0x80 on a host): the
++     * security feature is unavailable but telemetry features still report. */
++    reset();
++    push(snap(100, 50, 10, 40, 800, 1000, 2, HEARTOS_STATE_NORMAL), 0);
++    CHECK(run("hai") > 0 && has("memory_pressure: 200/1000"));
++    CHECK(has("security_threat: unavailable (Heart records could not be read)"));
++    CHECK(never_classified());
++
++    heartos_shell_test_records_hook = scripted_records_hook;
+ 
+     /* First call: derived memory/process values, CPU honestly unavailable. */
+     reset();
+@@ -135,6 +190,143 @@
+     push(snap(200, 100, 30, 70, 250, 1000, 4, HEARTOS_STATE_NORMAL), 0);
+     CHECK(run("hai") > 0 && has("cpu_load: 500/1000"));
+ 
++    /* ---- Security evidence from GET_HEART_RECORDS ---- */
++    /* Direct breach record: recorded evidence, not an active-threat claim. */
++    reset();
++    records(3, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
++    rec_buf[1] = rec(2, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
++    push(snap(100, 50, 10, 40, 800, 1000, 2, HEARTOS_STATE_NORMAL), 0);
++    CHECK(run("hai") > 0);
++    CHECK(rec_calls == 1 && rec_last_capacity == HEARTOS_HEART_RECORD_CAPACITY);
++    CHECK(has("security_threat: 1000/1000") && has("recorded security-breach evidence"));
++    CHECK(has("not a claim that a threat is active now"));
++    CHECK(has("memory_pressure: 200/1000") && has("process_load: 250/1000"));
++    CHECK(has("io_load: unavailable") && has("temperature_pressure: unavailable"));
++    CHECK(has("classification: unavailable") && has("none were guessed"));
++    CHECK(never_classified() && strlen(out) < HEARTAI_SHELL_REPORT_CAPACITY);
++
++    /* No breach, not full: complete since-boot history, reported as zero. */
++    reset();
++    records(5, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
++    push(snap(100, 50, 10, 40, 800, 1000, 2, HEARTOS_STATE_ALERT), 0);
++    CHECK(run("hai") > 0 && has("security_threat: 0/1000"));
++    CHECK(has("complete since-boot Heart history") && has("not proof that no threat exists"));
++    CHECK(never_classified());
++    /* Empty history is complete too. */
++    reset();
++    rec_result = 0;
++    push(snap(100, 50, 10, 40, 800, 1000, 2, HEARTOS_STATE_NORMAL), 0);
++    CHECK(run("hai") > 0 && has("security_threat: 0/1000"));
++
++    /* Full history without a breach: ambiguous, unavailable, never zero. */
++    reset();
++    records(HEARTOS_HEART_RECORD_CAPACITY, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
++    push(snap(100, 50, 10, 40, 800, 1000, 2, HEARTOS_STATE_NORMAL), 0);
++    CHECK(run("hai") > 0 && has("security_threat: unavailable (Heart history is full"));
++    CHECK(!has("security_threat: 0/1000") && has("memory_pressure: 200/1000"));
++    CHECK(never_classified());
++    /* ... but a breach record in a full window is still evidence. */
++    records(HEARTOS_HEART_RECORD_CAPACITY, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
++    rec_buf[HEARTOS_HEART_RECORD_CAPACITY - 1] =
++        rec(HEARTOS_HEART_RECORD_CAPACITY, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
++    push(snap(200, 100, 30, 70, 250, 1000, 4, HEARTOS_STATE_NORMAL), 0);
++    CHECK(run("hai") > 0 && has("security_threat: 1000/1000") && has("cpu_load: 500/1000"));
++
++    /* Syscall failure: security unavailable, valid telemetry still shown. */
++    reset();
++    rec_result = -14;
++    push(snap(100, 50, 10, 40, 800, 1000, 2, HEARTOS_STATE_NORMAL), 0);
++    CHECK(run("hai") > 0 && has("security_threat: unavailable (Heart records could not be read)"));
++    CHECK(has("memory_pressure: 200/1000") && has("process_load: 250/1000"));
++    CHECK(!has("1000/1000") && never_classified());
++    reset();
++    rec_result = -22;
++    push(snap(100, 50, 10, 40, 800, 1000, 2, HEARTOS_STATE_NORMAL), 0);
++    CHECK(run("hai") > 0 && has("Heart records could not be read"));
++
++    /* Malformed records (also a count above capacity): unavailable. */
++    reset();
++    records(4, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
++    rec_buf[3].reserved = 1;                    /* breach seen first, then bad */
++    push(snap(100, 50, 10, 40, 800, 1000, 2, HEARTOS_STATE_NORMAL), 0);
++    CHECK(run("hai") > 0 && has("security_threat: unavailable (Heart records failed validation)"));
++    CHECK(!has("1000/1000") && has("memory_pressure: 200/1000") && never_classified());
++    reset();
++    records(2, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
++    rec_buf[0].version = HEARTOS_HEART_RECORD_VERSION + 1;
++    push(snap(100, 50, 10, 40, 800, 1000, 2, HEARTOS_STATE_NORMAL), 0);
++    CHECK(run("hai") > 0 && has("failed validation") && !has("1000/1000"));
++    reset();
++    records(2, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
++    rec_result = HEARTOS_HEART_RECORD_CAPACITY + 1;
++    push(snap(100, 50, 10, 40, 800, 1000, 2, HEARTOS_STATE_NORMAL), 0);
++    CHECK(run("hai") > 0 && has("failed validation") && !has("1000/1000"));
++
++    /* Bad ordering: duplicate and decreasing sequences are rejected. */
++    reset();
++    records(3, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
++    rec_buf[2].sequence = rec_buf[1].sequence;
++    push(snap(100, 50, 10, 40, 800, 1000, 2, HEARTOS_STATE_NORMAL), 0);
++    CHECK(run("hai") > 0 && has("failed validation") && !has("1000/1000"));
++    reset();
++    records(3, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
++    rec_buf[0].sequence = 9;
++    push(snap(100, 50, 10, 40, 800, 1000, 2, HEARTOS_STATE_NORMAL), 0);
++    CHECK(run("hai") > 0 && has("failed validation") && !has("1000/1000"));
++
++    /* General Heart state alone never sets the feature, in any state, even
++     * with an unavailable or ambiguous record read. */
++    for (uint32_t state = HEARTOS_STATE_NORMAL; state <= HEARTOS_STATE_RECOVERY; ++state)
++    {
++        reset();
++        rec_result = -1;
++        push(snap(100, 50, 10, 40, 0, 1000, 99, state), 0);
++        CHECK(run("hai") > 0 && !has("security_threat: 1000") &&
++              !has("security_threat: 0/1000") && has("security_threat: unavailable"));
++        reset();
++        records(HEARTOS_HEART_RECORD_CAPACITY, HEARTOS_HEART_SIGNAL_CRITICAL_FAILURE);
++        push(snap(100, 50, 10, 40, 0, 1000, 99, state), 0);
++        CHECK(run("hai") > 0 && has("security_threat: unavailable") && never_classified());
++    }
++
++    /* Invalid telemetry rejects the report before any record is read, and a
++     * telemetry syscall failure never reaches the record read either. */
++    reset();
++    records(2, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
++    HeartOSTelemetrySnapshot invalid = snap(100, 50, 10, 40, 800, 1000, 2, HEARTOS_STATE_NORMAL);
++    invalid.version = HEARTOS_TELEMETRY_VERSION + 1;
++    push(invalid, 0);
++    CHECK(run("hai") > 0 && has("failed validation") && !has("security_threat"));
++    CHECK(!has("1000/1000") && shell_hai_have_baseline == 0);
++    reset();
++    records(2, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
++    push(snap(100, 50, 10, 40, 800, 1000, 2, HEARTOS_STATE_NORMAL), (uint64_t)-14);
++    CHECK(run("hai") > 0 && has("could not be read") && rec_calls == 0 &&
++          !has("security_threat"));
++
++    /* A record problem does not discard or poison the CPU baseline. */
++    reset();
++    rec_result = -14;
++    push(snap(100, 50, 10, 40, 800, 1000, 2, HEARTOS_STATE_NORMAL), 0);
++    CHECK(run("hai") > 0 && shell_hai_have_baseline == 1);
++    records(1, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
++    push(snap(200, 100, 30, 70, 250, 1000, 4, HEARTOS_STATE_NORMAL), 0);
++    CHECK(run("hai") > 0 && has("cpu_load: 500/1000") && has("security_threat: 1000/1000"));
++    CHECK(rec_calls == 2);   /* exactly one record read per hai run */
++
++    /* The record seam is read-only: the scripted hook sees a zeroed buffer
++     * of exactly the documented capacity and nothing else runs. `hai` rejects
++     * arguments before reading records. */
++    reset();
++    CHECK(run("hai now") > 0 && has("Usage: hai") && hook_calls == 0 && rec_calls == 0);
++
++    /* An empty or unhooked seam never fabricates a value. */
++    reset();
++    heartos_shell_test_records_hook = NULL;
++    push(snap(100, 50, 10, 40, 800, 1000, 2, HEARTOS_STATE_NORMAL), 0);
++    CHECK(run("hai") > 0 && has("security_threat: unavailable") && never_classified());
++    heartos_shell_test_records_hook = scripted_records_hook;
++
+     /* Syscall failure: nothing is reported or invented. */
+     reset();
+     push(snap(100, 50, 10, 40, 800, 1000, 2, HEARTOS_STATE_NORMAL), (uint64_t)-14);
+diff -ru phase9_orig/user/README.md phase9_src/user/README.md
+--- phase9_orig/user/README.md	2026-12-07 13:28:42.642506352 +0500
++++ phase9_src/user/README.md	2026-12-07 13:33:26.976734046 +0500
+@@ -10,11 +10,15 @@
+ yet. `Hrecords` displays the newest 32 kernel-recorded Heart signals with their
+ state transitions. `hai` prints a read-only HeartAI advisory built from the
+ same telemetry snapshot syscall: CPU load (after a second `hai` run supplies a
+-baseline), memory pressure, and process load, with I/O, temperature, and
+-security-threat shown as unavailable. It never prints a classification today,
+-is labeled advisory and unvalidated (the starter model is hand-authored), and
+-cannot change Heart state, capabilities, programs, files, or ValveManager
+-decisions. See `heart/HeartAI/README.md` for its limits.
++baseline), memory pressure, and process load, with I/O and temperature shown
++as unavailable. It also reads the read-only Heart records once and reports
++security-threat only from validated kernel records: a recorded breach, or no
++breach in a complete (not full) history; a full history without a breach, a
++failed read, or malformed records leave it unavailable, and Heart state alone
++never sets it. It never prints a classification today, is labeled advisory and
++unvalidated (the starter model is hand-authored), and cannot change Heart state,
++capabilities, programs, files, or ValveManager decisions. See
++`heart/HeartAI/README.md` for its limits.
+ Eight unsupported syscall numbers within one PIT second
+ trigger the initial probe detector; the disposable QEMU disk includes
+ `PROBE.ELF` for testing. `Heart::report` is kernel-only, so the shell can inspect
+diff -ru phase9_orig/user/shell/main.c phase9_src/user/shell/main.c
+--- phase9_orig/user/shell/main.c	2026-12-07 13:28:42.642531122 +0500
++++ phase9_src/user/shell/main.c	2026-12-07 13:29:09.046165720 +0500
+@@ -1318,9 +1318,11 @@
+ }
+ 
+ #ifdef HEARTOS_SHELL_HOST_TEST
+-/* Host-only seam: lets tests script GET_TELEMETRY results. It is not compiled
+- * into the freestanding shell, which always uses the real syscall below. */
++/* Host-only seams: let tests script GET_TELEMETRY and GET_HEART_RECORDS
++ * results independently. They are not compiled into the freestanding shell,
++ * which always uses the real syscalls below. */
+ uint64_t (*heartos_shell_test_telemetry_hook)(HeartOSTelemetrySnapshot*);
++int64_t (*heartos_shell_test_records_hook)(HeartOSHeartRecord*, size_t);
+ #endif
+ 
+ static uint64_t hai_read_telemetry(HeartOSTelemetrySnapshot* snapshot)
+@@ -1334,12 +1336,30 @@
+ #endif
+ }
+ 
+-/* Read-only HeartAI advisory. Uses only GET_TELEMETRY plus the bridge's own
+- * validation and rendering; it changes no Heart state, capability, program,
+- * file, or ValveManager decision. */
++/* One GET_HEART_RECORDS read for the advisory's security evidence. The result
++ * is the syscall's RAX as a signed value; the bridge validates everything. */
++static int64_t hai_read_records(HeartOSHeartRecord* records)
++{
++#ifdef HEARTOS_SHELL_HOST_TEST
++    /* Never fall back to int 0x80 on a host; fail closed instead. */
++    return heartos_shell_test_records_hook
++        ? heartos_shell_test_records_hook(records, HEARTOS_HEART_RECORD_CAPACITY)
++        : (int64_t)-1;
++#else
++    return (int64_t)syscall2(
++        SYS_GET_HEART_RECORDS, (uint64_t)(uintptr_t)records,
++        HEARTOS_HEART_RECORD_CAPACITY);
++#endif
++}
++
++/* Read-only HeartAI advisory. Uses only GET_TELEMETRY and GET_HEART_RECORDS
++ * plus the bridge's own validation and rendering; it changes no Heart state,
++ * capability, program, file, or ValveManager decision. A failed or malformed
++ * record read only makes the security feature unavailable. */
+ static void execute_hai(void)
+ {
+     HeartOSTelemetrySnapshot snapshot = {0};
++    HeartOSHeartRecord records[HEARTOS_HEART_RECORD_CAPACITY] = {{0}};
+     char report[HEARTAI_SHELL_REPORT_CAPACITY];
+     size_t length = 0;
+ 
+@@ -1349,8 +1369,10 @@
+         return;
+     }
+ 
+-    const int status = heartai_shell_report(
++    const int64_t records_result = hai_read_records(records);
++    const int status = heartai_shell_report_with_records(
+         shell_hai_have_baseline ? &shell_hai_baseline : NULL, &snapshot,
++        records_result, records, HEARTOS_HEART_RECORD_CAPACITY,
+         report, sizeof(report), &length);
+     if (status == HEARTAI_SHELL_OK)
+     {

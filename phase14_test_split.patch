@@ -1,0 +1,269 @@
+diff -ru -x __pycache__ -x build a/heart/HeartAI/README.md b/heart/HeartAI/README.md
+--- a/heart/HeartAI/README.md	2026-12-07 13:39:42.000000000 +0500
++++ b/heart/HeartAI/README.md	2026-12-08 00:37:46.343539892 +0500
+@@ -26,11 +26,16 @@
+ 
+ Each feature is an integer from 0 to 1000. Labels are `NORMAL`, `HIGH_LOAD`,
+ `MEMORY_PRESSURE`, `ANOMALY`, and `CRITICAL`; provide at least two rows for
+-each label so each one appears in both the training and validation splits. The
+-tool does not generate or infer labels. Its deterministic stratified split
+-reserves 20% for validation by default, trains the same 6-input/5-hidden/5-class
+-network, prints validation accuracy and a confusion matrix, then quantizes and
+-exports a C++ header.
++each label so each one appears in the training, validation, and test splits
++(at least three per label; fewer is rejected). The tool does not generate or
++infer labels. Its deterministic, seeded stratified split reserves 20% for
++validation (`--validation-fraction`) and 20% for a held-out test set
++(`--test-fraction`); the two fractions must each be in (0, 0.5) and sum to at
++most 0.5. The partitions are disjoint and every label appears in each. It trains
++the same 6-input/5-hidden/5-class network on the training split, prints
++validation and test accuracy with confusion matrices, then quantizes and exports
++a C++ header. The test split is reported only: it is evaluated once after
++training and never drives export or tuning.
+ 
+ In Ubuntu, train and export with:
+ 
+@@ -41,7 +46,10 @@
+ The output is `heart/HeartAI/trained_model.hpp`; the C++ classifier uses it
+ when present, otherwise it falls back to the hand-authored starter weights.
+ For an explicit validation gate, run the script directly with
+-`--min-validation-accuracy 0.80`. Inspect the dataset and validation results
++`--min-validation-accuracy 0.80`; the gate uses validation accuracy only, not
++the test split. Small datasets give very noisy test numbers, and a test result
++is evidence about that dataset only, not proof the labels or model are valid for
++real systems. Inspect the dataset and validation results
+ before using or committing generated weights. This model classifies OS health
+ and security features; it is not a model of human cardiac physiology. Trusted
+ security-event sources, real hardware signals, suitable labels, and connecting
+diff -ru -x __pycache__ -x build a/tests/heart_ai_training_test.py b/tests/heart_ai_training_test.py
+--- a/tests/heart_ai_training_test.py	2026-11-30 12:25:20.000000000 +0500
++++ b/tests/heart_ai_training_test.py	2026-12-08 00:37:46.342997534 +0500
+@@ -37,10 +37,12 @@
+ 
+     def test_training_validation_and_weight_export(self):
+         samples = train_heart_ai.load_dataset(self.csv_path)
+-        training, validation = train_heart_ai.stratified_split(
++        training, validation, test = train_heart_ai.stratified_split(
+             samples, 0.2, 7)
+         self.assertEqual(len(samples), 25)
+         self.assertEqual(len(validation), 5)
++        self.assertEqual(len(test), 5)
++        self.assertEqual(len(training), 15)
+ 
+         model = train_heart_ai.train_model(training, 30, 0.03, 7)
+         accuracy, matrix = train_heart_ai.evaluate(model, validation)
+@@ -54,6 +56,82 @@
+         self.assertIn("hidden_weights[5][6]", exported)
+         self.assertIn("output_weights[5][5]", exported)
+ 
++    def test_split_is_stratified_disjoint_and_deterministic(self):
++        samples = []
++        for label in range(len(train_heart_ai.LABELS)):
++            for n in range(10):
++                samples.append(([n / 1000.0] * 6, label))
++        first = train_heart_ai.stratified_split(samples, 0.2, 3, 0.3)
++        again = train_heart_ai.stratified_split(samples, 0.2, 3, 0.3)
++        other = train_heart_ai.stratified_split(samples, 0.2, 4, 0.3)
++        self.assertEqual(first, again)
++        self.assertNotEqual(first[2], other[2])
++        training, validation, test = first
++        self.assertEqual(
++            (len(training), len(validation), len(test)), (25, 10, 15))
++        keys = [{(tuple(v), l) for v, l in part} for part in first]
++        self.assertEqual(sum(len(k) for k in keys), len(samples))
++        self.assertFalse(keys[0] & keys[1] or keys[0] & keys[2]
++                         or keys[1] & keys[2])
++        for part in first:
++            self.assertEqual({l for _, l in part},
++                             set(range(len(train_heart_ai.LABELS))))
++
++    def test_smallest_class_fills_every_partition(self):
++        self.assertEqual(train_heart_ai.split_counts(3, 0.2, 0.2), (1, 1, 1))
++        for size in range(3, 40):
++            for vf, tf in ((0.2, 0.2), (0.4, 0.1), (0.1, 0.4), (0.25, 0.25)):
++                t, v, e = train_heart_ai.split_counts(size, vf, tf)
++                self.assertGreaterEqual(min(t, v, e), 1)
++                self.assertEqual(t + v + e, size)
++
++    def test_cli_reports_test_split_and_rejects_bad_fractions(self):
++        output = self.root / "cli_model2.hpp"
++        buffer = io.StringIO()
++        with contextlib.redirect_stdout(buffer):
++            result = train_heart_ai.main([
++                str(self.csv_path), "--output", str(output), "--epochs", "5"])
++        self.assertEqual(result, 0)
++        text = buffer.getvalue()
++        self.assertIn("train 15, validation 5, test 5", text)
++        self.assertIn("validation confusion matrix", text)
++        self.assertIn("test confusion matrix", text)
++        for bad in (["--test-fraction", "0"], ["--test-fraction", "0.5"],
++                    ["--validation-fraction", "0.3", "--test-fraction", "0.3"]):
++            with contextlib.redirect_stderr(io.StringIO()), \
++                    self.assertRaises(SystemExit):
++                train_heart_ai.main([str(self.csv_path)] + bad)
++
++    def test_gate_uses_validation_not_test_and_blocks_export(self):
++        real = train_heart_ai.evaluate
++        zero = [[0] * 5 for _ in range(5)]
++        calls = []
++
++        def fake(validation_accuracy, test_accuracy):
++            def evaluate(model, samples):
++                calls.append(len(samples))
++                value = validation_accuracy if len(calls) % 2 else test_accuracy
++                return value, zero
++            return evaluate
++
++        args = lambda out: [str(self.csv_path), "--output", str(out),
++                            "--epochs", "1", "--min-validation-accuracy", "0.5"]
++        try:
++            blocked = self.root / "blocked.hpp"
++            train_heart_ai.evaluate = fake(0.0, 1.0)
++            with contextlib.redirect_stdout(io.StringIO()), \
++                    contextlib.redirect_stderr(io.StringIO()):
++                self.assertEqual(train_heart_ai.main(args(blocked)), 1)
++            self.assertFalse(blocked.exists())
++
++            allowed = self.root / "allowed.hpp"
++            train_heart_ai.evaluate = fake(1.0, 0.0)
++            with contextlib.redirect_stdout(io.StringIO()):
++                self.assertEqual(train_heart_ai.main(args(allowed)), 0)
++            self.assertTrue(allowed.is_file())
++        finally:
++            train_heart_ai.evaluate = real
++
+     def test_cli_exports_only_after_validation(self):
+         output = self.root / "cli_model.hpp"
+         with contextlib.redirect_stdout(io.StringIO()):
+@@ -71,7 +149,7 @@
+             writer.writerow(list(train_heart_ai.FEATURES) + ["label"])
+             writer.writerow([100, 100, 100, 100, 100, 0, "NORMAL"])
+             writer.writerow([110, 100, 100, 100, 100, 0, "NORMAL"])
+-        with self.assertRaisesRegex(ValueError, "at least two examples"):
++        with self.assertRaisesRegex(ValueError, "at least three examples"):
+             train_heart_ai.stratified_split(
+                 train_heart_ai.load_dataset(only_normal), 0.2, 1)
+ 
+diff -ru -x __pycache__ -x build a/tools/train_heart_ai.py b/tools/train_heart_ai.py
+--- a/tools/train_heart_ai.py	2026-11-30 12:25:20.000000000 +0500
++++ b/tools/train_heart_ai.py	2026-12-08 00:37:36.508344424 +0500
+@@ -60,7 +60,27 @@
+     return samples
+ 
+ 
+-def stratified_split(samples, validation_fraction, seed):
++def split_counts(size, validation_fraction, test_fraction):
++    """Return (train, validation, test) sizes for one class; each is >= 1."""
++    validation = max(1, int(round(size * validation_fraction)))
++    test = max(1, int(round(size * test_fraction)))
++    while validation + test > size - 1:
++        if validation >= test and validation > 1:
++            validation -= 1
++        elif test > 1:
++            test -= 1
++        else:
++            break
++    return size - validation - test, validation, test
++
++
++def stratified_split(samples, validation_fraction, seed, test_fraction=0.2):
++    """Deterministic per-class split into (training, validation, test).
++
++    Every label contributes at least one example to each partition, so a
++    label with fewer than three examples is rejected. The three partitions
++    are disjoint. The test partition is for final reporting only.
++    """
+     by_label = [[] for _ in LABELS]
+     for sample in samples:
+         by_label[sample[1]].append(sample)
+@@ -68,21 +88,24 @@
+     rng = random.Random(seed)
+     training = []
+     validation = []
++    test = []
+     for index, group in enumerate(by_label):
+-        if len(group) < 2:
++        if len(group) < 3:
+             raise ValueError(
+-                f"need at least two examples for {LABELS[index]} "
+-                "to create a train/validation split"
++                f"need at least three examples for {LABELS[index]} "
++                f"(found {len(group)}) to create a train/validation/test split"
+             )
+         rng.shuffle(group)
+-        validation_count = max(1, int(round(len(group) * validation_fraction)))
+-        validation_count = min(validation_count, len(group) - 1)
++        _, validation_count, test_count = split_counts(
++            len(group), validation_fraction, test_fraction)
+         validation.extend(group[:validation_count])
+-        training.extend(group[validation_count:])
++        test.extend(group[validation_count:validation_count + test_count])
++        training.extend(group[validation_count + test_count:])
+ 
+     rng.shuffle(training)
+     rng.shuffle(validation)
+-    return training, validation
++    rng.shuffle(test)
++    return training, validation, test
+ 
+ 
+ def softmax(logits):
+@@ -219,6 +242,14 @@
+     temporary.replace(destination)
+ 
+ 
++def print_report(name, accuracy, confusion):
++    print(f"{name} accuracy: {accuracy:.1%}")
++    print(f"{name} confusion matrix (actual rows, predicted columns):")
++    print("labels: " + ", ".join(LABELS))
++    for label, row in zip(LABELS, confusion):
++        print(label + ": " + ", ".join(str(count) for count in row))
++
++
+ def main(argv=None):
+     parser = argparse.ArgumentParser(description=__doc__)
+     parser.add_argument("dataset", help="labeled CSV; never generated by this tool")
+@@ -226,6 +257,7 @@
+     parser.add_argument("--epochs", type=int, default=300)
+     parser.add_argument("--learning-rate", type=float, default=0.03)
+     parser.add_argument("--validation-fraction", type=float, default=0.2)
++    parser.add_argument("--test-fraction", type=float, default=0.2)
+     parser.add_argument("--seed", type=int, default=42)
+     parser.add_argument("--min-validation-accuracy", type=float)
+     args = parser.parse_args(argv)
+@@ -234,24 +266,27 @@
+         parser.error("epochs must be positive and learning-rate must be in (0, 1]")
+     if not 0.0 < args.validation_fraction < 0.5:
+         parser.error("validation-fraction must be greater than 0 and less than 0.5")
++    if not 0.0 < args.test_fraction < 0.5:
++        parser.error("test-fraction must be greater than 0 and less than 0.5")
++    if args.validation_fraction + args.test_fraction > 0.5:
++        parser.error("validation-fraction plus test-fraction must not exceed 0.5")
+     if args.min_validation_accuracy is not None and not (
+             0.0 <= args.min_validation_accuracy <= 1.0):
+         parser.error("min-validation-accuracy must be in 0..1")
+ 
+     try:
+         samples = load_dataset(args.dataset)
+-        training, validation = stratified_split(
+-            samples, args.validation_fraction, args.seed)
++        training, validation, test = stratified_split(
++            samples, args.validation_fraction, args.seed, args.test_fraction)
+         model = train_model(training, args.epochs,
+                             args.learning_rate, args.seed)
+         accuracy, confusion = evaluate(model, validation)
++        test_accuracy, test_confusion = evaluate(model, test)
+         print(f"samples: {len(samples)} (train {len(training)}, "
+-              f"validation {len(validation)})")
+-        print(f"validation accuracy: {accuracy:.1%}")
+-        print("validation confusion matrix (actual rows, predicted columns):")
+-        print("labels: " + ", ".join(LABELS))
+-        for label, row in zip(LABELS, confusion):
+-            print(label + ": " + ", ".join(str(count) for count in row))
++              f"validation {len(validation)}, test {len(test)})")
++        print_report("validation", accuracy, confusion)
++        print_report("test", test_accuracy, test_confusion)
++        print("The test split is reported only; it does not affect export.")
+ 
+         if args.min_validation_accuracy is not None and \
+                 accuracy < args.min_validation_accuracy:

@@ -1,0 +1,928 @@
+--- a/scripts/create_ahci_test_disk.py
++++ b/scripts/create_ahci_test_disk.py
+@@ -98,9 +98,9 @@
+ 
+ 
+ def main() -> None:
+-    if len(sys.argv) not in (2, 3, 4, 5, 6, 7, 8):
++    if len(sys.argv) not in (2, 3, 4, 5, 6, 7, 8, 9):
+         raise SystemExit(
+-            f"usage: {sys.argv[0]} OUTPUT.img [HELLO.ELF [PROBE.ELF [CAPABILITY.ELF [HELLO.EXE [MEMTEST.EXE [BADWRITE.ELF]]]]]]"
++            f"usage: {sys.argv[0]} OUTPUT.img [HELLO.ELF [PROBE.ELF [CAPABILITY.ELF [HELLO.EXE [MEMTEST.EXE [BADWRITE.ELF [BADPTR.ELF]]]]]]]"
+         )
+ 
+     image_path = pathlib.Path(sys.argv[1])
+@@ -111,10 +111,12 @@
+         capability_elf = pathlib.Path(sys.argv[4]).read_bytes()
+     hello_pe = pathlib.Path(sys.argv[5]).read_bytes() if len(sys.argv) >= 6 else None
+     memory_pe = pathlib.Path(sys.argv[6]).read_bytes() if len(sys.argv) >= 7 else None
+-    badwrite_elf = pathlib.Path(sys.argv[7]).read_bytes() if len(sys.argv) == 8 else None
++    badwrite_elf = pathlib.Path(sys.argv[7]).read_bytes() if len(sys.argv) >= 8 else None
++    badptr_elf = pathlib.Path(sys.argv[8]).read_bytes() if len(sys.argv) == 9 else None
+     for name, elf in (("HELLO.ELF", hello_elf), ("PROBE.ELF", probe_elf),
+                       ("CAPABILITY.ELF", capability_elf),
+-                      ("BADWRITE.ELF", badwrite_elf)):
++                      ("BADWRITE.ELF", badwrite_elf),
++                      ("BADPTR.ELF", badptr_elf)):
+         if elf is not None and (not elf or len(elf) > SECTOR_SIZE):
+             raise SystemExit(f"{name} must fit within one 512-byte FAT32 cluster")
+     if hello_pe is not None and (not hello_pe or len(hello_pe) > 4096):
+@@ -132,6 +134,8 @@
+     )
+     # BADWRITE.ELF (one cluster) follows the last PE fixture cluster.
+     badwrite_first_cluster = memory_pe_first_cluster + memory_pe_cluster_count
++    # BADPTR.ELF (one cluster) follows BADWRITE.ELF.
++    badptr_first_cluster = badwrite_first_cluster + 1
+     image_path.parent.mkdir(parents=True, exist_ok=True)
+ 
+     entries = bytearray(ENTRY_COUNT * ENTRY_SIZE)
+@@ -222,6 +226,8 @@
+             struct.pack_into("<I", fat, (memory_pe_first_cluster + index) * 4, next_cluster)
+     if badwrite_elf is not None:
+         struct.pack_into("<I", fat, badwrite_first_cluster * 4, 0x0FFFFFFF)
++    if badptr_elf is not None:
++        struct.pack_into("<I", fat, badptr_first_cluster * 4, 0x0FFFFFFF)
+ 
+     root_directory = bytearray(SECTOR_SIZE)
+     root_directory[0:32] = make_directory_entry(
+@@ -255,6 +261,10 @@
+         root_directory[256:288] = make_directory_entry(
+             b"BADWRITEELF", 0x20, badwrite_first_cluster, len(badwrite_elf)
+         )
++    if badptr_elf is not None:
++        root_directory[288:320] = make_directory_entry(
++            b"BADPTR  ELF", 0x20, badptr_first_cluster, len(badptr_elf)
++        )
+ 
+     docs_directory = bytearray(SECTOR_SIZE)
+     docs_directory[0:32] = make_directory_entry(b".          ", 0x10, 5)
+@@ -339,6 +349,9 @@
+         if badwrite_elf is not None:
+             image.seek((first_data_lba + badwrite_first_cluster - 2) * SECTOR_SIZE)
+             image.write(badwrite_elf)
++        if badptr_elf is not None:
++            image.seek((first_data_lba + badptr_first_cluster - 2) * SECTOR_SIZE)
++            image.write(badptr_elf)
+         image.seek((first_data_lba + 3) * SECTOR_SIZE)
+         image.write(docs_directory)
+         image.seek((first_data_lba + 4) * SECTOR_SIZE)
+@@ -365,6 +378,8 @@
+         suffix += " and MEMTEST.EXE Win64 memory API fixture"
+     if badwrite_elf is not None:
+         suffix += " and BADWRITE.ELF invalid overwrite-pointer fixture"
++    if badptr_elf is not None:
++        suffix += " and BADPTR.ELF invalid syscall-buffer fixture"
+     print(f"Created {image_path} with FAT32 read/write fixtures{suffix}.")
+ 
+ 
+--- a/kernel/core/kernel_main.cpp
++++ b/kernel/core/kernel_main.cpp
+@@ -996,6 +996,8 @@
+                                     "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0";
+                                 const char expected_badwrite_names[] =
+                                     "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0";
++                                const char expected_badptr_names[] =
++                                    "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0";
+                                 const int64_t listed_bytes = VFS::list_root(
+                                     listed_names, sizeof(listed_names));
+                                 const char* const expected_options[] = {
+@@ -1005,7 +1007,8 @@
+                                     expected_capability_names,
+                                     expected_pe_names,
+                                     expected_memory_pe_names,
+-                                    expected_badwrite_names
++                                    expected_badwrite_names,
++                                    expected_badptr_names
+                                 };
+                                 const size_t expected_lengths[] = {
+                                     sizeof(expected_base_names) - 1,
+@@ -1014,13 +1017,14 @@
+                                     sizeof(expected_capability_names) - 1,
+                                     sizeof(expected_pe_names) - 1,
+                                     sizeof(expected_memory_pe_names) - 1,
+-                                    sizeof(expected_badwrite_names) - 1
++                                    sizeof(expected_badwrite_names) - 1,
++                                    sizeof(expected_badptr_names) - 1
+                                 };
+                                 const char persisted_config_name[] =
+                                     "HSHELL.CFG";
+                                 bool listing_test_passed = false;
+                                 for (size_t option = 0;
+-                                     option < 7 && !listing_test_passed;
++                                     option < 8 && !listing_test_passed;
+                                      ++option)
+                                 {
+                                     const size_t expected_length =
+--- a/tests/elf64_disk_host_test.cpp
++++ b/tests/elf64_disk_host_test.cpp
+@@ -54,7 +54,7 @@
+ 
+     char root_names[128]{};
+     constexpr char expected_root_names[] =
+-        "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0";
++        "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0";
+     const int64_t root_bytes = VFS::list_root(root_names, sizeof(root_names));
+     if (root_bytes != static_cast<int64_t>(sizeof(expected_root_names) - 1))
+     {
+@@ -120,6 +120,22 @@
+         return 1;
+     }
+ 
++    image_size = 0;
++    if (VFS::load_file("/BADPTR.ELF", image, sizeof(image), &image_size) !=
++            VFS::FileLoadResult::Loaded)
++    {
++        std::cerr << "VFS did not load BADPTR.ELF\n";
++        return 1;
++    }
++    Process::ELF64::ImagePlan badptr_plan{};
++    if (!Process::ELF64::inspect(image, image_size, &badptr_plan) ||
++        badptr_plan.entry < Process::ELF64::USER_IMAGE_BASE ||
++        badptr_plan.segment_count != 1)
++    {
++        std::cerr << "BADPTR.ELF failed static ELF64 inspection\n";
++        return 1;
++    }
++
+     image_size = 0;
+     if (VFS::load_file("/HELLO.EXE", image, sizeof(image), &image_size) !=
+             VFS::FileLoadResult::Loaded)
+--- a/tests/reproducible_fixture_test.py
++++ b/tests/reproducible_fixture_test.py
+@@ -17,6 +17,7 @@
+     ("build_hello_pe64.py", "HELLO.EXE"),
+     ("build_memory_api_pe64.py", "MEMTEST.EXE"),
+     ("build_overwrite_pointer_probe_elf.py", "BADWRITE.ELF"),
++    ("build_syscall_buffer_probe_elf.py", "BADPTR.ELF"),
+ )
+ 
+ 
+@@ -37,6 +38,7 @@
+         "HELLO.EXE": directory / "HELLO.EXE",
+         "MEMTEST.EXE": directory / "MEMTEST.EXE",
+         "BADWRITE.ELF": directory / "BADWRITE.ELF",
++        "BADPTR.ELF": directory / "BADPTR.ELF",
+     }
+     for script, name in FIXTURE_SCRIPTS:
+         subprocess.run(
+@@ -58,6 +60,7 @@
+             str(outputs["HELLO.EXE"]),
+             str(outputs["MEMTEST.EXE"]),
+             str(outputs["BADWRITE.ELF"]),
++            str(outputs["BADPTR.ELF"]),
+         ],
+         cwd=ROOT,
+         check=True,
+--- a/Makefile
++++ b/Makefile
+@@ -37,7 +37,7 @@
+ AHCI_TEST_DISK:=$(BUILD)/heartos-ahci-test.img
+ AHCI_LAUNCHER_DISK:=$(BUILD)/heartos-launcher-test.img
+ 
+-.PHONY: all bios uefi usb-image run run-vga run-uefi run-uefi-existing-test-disk require-existing-test-disk clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-pe64 test-winapi-compat test-vfs-seek test-memory test-nx-permissions test-user-process-policy test-virtual-memory test-shell-path test-shell-hai check-shell-hai-production test-shell-config test-shell-config-persist test-elf64-disk test-valve-manager test-heart-state-machine test-heart-instincts test-heart-ai test-heart-ai-bridge heart-ai-bridge-freestanding test-heart-ai-training train-heart-ai test-cpu-accounting test-gui-transition test-reproducible-fixtures test-capability-probe test-overwrite-pointer-probe
++.PHONY: all bios uefi usb-image run run-vga run-uefi run-uefi-existing-test-disk require-existing-test-disk clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-pe64 test-winapi-compat test-vfs-seek test-memory test-nx-permissions test-user-process-policy test-virtual-memory test-shell-path test-shell-hai check-shell-hai-production test-shell-config test-shell-config-persist test-elf64-disk test-valve-manager test-heart-state-machine test-heart-instincts test-heart-ai test-heart-ai-bridge heart-ai-bridge-freestanding test-heart-ai-training train-heart-ai test-cpu-accounting test-gui-transition test-reproducible-fixtures test-capability-probe test-overwrite-pointer-probe test-syscall-buffer-probe
+ 
+ all: bios uefi
+ 
+@@ -259,6 +259,9 @@
+ $(BUILD)/BADWRITE.ELF: scripts/build_overwrite_pointer_probe_elf.py | $(BUILD)
+ 	$(PYTHON) scripts/build_overwrite_pointer_probe_elf.py $@
+ 
++$(BUILD)/BADPTR.ELF: scripts/build_syscall_buffer_probe_elf.py | $(BUILD)
++	$(PYTHON) scripts/build_syscall_buffer_probe_elf.py $@
++
+ $(BUILD)/context_switch.o: kernel/process/context_switch.S | $(BUILD)
+ 	$(CC) -c $< -o $@
+ 
+@@ -299,8 +302,8 @@
+ $(BUILD)/MEMTEST.EXE: scripts/build_memory_api_pe64.py | $(BUILD)
+ 	$(PYTHON) $< $@ --expect-command-line 'C:\memtest.exe marker-123'
+ 
+-prepare-ahci-launcher-disk: $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF | $(BUILD)
+-	$(PYTHON) scripts/create_ahci_test_disk.py $(AHCI_LAUNCHER_DISK) $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF
++prepare-ahci-launcher-disk: $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF $(BUILD)/BADPTR.ELF | $(BUILD)
++	$(PYTHON) scripts/create_ahci_test_disk.py $(AHCI_LAUNCHER_DISK) $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF $(BUILD)/BADPTR.ELF
+ 
+ $(BUILD)/fat32_path_host_test: tests/fat32_path_host_test.cpp kernel/filesystem/fat32.cpp kernel/filesystem/vfs.cpp kernel/filesystem/fat32.hpp kernel/filesystem/vfs.hpp | $(BUILD)
+ 	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \
+@@ -456,6 +459,11 @@
+ test-overwrite-pointer-probe:
+ 	$(PYTHON) tests/overwrite_pointer_probe_fixture_test.py
+ 
++# Host check of the generated BADPTR.ELF bytes and its disk placement; does
++# not run ring-3 code or the syscall dispatcher (that needs QEMU).
++test-syscall-buffer-probe:
++	$(PYTHON) tests/syscall_buffer_probe_fixture_test.py
++
+ # Run the existing host regression checks serially. Several filesystem checks
+ # use disposable disk images under build/, so keep their execution ordered.
+ test:
+@@ -485,6 +493,7 @@
+ 	$(MAKE) test-reproducible-fixtures
+ 	$(MAKE) test-capability-probe
+ 	$(MAKE) test-overwrite-pointer-probe
++	$(MAKE) test-syscall-buffer-probe
+ 
+ test-filesystem: $(BUILD)/fat32_path_host_test prepare-ahci-test-disk
+ 	$(BUILD)/fat32_path_host_test $(AHCI_TEST_DISK)
+--- a/kernel/syscall/README.md
++++ b/kernel/syscall/README.md
+@@ -116,6 +116,21 @@
+ returns `-14` rather than reaching authorization (`-13`) and that the kernel
+ survives it. It cannot show the order relative to the operator prompt, which
+ would need a caller holding `MUTATE_TEST_DISK`.
++The disposable `BADPTR.ELF` fixture (`make test-syscall-buffer-probe`, disk file
++`/BADPTR.ELF`) passes a canonical, unmapped address inside the user window to
++three syscalls and expects exactly `-14` from each: `WRITE` (`RDI` = input
++pointer, `RSI` = 16), `GET_TELEMETRY` (`RDI` = output pointer), and
++`GET_HEART_RECORDS` (`RDI` = output pointer, `RSI` = capacity 4). It prints one
++line per expected result and exits `0`; the first unexpected result prints an
++error and exits immediately with `1` (WRITE), `2` (GET_TELEMETRY) or `3`
++(GET_HEART_RECORDS). `GET_HEART_RECORDS` returns `0` before it checks the
++pointer when the Heart history is empty, so on a boot with no recorded event the
++fixture reports exit `3`; that is the documented empty-history behavior, not a
++pointer-validation defect. Host tests parse the generated ELF, emulate its
++instructions against fake or modelled return values, and check the registers,
++exit codes, and FAT32 placement; they do not run ring-3 code or
++`heartos_syscall_dispatch`, so only QEMU (`hrun BADPTR.ELF`, approving the
++normal program-launch prompt) exercises the real dispatcher.
+ `OPEN_FILE` (number `7`) takes a NUL-terminated absolute path in `RDI` and open
+ flags in `RSI`, returning a process-local descriptor in `RAX`. The flags are
+ `HEARTOS_FILE_OPEN_READ`, `HEARTOS_FILE_OPEN_WRITE`,
+--- a/PROGRESS.md
++++ b/PROGRESS.md
+@@ -344,6 +344,18 @@
+ order relative to the operator confirmation prompt, only that a bad buffer
+ returns `-14` before authorization. Phase 10 is not complete.
+ 
++A third disposable fixture, `BADPTR.ELF`, hands an unmapped user pointer to
++`WRITE`, `GET_TELEMETRY` and `GET_HEART_RECORDS` and exits `0` only if each call
++returns exactly `-14` (the first unexpected result exits `1`, `2` or `3`).
++`make test-syscall-buffer-probe` checks the generated ELF bytes with an
++instruction-subset emulator, the registers and syscall numbers, the return
++handling, the exit codes, and its FAT32 placement after `BADWRITE.ELF`. The
++kernel startup root-listing check now accepts the extra root entry. Host
++emulation does not execute the kernel; QEMU (`hrun BADPTR.ELF`) has not been run
++for this fixture and is still needed. An empty Heart history makes
++`GET_HEART_RECORDS` return `0` before its pointer check, which would show up as
++exit `3`. Phase 10 is not complete.
++
+ ## Earlier milestone: Heart state machine
+ 
+ Added a deterministic four-state transition engine and made ValveManager use
+--- /dev/null
++++ b/scripts/build_syscall_buffer_probe_elf.py
+@@ -0,0 +1,156 @@
++#!/usr/bin/env python3
++"""Build a disposable ELF (BADPTR.ELF) that hands the kernel invalid user
++buffers through the real int 0x80 syscall ABI and checks for exactly -EFAULT.
++
++Three cases, in order; the first unexpected result exits nonzero immediately:
++  1. WRITE            RDI = unmapped input pointer, RSI = small valid length
++  2. GET_TELEMETRY    RDI = unmapped output pointer
++  3. GET_HEART_RECORDS RDI = unmapped output pointer, RSI = valid capacity
++
++The bad pointers are only passed to the kernel; this code never dereferences
++them. The address is canonical, inside the user virtual-address window, and
++on a page the one-page image does not map. An empty Heart history makes
++GET_HEART_RECORDS return 0 before it looks at the pointer, which this fixture
++reports as a failure (exit 3) rather than hiding it.
++"""
++
++import pathlib
++import struct
++import sys
++
++
++USER_BASE = 0x0000004000000000
++ELF_HEADER_SIZE = 64
++PROGRAM_HEADER_SIZE = 56
++CODE_OFFSET = ELF_HEADER_SIZE + PROGRAM_HEADER_SIZE
++MAX_IMAGE_SIZE = 512  # one FAT32 cluster on the disposable disk
++
++# Canonical user-half address, 1 GiB above the image base; the fixture maps
++# only the page(s) at USER_BASE, so this page is not mapped.
++UNMAPPED_ADDRESS = USER_BASE + 0x40000000
++WRITE_LENGTH = 16       # nonzero and within the kernel's 256-byte WRITE limit
++HEART_CAPACITY = 4      # valid: the kernel accepts 1 through 32
++
++WRITE_OK_MESSAGE = b"BADPTR: WRITE -EFAULT ok.\r\n"
++TELEMETRY_OK_MESSAGE = b"BADPTR: GET_TELEMETRY -EFAULT ok.\r\n"
++RECORDS_OK_MESSAGE = b"BADPTR: GET_HEART_RECORDS -EFAULT ok.\r\n"
++FAILURE_MESSAGE = b"ERROR: unexpected bad-pointer result.\r\n"
++MESSAGES = (WRITE_OK_MESSAGE, TELEMETRY_OK_MESSAGE, RECORDS_OK_MESSAGE,
++            FAILURE_MESSAGE)
++
++# Syscall numbers must match include/heartos_syscall.h.
++SYSCALL_WRITE = 1
++SYSCALL_EXIT = 2
++SYSCALL_GET_TELEMETRY = 23
++SYSCALL_GET_HEART_RECORDS = 24
++EFAULT_RESULT = -14
++
++EXIT_SUCCESS = 0
++EXIT_WRITE_FAILED = 1
++EXIT_TELEMETRY_FAILED = 2
++EXIT_RECORDS_FAILED = 3
++
++
++def build_image() -> bytes:
++    code = bytearray()
++    message_leas = []
++
++    def emit_syscall_number(number: int) -> None:
++        code.extend(b"\x6A" + bytes((number,)) + b"\x58")  # push imm8; pop rax
++
++    def emit_write(message: bytes) -> None:
++        emit_syscall_number(SYSCALL_WRITE)
++        message_leas.append((len(code), message))
++        code.extend(b"\x48\x8D\x3D\x00\x00\x00\x00")  # lea rdi,[rip+data]
++        code.extend(b"\xBE" + struct.pack("<I", len(message)))  # mov esi,len
++        code.extend(b"\xCD\x80")
++
++    def emit_branch(opcode: int) -> int:
++        code.extend(bytes((opcode, 0)))
++        return len(code) - 1
++
++    def patch_branch(site: int) -> None:
++        distance = len(code) - (site + 1)
++        if not 0 <= distance <= 127:
++            raise ValueError("buffer probe branch is out of rel8 range")
++        code[site] = distance
++
++    failure_jumps = []
++
++    def emit_case(number, set_length, ok_message, failure_exit):
++        emit_syscall_number(number)
++        code.extend(b"\x48\xBF" + struct.pack("<Q", UNMAPPED_ADDRESS))  # movabs rdi
++        if set_length is not None:
++            code.extend(b"\xBE" + struct.pack("<I", set_length))  # mov esi,len
++        code.extend(b"\xCD\x80")
++        # Full 64-bit compare; the kernel returns -14 sign-extended in RAX.
++        code.extend(b"\x48\x83\xF8" + struct.pack("<b", EFAULT_RESULT))
++        ok_branch = emit_branch(0x74)  # je ok
++        code.extend(b"\x6A" + bytes((failure_exit,)))  # push exit code
++        failure_jumps.append(emit_branch(0xEB))  # jmp failure
++        patch_branch(ok_branch)
++        emit_write(ok_message)
++
++    emit_case(SYSCALL_WRITE, WRITE_LENGTH, WRITE_OK_MESSAGE, EXIT_WRITE_FAILED)
++    emit_case(SYSCALL_GET_TELEMETRY, None, TELEMETRY_OK_MESSAGE,
++              EXIT_TELEMETRY_FAILED)
++    emit_case(SYSCALL_GET_HEART_RECORDS, HEART_CAPACITY, RECORDS_OK_MESSAGE,
++              EXIT_RECORDS_FAILED)
++
++    code.extend(b"\xBF" + struct.pack("<I", EXIT_SUCCESS))  # mov edi,0
++    success_exit = emit_branch(0xEB)  # jmp exit
++
++    # Shared failure path: the exit code was pushed before the jump, and the
++    # WRITE below uses RDI, so it is popped into RDI only afterwards.
++    for site in failure_jumps:
++        patch_branch(site)
++    emit_write(FAILURE_MESSAGE)
++    code.extend(b"\x5F")  # pop rdi
++
++    patch_branch(success_exit)
++    emit_syscall_number(SYSCALL_EXIT)
++    code.extend(b"\xCD\x80\xEB\xFE")
++
++    message_offsets = {}
++    cursor = len(code)
++    for message in MESSAGES:
++        message_offsets[message] = cursor
++        cursor += len(message)
++    data = b"".join(MESSAGES)
++
++    for site, message in message_leas:
++        code[site + 3:site + 7] = struct.pack(
++            "<i", message_offsets[message] - (site + 7)
++        )
++
++    payload = bytes(code) + data
++    file_size = CODE_OFFSET + len(payload)
++    ident = b"\x7fELF" + bytes((2, 1, 1, 0, 0)) + bytes(7)
++    header = struct.pack(
++        "<16sHHIQQQIHHHHHH",
++        ident, 2, 0x3E, 1, USER_BASE + CODE_OFFSET,
++        ELF_HEADER_SIZE, 0, 0, ELF_HEADER_SIZE, PROGRAM_HEADER_SIZE,
++        1, 0, 0, 0,
++    )
++    program_header = struct.pack(
++        "<IIQQQQQQ", 1, 5, 0, USER_BASE, USER_BASE,
++        file_size, file_size, 4096,
++    )
++    image = header + program_header + payload
++    if len(image) > MAX_IMAGE_SIZE:
++        raise ValueError("buffer probe must fit in one FAT32 cluster")
++    return image
++
++
++def main() -> None:
++    if len(sys.argv) != 2:
++        raise SystemExit(f"usage: {sys.argv[0]} OUTPUT.ELF")
++    output = pathlib.Path(sys.argv[1])
++    output.parent.mkdir(parents=True, exist_ok=True)
++    image = build_image()
++    output.write_bytes(image)
++    print(f"Wrote {output} ({len(image)} bytes)")
++
++
++if __name__ == "__main__":
++    main()
+--- /dev/null
++++ b/tests/syscall_buffer_probe_fixture_test.py
+@@ -0,0 +1,494 @@
++#!/usr/bin/env python3
++"""Host check of the generated BADPTR.ELF fixture (standard library only).
++
++What this validates: the generated ELF bytes, the instruction encodings the
++generator emits (via a tiny emulator that understands only those
++instructions), the syscall numbers and register arguments handed to WRITE,
++GET_TELEMETRY and GET_HEART_RECORDS, the exact 64-bit return-value handling,
++the console output, the exit codes, the "stop at the first unexpected result"
++behavior, and where the fixture lands in the disposable GPT/FAT32 image.
++
++What it does NOT validate: the real kernel. Nothing here executes ring-3
++code or runs heartos_syscall_dispatch. `kernel_model` below is a small model
++of the documented argument checks, used only to feed the emulator plausible
++return values for the fixture's own arguments; it is not evidence that the
++kernel behaves that way. QEMU (`hrun BADPTR.ELF`) is required to exercise the
++real dispatcher.
++"""
++
++import importlib.util
++import pathlib
++import re
++import struct
++import subprocess
++import sys
++import tempfile
++import unittest
++
++ROOT = pathlib.Path(__file__).resolve().parents[1]
++
++
++def load_module(name, relative_path):
++    spec = importlib.util.spec_from_file_location(name, ROOT / relative_path)
++    module = importlib.util.module_from_spec(spec)
++    spec.loader.exec_module(module)
++    return module
++
++
++probe = load_module("badptr", "scripts/build_syscall_buffer_probe_elf.py")
++badwrite = load_module("badwrite", "scripts/build_overwrite_pointer_probe_elf.py")
++capprobe = load_module("capprobe", "scripts/build_capability_probe_elf.py")
++diskgen = load_module("diskgen", "scripts/create_ahci_test_disk.py")
++SCRIPT = ROOT / "scripts" / "build_syscall_buffer_probe_elf.py"
++HEADER = (ROOT / "include" / "heartos_syscall.h").read_text()
++
++MASK64 = (1 << 64) - 1
++PAGE = 4096
++EINVAL = -22
++EFAULT = -14
++MAX_WRITE_LENGTH = 256  # kernel/syscall/syscall.cpp MAX_WRITE_LENGTH
++
++
++def header_define(name):
++    match = re.search(rf"#define {name} (\d+)\b", HEADER)
++    assert match, f"{name} missing from heartos_syscall.h"
++    return int(match.group(1))
++
++
++def source_constant(relative_path, name):
++    text = (ROOT / relative_path).read_text()
++    match = re.search(rf"{name}\s*=\s*(0x[0-9A-Fa-f]+)", text)
++    assert match, f"{name} not found in {relative_path}"
++    return int(match.group(1), 16)
++
++
++class EmulationError(AssertionError):
++    pass
++
++
++def kernel_model(number, rdi, rsi, readable, writable, history_count):
++    """Documented argument checks, for feeding the emulator only."""
++    def inside(ranges, address, size):
++        return any(start <= address and address + size <= stop
++                   for start, stop in ranges)
++
++    if number == probe.SYSCALL_WRITE:
++        if rsi > MAX_WRITE_LENGTH:
++            return EINVAL
++        return rsi if inside(readable, rdi, max(rsi, 1)) else EFAULT
++    if number == probe.SYSCALL_GET_TELEMETRY:
++        return 0 if rdi and inside(writable, rdi, 1) else EFAULT
++    if number == probe.SYSCALL_GET_HEART_RECORDS:
++        if rsi == 0 or rsi > 32:
++            return EINVAL
++        if history_count == 0:
++            return 0  # empty history returns before the pointer is checked
++        return min(history_count, rsi) if rdi and inside(writable, rdi, 1) \
++            else EFAULT
++    raise EmulationError(f"model has no syscall {number}")
++
++
++def run_fixture(image, results=None, history_count=3):
++    """Emulate the fixture.
++
++    results maps a bad-pointer syscall number to a fixed return value;
++    anything missing falls back to kernel_model. Calls that pass a pointer
++    inside the image (the fixture's own messages) always use the model.
++    """
++    results = results or {}
++    base = probe.USER_BASE
++    entry, = struct.unpack_from("<Q", image, 24)
++    mapped = (base, base + ((len(image) + PAGE - 1) // PAGE) * PAGE)
++    readable, writable = [mapped], []  # the image is mapped R+X only
++    regs = {"rax": 0, "rdi": 0, "rsi": 0}
++    stack, flag_equal = [], False
++    calls, writes = [], []
++    rip = entry - base
++
++    def signed8(offset):
++        return struct.unpack_from("<b", image, offset)[0]
++
++    for _ in range(1000):
++        if not 0 <= rip < len(image):
++            raise EmulationError(f"RIP left the image: {rip:#x}")
++        op = image[rip]
++        if op == 0x6A:  # push imm8
++            stack.append(signed8(rip + 1) & MASK64)
++            rip += 2
++        elif op == 0x58:  # pop rax
++            regs["rax"] = stack.pop()
++            rip += 1
++        elif op == 0x5F:  # pop rdi
++            regs["rdi"] = stack.pop()
++            rip += 1
++        elif image[rip:rip + 3] == b"\x48\x8D\x3D":  # lea rdi,[rip+disp32]
++            disp, = struct.unpack_from("<i", image, rip + 3)
++            regs["rdi"] = base + rip + 7 + disp  # address only, no load
++            rip += 7
++        elif image[rip:rip + 2] == b"\x48\xBF":  # movabs rdi,imm64
++            regs["rdi"], = struct.unpack_from("<Q", image, rip + 2)
++            rip += 10
++        elif op in (0xBE, 0xBF):  # mov esi/edi, imm32 (zero-extends)
++            value, = struct.unpack_from("<I", image, rip + 1)
++            regs["rsi" if op == 0xBE else "rdi"] = value
++            rip += 5
++        elif image[rip:rip + 3] == b"\x48\x83\xF8":  # cmp rax,imm8 (sign-ext)
++            flag_equal = regs["rax"] == (signed8(rip + 3) & MASK64)
++            rip += 4
++        elif image[rip:rip + 2] == b"\xEB\xFE":
++            raise EmulationError("reached the final jmp $ without EXIT")
++        elif op == 0xEB:  # jmp rel8
++            rip += 2 + signed8(rip + 1)
++        elif op == 0x74:  # je rel8
++            rip += 2 + (signed8(rip + 1) if flag_equal else 0)
++        elif image[rip:rip + 2] == b"\xCD\x80":  # int 0x80
++            number = regs["rax"]
++            rip += 2
++            if number == probe.SYSCALL_EXIT:
++                return {"exit": regs["rdi"], "calls": calls, "writes": writes,
++                        "stack": stack, "mapped": mapped}
++            own_buffer = (number == probe.SYSCALL_WRITE and
++                          mapped[0] <= regs["rdi"] < mapped[1])
++            calls.append((number, regs["rdi"], regs["rsi"], own_buffer))
++            if number not in (probe.SYSCALL_WRITE, probe.SYSCALL_GET_TELEMETRY,
++                              probe.SYSCALL_GET_HEART_RECORDS):
++                raise EmulationError(f"unexpected syscall {number}")
++            if not own_buffer and number in results:
++                result = results[number]
++            else:
++                result = kernel_model(number, regs["rdi"], regs["rsi"],
++                                      readable, writable, history_count)
++            if own_buffer and result == regs["rsi"]:
++                start = regs["rdi"] - base
++                writes.append(bytes(image[start:start + regs["rsi"]]))
++            regs["rax"] = result & MASK64
++        else:
++            raise EmulationError(f"unsupported opcode at {rip:#x}: {op:#04x}")
++    raise EmulationError("step limit exceeded")
++
++
++class SyscallBufferProbeTests(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        cls.image = probe.build_image()
++
++    def bad_calls(self, result):
++        return [call for call in result["calls"] if not call[3]]
++
++    def test_constants_match_the_public_header(self):
++        self.assertEqual(probe.SYSCALL_WRITE, header_define("HEARTOS_SYSCALL_WRITE"))
++        self.assertEqual(probe.SYSCALL_EXIT, header_define("HEARTOS_SYSCALL_EXIT"))
++        self.assertEqual(probe.SYSCALL_GET_TELEMETRY,
++                         header_define("HEARTOS_SYSCALL_GET_TELEMETRY"))
++        self.assertEqual(probe.SYSCALL_GET_HEART_RECORDS,
++                         header_define("HEARTOS_SYSCALL_GET_HEART_RECORDS"))
++        self.assertEqual((probe.SYSCALL_WRITE, probe.SYSCALL_EXIT,
++                          probe.SYSCALL_GET_TELEMETRY,
++                          probe.SYSCALL_GET_HEART_RECORDS), (1, 2, 23, 24))
++        self.assertEqual(probe.EFAULT_RESULT, EFAULT)
++
++    def test_elf_layout_and_size(self):
++        image = self.image
++        self.assertLessEqual(len(image), 512)  # one FAT32 cluster
++        self.assertEqual(image[:4], b"\x7fELF")
++        self.assertEqual(image[4:6], b"\x02\x01")  # ELF64, little endian
++        (e_type, machine, _, entry, phoff, _, _, ehsize, phentsize, phnum,
++         *_rest) = struct.unpack_from("<HHIQQQIHHH", image, 16)
++        self.assertEqual((e_type, machine, phnum), (2, 0x3E, 1))
++        self.assertEqual((ehsize, phentsize, phoff), (64, 56, 64))
++        p_type, flags, offset, vaddr, _, filesz, memsz, _ = \
++            struct.unpack_from("<IIQQQQQQ", image, phoff)
++        self.assertEqual((p_type, flags, offset), (1, 5, 0))  # PT_LOAD, R+X
++        self.assertEqual(vaddr, probe.USER_BASE)
++        self.assertEqual((filesz, memsz), (len(image), len(image)))
++        self.assertEqual(entry, probe.USER_BASE + probe.CODE_OFFSET)
++
++    def test_all_efault_exits_zero_with_three_distinct_success_lines(self):
++        result = run_fixture(self.image)
++        self.assertEqual(result["exit"], 0)
++        self.assertEqual([call[0] for call in result["calls"]],
++                         [1, 1, 23, 1, 24, 1])  # bad, ok, bad, ok, bad, ok
++        self.assertEqual(result["writes"],
++                         [probe.WRITE_OK_MESSAGE, probe.TELEMETRY_OK_MESSAGE,
++                          probe.RECORDS_OK_MESSAGE])
++        self.assertNotIn(probe.FAILURE_MESSAGE, result["writes"])
++        self.assertEqual(result["stack"], [])  # balanced
++
++    def test_bad_pointer_calls_use_the_published_register_abi(self):
++        calls = self.bad_calls(run_fixture(self.image))
++        self.assertEqual([call[0] for call in calls], [1, 23, 24])
++        write, telemetry, records = calls
++        self.assertEqual(write[1:3], (probe.UNMAPPED_ADDRESS, probe.WRITE_LENGTH))
++        self.assertEqual(telemetry[1], probe.UNMAPPED_ADDRESS)
++        self.assertEqual(records[1:3], (probe.UNMAPPED_ADDRESS,
++                                        probe.HEART_CAPACITY))
++
++    def test_lengths_and_capacity_are_valid_so_only_the_pointer_is_bad(self):
++        self.assertGreater(probe.WRITE_LENGTH, 0)
++        self.assertLessEqual(probe.WRITE_LENGTH, MAX_WRITE_LENGTH)
++        readme = (ROOT / "kernel" / "syscall" / "README.md").read_text()
++        top = int(re.search(r"entry capacity \(1 through (\d+)\)", readme).group(1))
++        self.assertGreaterEqual(probe.HEART_CAPACITY, 1)
++        self.assertLessEqual(probe.HEART_CAPACITY, top)
++
++    def test_bad_pointer_is_canonical_user_window_and_unmapped(self):
++        address = probe.UNMAPPED_ADDRESS
++        low = source_constant("kernel/memory/virtual.cpp", "USER_MIN_ADDRESS")
++        high = source_constant("kernel/memory/virtual.cpp", "USER_MAX_ADDRESS")
++        self.assertLess(address >> 47, 1)                  # canonical lower half
++        self.assertGreaterEqual(address, low)               # never a kernel/low address
++        self.assertLess(address + PAGE, high)               # inside the user window
++        image_end = probe.USER_BASE + \
++            ((len(self.image) + PAGE - 1) // PAGE) * PAGE
++        self.assertGreaterEqual(address, image_end)         # not in the loaded image
++        self.assertEqual(address % PAGE, 0)
++
++    def test_fixture_never_hands_the_kernel_a_readable_bad_range(self):
++        # Every pointer given to WRITE for the fixture's own text is inside
++        # the image; the only other pointers are the unmapped one.
++        result = run_fixture(self.image)
++        lo, hi = result["mapped"]
++        for number, rdi, rsi, own in result["calls"]:
++            if own:
++                self.assertTrue(lo <= rdi and rdi + rsi <= hi)
++            else:
++                self.assertEqual(rdi, probe.UNMAPPED_ADDRESS)
++
++    def test_model_arguments_yield_efault_for_each_case(self):
++        readable = [(probe.USER_BASE, probe.USER_BASE + PAGE)]
++        for number, length in ((1, probe.WRITE_LENGTH), (23, 0),
++                               (24, probe.HEART_CAPACITY)):
++            self.assertEqual(kernel_model(number, probe.UNMAPPED_ADDRESS, length,
++                                          readable, [], 3), EFAULT)
++        # Sanity of the model itself: a good buffer is not EFAULT.
++        self.assertEqual(kernel_model(1, probe.USER_BASE, 4, readable, [], 3), 4)
++        self.assertEqual(kernel_model(23, probe.USER_BASE, 0, readable,
++                                      readable, 3), 0)
++
++    def test_empty_heart_history_is_reported_as_a_failure_not_hidden(self):
++        # The real GET_HEART_RECORDS returns 0 before checking the pointer
++        # when no Heart record exists; the fixture must not treat that as ok.
++        result = run_fixture(self.image, history_count=0)
++        self.assertEqual(result["exit"], probe.EXIT_RECORDS_FAILED)
++        self.assertEqual(result["writes"][-1], probe.FAILURE_MESSAGE)
++        self.assertNotIn(probe.RECORDS_OK_MESSAGE, result["writes"])
++
++    def check_failure(self, number, exit_code, ok_before, value):
++        result = run_fixture(self.image, results={number: value})
++        label = f"syscall {number} result {value:#x}"
++        self.assertEqual(result["exit"], exit_code, label)
++        self.assertNotEqual(result["exit"], 0, label)
++        self.assertEqual(result["writes"], ok_before + [probe.FAILURE_MESSAGE],
++                         label)
++        # Immediate exit: only the failure WRITE follows the bad call.
++        numbers = [call[0] for call in result["calls"]]
++        self.assertEqual(numbers[-1], 1, label)
++        later = {1: (23, 24), 23: (24,), 24: ()}[number]
++        for call in later:
++            self.assertNotIn(call, numbers, label)
++        self.assertEqual(result["stack"], [], label)
++
++    OTHER_VALUES = (0, 1, 16, 4096, -1, -3, -13, -22, -38,
++                    0xFFFFFFF2,               # -14 truncated to 32 bits
++                    0x7FFFFFFFFFFFFFF2,       # wrong high bit
++                    0xFFFFFFFFFFFFFFF1, 1 << 63, MASK64, 0xFFFFFFFF00000000)
++
++    def test_unexpected_write_result_exits_one_immediately(self):
++        for value in self.OTHER_VALUES:
++            self.check_failure(1, probe.EXIT_WRITE_FAILED, [], value)
++
++    def test_unexpected_telemetry_result_exits_two_immediately(self):
++        for value in self.OTHER_VALUES:
++            self.check_failure(23, probe.EXIT_TELEMETRY_FAILED,
++                               [probe.WRITE_OK_MESSAGE], value)
++
++    def test_unexpected_records_result_exits_three_immediately(self):
++        for value in self.OTHER_VALUES:
++            self.check_failure(24, probe.EXIT_RECORDS_FAILED,
++                               [probe.WRITE_OK_MESSAGE,
++                                probe.TELEMETRY_OK_MESSAGE], value)
++
++    def test_exit_codes_and_messages_are_distinct(self):
++        codes = {probe.EXIT_SUCCESS, probe.EXIT_WRITE_FAILED,
++                 probe.EXIT_TELEMETRY_FAILED, probe.EXIT_RECORDS_FAILED}
++        self.assertEqual(len(codes), 4)
++        self.assertEqual(probe.EXIT_SUCCESS, 0)
++        self.assertEqual(len(set(probe.MESSAGES)), len(probe.MESSAGES))
++        for message in probe.MESSAGES:
++            self.assertTrue(message.endswith(b"\r\n"))
++            message.decode("ascii")
++            self.assertLessEqual(len(message), MAX_WRITE_LENGTH)
++
++    def test_output_paths_write_only_known_messages_in_full(self):
++        runs = [run_fixture(self.image)]
++        for number in (1, 23, 24):
++            for value in (EFAULT, 0, 7, EINVAL):
++                runs.append(run_fixture(self.image, results={number: value}))
++        for result in runs:
++            for text in result["writes"]:
++                self.assertIn(text, probe.MESSAGES)
++
++    def test_cli_output_matches_build_image_and_is_deterministic(self):
++        self.assertEqual(probe.build_image(), self.image)
++        with tempfile.TemporaryDirectory() as directory:
++            output = pathlib.Path(directory) / "BADPTR.ELF"
++            subprocess.run([sys.executable, str(SCRIPT), str(output)],
++                           check=True, stdout=subprocess.DEVNULL)
++            self.assertEqual(output.read_bytes(), self.image)
++
++    def test_fixture_is_independent_of_badwrite(self):
++        self.assertNotEqual(probe.build_image(), badwrite.build_image())
++        self.assertNotIn(b"BADWRITE", self.image)
++        self.assertNotIn(b"/", self.image[probe.CODE_OFFSET:])  # no file paths
++
++
++def stand_in(seed, size):
++    return bytes((index * seed + seed) & 0xFF for index in range(size))
++
++
++class DiskImagePlacementTests(unittest.TestCase):
++    """Parses the generated GPT/FAT32 image itself (no kernel code)."""
++
++    FULL_NAMES = ("HELLO   ELF", "PROBE   ELF", "CAPTEST ELF", "HELLO   EXE",
++                  "MEMTEST EXE", "BADWRITEELF", "BADPTR  ELF")
++
++    @classmethod
++    def setUpClass(cls):
++        cls.directory = tempfile.TemporaryDirectory()
++        cls.fixtures = {
++            "HELLO   ELF": stand_in(3, 230),
++            "PROBE   ELF": stand_in(5, 194),
++            "CAPTEST ELF": capprobe.build_image(),
++            "HELLO   EXE": stand_in(7, 1538),   # spans several clusters
++            "MEMTEST EXE": stand_in(11, 4096),  # spans eight clusters
++            "BADWRITEELF": badwrite.build_image(),
++            "BADPTR  ELF": probe.build_image(),
++        }
++        cls.paths = {}
++        for name, data in cls.fixtures.items():
++            path = pathlib.Path(cls.directory.name) / name.replace(" ", "_")
++            path.write_bytes(data)
++            cls.paths[name] = path
++
++    @classmethod
++    def tearDownClass(cls):
++        cls.directory.cleanup()
++
++    def build_disk(self, names):
++        image = pathlib.Path(self.directory.name) / f"disk{len(names)}.img"
++        subprocess.run(
++            [sys.executable, str(ROOT / "scripts" / "create_ahci_test_disk.py"),
++             str(image)] + [str(self.paths[name]) for name in names],
++            check=True, stdout=subprocess.DEVNULL)
++        return image
++
++    @staticmethod
++    def volume():
++        first_fat = diskgen.PARTITION_START + diskgen.FAT32_RESERVED_SECTORS
++        return first_fat, first_fat + 2 * diskgen.FAT32_SIZE_SECTORS
++
++    def read_sectors(self, image, lba, count=1):
++        with image.open("rb") as stream:
++            stream.seek(lba * diskgen.SECTOR_SIZE)
++            return stream.read(count * diskgen.SECTOR_SIZE)
++
++    def root_entries(self, image):
++        _, first_data = self.volume()
++        root = self.read_sectors(image, first_data)
++        entries = []
++        for offset in range(0, len(root), 32):
++            raw = root[offset:offset + 32]
++            if raw[0] == 0:
++                break
++            high, = struct.unpack_from("<H", raw, 20)
++            low, = struct.unpack_from("<H", raw, 26)
++            size, = struct.unpack_from("<I", raw, 28)
++            entries.append((bytes(raw[:11]), (high << 16) | low, size))
++        return entries
++
++    def chain(self, image, first_cluster):
++        first_fat, _ = self.volume()
++        fat = self.read_sectors(image, first_fat, diskgen.FAT32_SIZE_SECTORS)
++        clusters, cluster = [], first_cluster
++        while cluster < 0x0FFFFFF8:
++            clusters.append(cluster)
++            self.assertLess(len(clusters), 64, "FAT chain did not terminate")
++            cluster, = struct.unpack_from("<I", fat, cluster * 4)
++            cluster &= 0x0FFFFFFF
++        return clusters
++
++    def file_bytes(self, image, first_cluster, size):
++        _, first_data = self.volume()
++        data = b"".join(self.read_sectors(image, first_data + cluster - 2)
++                        for cluster in self.chain(image, first_cluster))
++        return data[:size]
++
++    def test_badptr_is_placed_after_badwrite_in_its_own_cluster(self):
++        image = self.build_disk(self.FULL_NAMES)
++        entries = {name: (cluster, size)
++                   for name, cluster, size in self.root_entries(image)}
++        bw_cluster, bw_size = entries[b"BADWRITEELF"]
++        bp_cluster, bp_size = entries[b"BADPTR  ELF"]
++        self.assertEqual(bp_cluster, bw_cluster + 1)
++        self.assertEqual(bp_size, len(self.fixtures["BADPTR  ELF"]))
++        self.assertEqual(self.chain(image, bp_cluster), [bp_cluster])
++        self.assertEqual(self.file_bytes(image, bp_cluster, bp_size),
++                         self.fixtures["BADPTR  ELF"])
++        # BADWRITE.ELF is untouched and does not share a cluster.
++        self.assertEqual(self.chain(image, bw_cluster), [bw_cluster])
++        self.assertEqual(self.file_bytes(image, bw_cluster, bw_size),
++                         self.fixtures["BADWRITEELF"])
++
++    def test_root_listing_order_and_every_fixture_survives(self):
++        image = self.build_disk(self.FULL_NAMES)
++        entries = self.root_entries(image)
++        names = [name.decode("ascii") for name, _, _ in entries]
++        self.assertEqual(names, ["HELLO   TXT", "DOCS       ", "RWTEST  TXT"] +
++                         list(self.FULL_NAMES))
++        by_name = {name.decode("ascii"): (cluster, size)
++                   for name, cluster, size in entries}
++        for name, data in self.fixtures.items():
++            cluster, size = by_name[name]
++            self.assertEqual(size, len(data), name)
++            self.assertEqual(self.file_bytes(image, cluster, size), data, name)
++        clusters = [c for n in self.FULL_NAMES
++                    for c in self.chain(image, by_name[n][0])]
++        self.assertEqual(len(clusters), len(set(clusters)))  # no overlaps
++
++    def test_without_badptr_the_previous_layout_is_unchanged(self):
++        image = self.build_disk(self.FULL_NAMES[:-1])
++        names = [name for name, _, _ in self.root_entries(image)]
++        self.assertNotIn(b"BADPTR  ELF", names)
++        self.assertEqual(len(names), 9)
++        self.assertEqual(names[-1], b"BADWRITEELF")
++
++    def test_kernel_startup_listing_matches_the_generated_root(self):
++        # Secondary guard tying kernel_main.cpp's expected root listing to the
++        # generated image; the kernel itself is only exercised in QEMU.
++        image = self.build_disk(self.FULL_NAMES)
++        listing = b""
++        for name, _, _ in self.root_entries(image):
++            text = name.decode("ascii")
++            if text.startswith("DOCS"):
++                listing += b"DOCS/\0"
++            else:
++                base, extension = text[:8].rstrip(), text[8:].rstrip()
++                listing += (base + ("." + extension if extension else "")).encode() + b"\0"
++        source = (ROOT / "kernel" / "core" / "kernel_main.cpp").read_text()
++        expected = {}
++        for match in re.finditer(
++                r'const char (expected_\w+_names)\[\] =\s*"((?:[^"\\]|\\.)*)"',
++                source):
++            expected[match.group(1)] = \
++                match.group(2).replace("\\0", "\0").encode("ascii")
++        self.assertIn(listing, expected.values())
++        options = re.search(r"expected_options\[\] = \{(.*?)\};", source, re.S)
++        option_names = re.findall(r"expected_\w+_names", options.group(1))
++        self.assertEqual(sorted(option_names), sorted(expected))
++        bound = int(re.search(r"option < (\d+)", source).group(1))
++        self.assertEqual(bound, len(option_names))
++        self.assertLessEqual(len(listing) + len(b"HSHELL.CFG\0"), 128)
++
++
++if __name__ == "__main__":
++    unittest.main()

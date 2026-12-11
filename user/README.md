@@ -6,8 +6,10 @@ console output, ticks, free memory, and per-process RAM-file descriptors.
 The `status` command requests one versioned HeartTelemetry snapshot containing
 PIT ticks, estimated uptime at the configured 100 Hz PIT rate, free physical
 pages below 4 GiB, active process count, and the current safety state. CPU
-utilization, per-process resource usage, and storage health are not measured
-yet. `Hrecords` displays the newest 32 kernel-recorded Heart signals with their
+activity is shown only as a coarse estimate from 100 Hz PIT context-tick samples
+between two `status` runs (percentages rounded down; invalid snapshots are
+rejected without replacing the baseline). Precise CPU utilization, per-process
+resource usage, and storage health are not measured yet. `Hrecords` displays the newest 32 kernel-recorded Heart signals with their
 state transitions. `hai` prints a read-only HeartAI advisory built from the
 same telemetry snapshot syscall: CPU load (after a second `hai` run supplies a
 baseline), memory pressure, and process load, with I/O and temperature shown

@@ -1,0 +1,245 @@
+--- a/kernel/security/authorization.cpp
++++ b/kernel/security/authorization.cpp
+@@ -21,6 +21,19 @@
+         Serial::write(text);
+     }
+ 
++    /* Discard keys that were already queued when the prompt appeared, so type-
++       ahead cannot answer a question the operator has not seen. Uses only the
++       existing has_key/read_key API; stops if the two ever disagree. */
++    void discard_queued_keys()
++    {
++        uint16_t discarded = 0;
++        while (Keyboard::has_key())
++        {
++            if (!Keyboard::read_key(&discarded))
++                break;
++        }
++    }
++
+     bool read_confirmation_key()
+     {
+         for (;;)
+@@ -60,9 +73,18 @@
+         write_both("\r\n[VALVE] Confirm action: ");
+         write_both(description ? description : "unnamed operation");
+         write_both(". Press Y to approve or N to cancel: ");
++        discard_queued_keys();
+         const bool confirmed = read_confirmation_key();
+         write_both(confirmed ? "approved\r\n" : "cancelled\r\n");
+-        return evaluate(action, capabilities, Heart::current_state(), confirmed) ==
+-               Decision::Safe;
++        if (evaluate(action, capabilities, Heart::current_state(), confirmed) ==
++            Decision::Safe)
++            return true;
++        /* Only a Heart state change can turn a confirmed action into a block
++           here (the capability set is unchanged), so say so instead of leaving
++           "approved" on screen with no explanation. */
++        if (confirmed)
++            write_both("[VALVE] Approval withdrawn: Heart state changed while "
++                       "confirmation was pending. Action blocked.\r\n");
++        return false;
+     }
+ }
+--- a/tests/valve_authorization_host_test.cpp
++++ b/tests/valve_authorization_host_test.cpp
+@@ -41,6 +41,7 @@
+         uint16_t keys[MAX_KEYS];
+         size_t key_count;
+         size_t next_key;
++        size_t stale_count;              /* leading keys typed before the prompt appeared */
+         size_t read_key_calls;
+         size_t has_key_calls;
+         size_t overruns;                 /* reads requested beyond the script */
+@@ -73,13 +74,15 @@
+     }
+ 
+     void reset(Security::CapabilitySet capabilities,
+-               const uint16_t* keys = nullptr, size_t key_count = 0)
++               const uint16_t* keys = nullptr, size_t key_count = 0,
++               size_t stale_count = 0)
+     {
+         memset(&h, 0, sizeof(h));
+         h.capabilities = capabilities;
+         for (size_t i = 0; i < key_count && i < MAX_KEYS; ++i)
+             h.keys[i] = keys[i];
+         h.key_count = key_count;
++        h.stale_count = stale_count;
+         Heart::initialize();             /* real state machine: NORMAL, no records */
+     }
+ 
+@@ -113,10 +116,12 @@
+ 
+ namespace Keyboard
+ {
++    /* True while keys typed before the prompt are still queued. The operator's
++       answer (the rest of the script) only exists after the prompt is shown. */
+     bool has_key()
+     {
+         ++h.has_key_calls;
+-        return false;
++        return h.next_key < h.stale_count;
+     }
+ 
+     /* Synchronous: always delivers a key, so the blocking path is never entered. */
+@@ -235,6 +240,7 @@
+             CHECK(!authorize(action, "cancel me"));
+             CHECK(h.read_key_calls == 1 && prompts() == 1 && h.overruns == 0);
+             CHECK(strstr(h.vga, "cancelled") && !strstr(h.vga, "approved"));
++            CHECK(!strstr(h.vga, "Approval withdrawn"));
+         }
+ }
+ 
+@@ -290,6 +296,7 @@
+             CHECK(!authorize(action, "blocked"));
+         CHECK(no_input_requested());              /* queued Y keys were never consumed */
+         CHECK(count_substring(h.vga, "[VALVE] Action blocked by HeartOS policy.") == 3);
++        CHECK(!strstr(h.vga, "Approval withdrawn"));
+     }
+ 
+     /* ALERT escalating to PROTECT before the call also blocks first. */
+@@ -321,12 +328,15 @@
+             CHECK(!authorize(action, "race after key"));
+             CHECK(h.output_fired && h.read_key_calls == 1 && h.overruns == 0);
+             CHECK(prompts() == 1 && Heart::current_state() == c.state);
++            CHECK(count_substring(h.vga, "Approval withdrawn") == 1 &&
++                  count_substring(h.serial, "Approval withdrawn") == 1);
+ 
+             /* (b) While the prompt is pending, as the key is returned. */
+             reset(FULL, y, 1);
+             h.after_key = c.change;
+             CHECK(!authorize(action, "race during read"));
+             CHECK(h.after_key_fired && h.read_key_calls == 1 && prompts() == 1);
++            CHECK(count_substring(h.vga, "Approval withdrawn") == 1);
+             CHECK(Heart::current_state() == c.state);
+         }
+ 
+@@ -345,6 +355,7 @@
+     h.on_output = high_load;
+     CHECK(authorize(Action::LaunchProgram, "normal to alert"));
+     CHECK(h.output_fired && Heart::current_state() == Heart::State::Alert);
++    CHECK(!strstr(h.vga, "Approval withdrawn"));       /* nothing was withdrawn */
+ 
+     /* The accepted Y does not outlive the denial: while protected the next
+        request is blocked before any input is read. */
+@@ -395,6 +406,54 @@
+     CHECK(h.read_key_calls == 2 && h.overruns == 0);
+ }
+ 
++static size_t consumed_when_prompt_finished;
++static void note_consumed() { consumed_when_prompt_finished = h.next_key; }
++
++static void test_keys_typed_before_the_prompt_are_not_an_answer()
++{
++    /* A Y typed before the prompt appeared must not approve; the operator's
++       own N, typed after, decides. */
++    const uint16_t stale_y_then_n[] = {'Y', 'N'};
++    for (Action action : ELIGIBLE)
++    {
++        reset(FULL, stale_y_then_n, 2, 1);
++        CHECK(!authorize(action, "stale Y"));
++        CHECK(h.next_key == 2 && h.overruns == 0);       /* Y discarded, N answered */
++        CHECK(strstr(h.vga, "cancelled") && !strstr(h.vga, "approved"));
++    }
++
++    /* A stale Y with no real answer approves nothing: the prompt still waits. */
++    const uint16_t only_stale_y[] = {'Y'};
++    reset(FULL, only_stale_y, 1, 1);
++    CHECK(!authorize(Action::LaunchProgram, "stale Y only"));
++    CHECK(h.overruns == 1 && prompts() == 1 && !strstr(h.vga, "approved"));
++
++    /* Stale keys of every kind are discarded; a real Y still approves. */
++    const uint16_t many[] = {'y', 'Y', 'n', 0x1B, 0x100, 'Y'};
++    reset(FULL, many, 6, 5);
++    CHECK(authorize(Action::WriteTestDisk, "many stale"));
++    CHECK(h.next_key == 6 && h.overruns == 0 && prompts() == 1);
++
++    const uint16_t stale_n_then_y[] = {'N', 'Y'};
++    reset(FULL, stale_n_then_y, 2, 1);
++    CHECK(authorize(Action::DeleteData, "stale N"));
++    CHECK(h.next_key == 2 && h.overruns == 0);
++
++    /* The queue is only cleared after the prompt is on screen, so a key can
++       never be discarded before the operator could have seen the prompt. */
++    reset(FULL, stale_y_then_n, 2, 1);
++    consumed_when_prompt_finished = 99;
++    h.output_trigger = "Press Y";
++    h.on_output = note_consumed;
++    authorize(Action::LaunchProgram, "ordering");
++    CHECK(h.output_fired && consumed_when_prompt_finished == 0);
++
++    /* Denials that never prompt leave the keyboard queue alone. */
++    reset(Security::NO_CAPABILITIES, stale_y_then_n, 2, 1);
++    CHECK(!authorize(Action::LaunchProgram, "no caps"));
++    CHECK(no_input_requested());
++}
++
+ int main()
+ {
+     test_y_authorizes_one_action();
+@@ -403,6 +462,7 @@
+     test_blocked_states_block_before_prompt();
+     test_state_change_during_pending_confirmation();
+     test_confirmation_is_not_persistent();
++    test_keys_typed_before_the_prompt_are_not_an_answer();
+ 
+     Heart::initialize();
+     if (failures)
+--- a/kernel/security/README.md
++++ b/kernel/security/README.md
+@@ -46,9 +46,13 @@
+ Y keys stay unread); if Heart moves to PROTECT or RECOVERY after the Y has been
+ read (checked both inside the key read and at the "approved" line, which is
+ printed after the key is accepted and before the final evaluation), the action
+-is denied despite the accepted key, while a change to a still-eligible state
+-(ALERT) does not deny; and approval is not persistent: a second action, a
+-repeat of the same action, or a request after recovery each needs a fresh Y/N.
++is denied despite the accepted key, and the operator is told (`[VALVE] Approval
++withdrawn: Heart state changed while confirmation was pending.`) instead of
++seeing a bare "approved", while a change to a still-eligible state (ALERT) does
++not deny; keys that were already queued when the prompt appeared (type-ahead)
++are discarded after the prompt is printed and never count as the answer; and
++approval is not persistent: a second action, a repeat of the same action, or a
++request after recovery each needs a fresh Y/N.
+ The fake keyboard delivers a key synchronously on every read, and the scheduler
+ stub terminates the process if the blocking path were ever entered, so the
+ privileged `sti; hlt; cli` in `authorization.cpp` (compiled in, never reached)
+@@ -57,11 +61,14 @@
+ This is host coverage of the authorization sequence only. It does not exercise
+ PS/2 hardware or keyboard-queue timing, scheduler blocking and wakeup, console
+ rendering, or the syscall callers, and it is not evidence about system security
+-as a whole; only a QEMU boot exercises those. Known limits it deliberately does
+-not change: the process capability mask is read once, before the prompt, and
+-reused for the second evaluation; and the prompt reads Y/N directly from the
+-keyboard queue, so a Y/N key already queued before the prompt would be
+-consumed as the answer. Process and shell startup checks verify that the ELF
++as a whole; only a QEMU boot exercises those. The stale-key discard and the
++withdrawal message were added to `authorization.cpp` after the first version of
++this test and have host coverage only; they have not yet been observed in QEMU.
++Because the queue is cleared once the prompt is on screen, a Y/N sent before the
++prompt is visible is dropped and the operator must answer again. Known limit
++deliberately not changed: the process capability mask is read once, before the
++prompt, and reused for the second evaluation (nothing revokes capabilities
++today). Process and shell startup checks verify that the ELF
+ application profile has no elevated capabilities and the shell has the expected
+ profile.
+ 
+--- a/PROGRESS.md
++++ b/PROGRESS.md
+@@ -339,9 +339,13 @@
+ to PROTECT/RECOVERY after the Y was read still denies the action, and that
+ approval is not reused for a later action. It runs no privileged instructions,
+ does not exercise hardware keyboard timing or scheduler blocking, and is not
+-QEMU evidence; no production code changed, so no new boot run is needed for it.
+-Not changed: capabilities are read once before the prompt, and a Y/N already in
+-the keyboard queue is accepted as the answer. Phase 10 is not complete.
++QEMU evidence. A follow-up changed `authorization.cpp` in two small ways, both
++covered by that host test (which failed on the old code): keys already queued
++when the confirmation prompt appears are now discarded instead of being accepted
++as the answer, and a denial caused by a Heart state change during the prompt now
++prints an explanatory line instead of leaving only "approved" on screen. These
++production changes have NOT been run in QEMU yet. Not changed: capabilities are
++read once before the prompt. Phase 10 is not complete.
+ 
+ The `CAPTEST.ELF` fixture now also checks that `GET_CAPABILITIES` returns an exactly zero mask before the guarded-create denial check (success exit code is now 0). Host coverage (`make test-capability-probe`) inspects the generated ELF bytes with a small instruction-subset emulator; it does not run ring-3 code. QEMU execution of `hrun CAPTEST.ELF` is still pending, and Phase 10 is not complete.
+ 

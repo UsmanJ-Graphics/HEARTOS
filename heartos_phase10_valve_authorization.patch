@@ -1,0 +1,514 @@
+--- a/Makefile
++++ b/Makefile
+@@ -37,7 +37,7 @@
+ AHCI_TEST_DISK:=$(BUILD)/heartos-ahci-test.img
+ AHCI_LAUNCHER_DISK:=$(BUILD)/heartos-launcher-test.img
+ 
+-.PHONY: all bios uefi usb-image run run-vga run-uefi run-uefi-existing-test-disk require-existing-test-disk clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-pe64 test-winapi-compat test-vfs-seek test-memory test-nx-permissions test-user-process-policy test-virtual-memory test-shell-path test-shell-hai check-shell-hai-production test-shell-config test-shell-config-persist test-elf64-disk test-valve-manager test-heart-state-machine test-heart-instincts test-heart-ai test-heart-ai-bridge heart-ai-bridge-freestanding test-heart-ai-training train-heart-ai test-cpu-accounting test-gui-transition test-reproducible-fixtures test-capability-probe test-overwrite-pointer-probe test-syscall-buffer-probe test-heart-self-test-history test-ring3-selftest-code
++.PHONY: all bios uefi usb-image run run-vga run-uefi run-uefi-existing-test-disk require-existing-test-disk clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-pe64 test-winapi-compat test-vfs-seek test-memory test-nx-permissions test-user-process-policy test-virtual-memory test-shell-path test-shell-hai check-shell-hai-production test-shell-config test-shell-config-persist test-elf64-disk test-valve-manager test-valve-authorization test-heart-state-machine test-heart-instincts test-heart-ai test-heart-ai-bridge heart-ai-bridge-freestanding test-heart-ai-training train-heart-ai test-cpu-accounting test-gui-transition test-reproducible-fixtures test-capability-probe test-overwrite-pointer-probe test-syscall-buffer-probe test-heart-self-test-history test-ring3-selftest-code
+ 
+ all: bios uefi
+ 
+@@ -246,6 +246,16 @@
+ test-valve-manager: $(BUILD)/valve_manager_host_test
+ 	$(BUILD)/valve_manager_host_test
+ 
++# Links the REAL kernel/security/authorization.cpp, valve_manager.cpp and
++# heart/state_machine.cpp; the test supplies only keyboard/console/scheduler/
++# process boundary stubs. It never executes privileged instructions (the fake
++# keyboard always delivers a key). Host coverage only, not QEMU evidence.
++$(BUILD)/valve_authorization_host_test: tests/valve_authorization_host_test.cpp kernel/security/authorization.cpp kernel/security/authorization.hpp kernel/security/valve_manager.cpp kernel/security/valve_manager.hpp kernel/security/capabilities.hpp kernel/heart/state_machine.cpp kernel/heart/state_machine.hpp kernel/drivers/keyboard.hpp kernel/drivers/serial.hpp kernel/drivers/vga.hpp kernel/process/scheduler.hpp kernel/process/process.hpp | $(BUILD)
++	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. tests/valve_authorization_host_test.cpp kernel/security/authorization.cpp kernel/security/valve_manager.cpp kernel/heart/state_machine.cpp -o $@
++
++test-valve-authorization: $(BUILD)/valve_authorization_host_test
++	$(BUILD)/valve_authorization_host_test
++
+ $(BUILD)/message_queue.o: kernel/ipc/message_queue.cpp kernel/ipc/message_queue.hpp include/heartos_ipc.h | $(BUILD)
+ 	$(CXX) $(CXXFLAGS) -c $< -o $@
+ 
+@@ -497,6 +507,7 @@
+ 	$(MAKE) test-shell-config-persist
+ 	$(MAKE) test-elf64-disk
+ 	$(MAKE) test-valve-manager
++	$(MAKE) test-valve-authorization
+ 	$(MAKE) test-heart-state-machine
+ 	$(MAKE) test-heart-self-test-history
+ 	$(MAKE) test-ring3-selftest-code
+--- a/PROGRESS.md
++++ b/PROGRESS.md
+@@ -331,6 +331,18 @@
+ delegation, persistent consent, and defenses against physical keyboard
+ injection or kernel bugs remain future work.
+ 
++`make test-valve-authorization` is a host test that links the actual
++`ValveManager::authorize`, `valve_manager.cpp` and `heart/state_machine.cpp`,
++stubbing only the keyboard, console, scheduler and process-capability
++boundaries. It checks Y and N handling, that a missing capability or a
++PROTECT/RECOVERY state denies before any prompt or key read, that a Heart change
++to PROTECT/RECOVERY after the Y was read still denies the action, and that
++approval is not reused for a later action. It runs no privileged instructions,
++does not exercise hardware keyboard timing or scheduler blocking, and is not
++QEMU evidence; no production code changed, so no new boot run is needed for it.
++Not changed: capabilities are read once before the prompt, and a Y/N already in
++the keyboard queue is accepted as the answer. Phase 10 is not complete.
++
+ The `CAPTEST.ELF` fixture now also checks that `GET_CAPABILITIES` returns an exactly zero mask before the guarded-create denial check (success exit code is now 0). Host coverage (`make test-capability-probe`) inspects the generated ELF bytes with a small instruction-subset emulator; it does not run ring-3 code. QEMU execution of `hrun CAPTEST.ELF` is still pending, and Phase 10 is not complete.
+ 
+ A second disposable fixture, `BADWRITE.ELF`, probes the `GUARDED_FAT32_OVERWRITE`
+--- a/kernel/security/README.md
++++ b/kernel/security/README.md
+@@ -33,7 +33,35 @@
+ 
+ The boot self-test and `make test-valve-manager` cover all three decisions,
+ protected-state restrictions, missing capabilities even after confirmation,
+-and invalid inputs. Process and shell startup checks verify that the ELF
++and invalid inputs. Those test the pure policy function only.
++
++`make test-valve-authorization` additionally calls the actual
++`ValveManager::authorize` in `authorization.cpp`, linked with the real
++`valve_manager.cpp` and `heart/state_machine.cpp`. The test stubs only the
++keyboard, console (VGA/serial), scheduler and process-capability boundaries;
++no policy or authorization logic is modelled, and no production test hook was
++added. It checks that: a Y authorizes exactly one eligible action in NORMAL or
++ALERT; N, lowercase n and Escape cancel; a missing capability, or a PROTECT or
++RECOVERY state, denies before any prompt is printed or any key is read (queued
++Y keys stay unread); if Heart moves to PROTECT or RECOVERY after the Y has been
++read (checked both inside the key read and at the "approved" line, which is
++printed after the key is accepted and before the final evaluation), the action
++is denied despite the accepted key, while a change to a still-eligible state
++(ALERT) does not deny; and approval is not persistent: a second action, a
++repeat of the same action, or a request after recovery each needs a fresh Y/N.
++The fake keyboard delivers a key synchronously on every read, and the scheduler
++stub terminates the process if the blocking path were ever entered, so the
++privileged `sti; hlt; cli` in `authorization.cpp` (compiled in, never reached)
++does not run on the host.
++
++This is host coverage of the authorization sequence only. It does not exercise
++PS/2 hardware or keyboard-queue timing, scheduler blocking and wakeup, console
++rendering, or the syscall callers, and it is not evidence about system security
++as a whole; only a QEMU boot exercises those. Known limits it deliberately does
++not change: the process capability mask is read once, before the prompt, and
++reused for the second evaluation; and the prompt reads Y/N directly from the
++keyboard queue, so a Y/N key already queued before the prompt would be
++consumed as the answer. Process and shell startup checks verify that the ELF
+ application profile has no elevated capabilities and the shell has the expected
+ profile.
+ 
+--- /dev/null
++++ b/tests/valve_authorization_host_test.cpp
+@@ -0,0 +1,415 @@
++/*
++ * Host test for the REAL ValveManager::authorize (kernel/security/authorization.cpp),
++ * linked together with the real valve_manager.cpp and heart/state_machine.cpp.
++ *
++ * Only hardware, input, scheduler and process boundaries are stubbed below:
++ *   Keyboard::read_key / has_key, VGA::write, Serial::write,
++ *   Scheduler::block_current_if, Process::current_capabilities.
++ * Policy and authorization logic are NOT modelled; they run as shipped.
++ *
++ * No privileged instruction is executed. authorization.cpp contains
++ * "sti; hlt; cli" on its blocking path, which is reached only when
++ * Keyboard::read_key returns false AND Scheduler::block_current_if returns
++ * false. The fake keyboard below returns true on EVERY read (when its script is
++ * exhausted it delivers ESC and records an overrun), and the scheduler stub is
++ * a terminating guard that never returns, so that path is unreachable here.
++ *
++ * What this proves: the sequence of capability check, state check, prompt,
++ * key read, re-read of Heart state, and second evaluation in the actual C++
++ * source. What it does NOT prove: PS/2 hardware or keyboard-queue timing,
++ * scheduler blocking/wakeup, console rendering, or the system as a whole.
++ * Only a kernel boot (QEMU) exercises those.
++ */
++#include "kernel/security/authorization.hpp"
++
++#include "kernel/heart/state_machine.hpp"
++#include "kernel/security/capabilities.hpp"
++#include "kernel/security/valve_manager.hpp"
++
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++
++namespace
++{
++    constexpr size_t MAX_KEYS = 16;
++    constexpr size_t TEXT_CAPACITY = 2048;
++
++    struct Harness
++    {
++        uint16_t keys[MAX_KEYS];
++        size_t key_count;
++        size_t next_key;
++        size_t read_key_calls;
++        size_t has_key_calls;
++        size_t overruns;                 /* reads requested beyond the script */
++        char vga[TEXT_CAPACITY];
++        char serial[TEXT_CAPACITY];
++        Security::CapabilitySet capabilities;
++        void (*after_key)();             /* runs inside read_key, after a key is chosen */
++        const char* output_trigger;      /* substring of a VGA write that fires on_output */
++        void (*on_output)();
++        bool output_fired;
++        bool after_key_fired;
++    };
++
++    Harness h;
++
++    void append(char* buffer, const char* text)
++    {
++        const size_t used = strlen(buffer);
++        const size_t room = TEXT_CAPACITY - 1 - used;
++        strncpy(buffer + used, text, room);
++        buffer[used + (strlen(text) < room ? strlen(text) : room)] = '\0';
++    }
++
++    size_t count_substring(const char* text, const char* needle)
++    {
++        size_t count = 0;
++        for (const char* p = strstr(text, needle); p; p = strstr(p + 1, needle))
++            ++count;
++        return count;
++    }
++
++    void reset(Security::CapabilitySet capabilities,
++               const uint16_t* keys = nullptr, size_t key_count = 0)
++    {
++        memset(&h, 0, sizeof(h));
++        h.capabilities = capabilities;
++        for (size_t i = 0; i < key_count && i < MAX_KEYS; ++i)
++            h.keys[i] = keys[i];
++        h.key_count = key_count;
++        Heart::initialize();             /* real state machine: NORMAL, no records */
++    }
++
++    /* State changes injected at precise points of the real authorize flow. */
++    void breach() { Heart::report(Heart::Signal::SecurityBreach); }   /* -> PROTECT  */
++    void critical() { Heart::report(Heart::Signal::CriticalFailure); } /* -> RECOVERY */
++    void high_load() { Heart::report(Heart::Signal::HighLoad); }       /* NORMAL -> ALERT */
++
++    int failures;
++    void check(bool condition, int line, const char* text)
++    {
++        if (!condition)
++        {
++            printf("FAIL line %d: %s\n", line, text);
++            ++failures;
++        }
++    }
++#define CHECK(c) check((c), __LINE__, #c)
++
++    bool no_input_requested()
++    {
++        return h.read_key_calls == 0 && h.has_key_calls == 0 &&
++               h.next_key == 0 && h.overruns == 0 &&
++               count_substring(h.vga, "Confirm action:") == 0;
++    }
++
++    size_t prompts() { return count_substring(h.vga, "Confirm action:"); }
++}
++
++/* ------------------------- boundary stubs (harness only) ------------------ */
++
++namespace Keyboard
++{
++    bool has_key()
++    {
++        ++h.has_key_calls;
++        return false;
++    }
++
++    /* Synchronous: always delivers a key, so the blocking path is never entered. */
++    bool read_key(uint16_t* key)
++    {
++        ++h.read_key_calls;
++        if (h.next_key < h.key_count)
++        {
++            *key = h.keys[h.next_key++];
++        }
++        else
++        {
++            ++h.overruns;
++            *key = 0x1B;                 /* cancel, so the real loop still terminates */
++        }
++        if (h.after_key && !h.after_key_fired)
++        {
++            h.after_key_fired = true;
++            h.after_key();
++        }
++        return true;
++    }
++}
++
++namespace Serial
++{
++    void write(const char* text) { append(h.serial, text); }
++}
++
++namespace VGA
++{
++    void write(const char* text)
++    {
++        append(h.vga, text);
++        if (h.on_output && !h.output_fired && strstr(text, h.output_trigger))
++        {
++            h.output_fired = true;
++            h.on_output();
++        }
++    }
++}
++
++namespace Scheduler
++{
++    /* Terminating guard: reaching it means the fake keyboard failed to deliver,
++       and the privileged sti/hlt/cli that follows it in authorization.cpp must
++       never run on the host. */
++    bool block_current_if(bool (*)())
++    {
++        static const char message[] =
++            "FATAL: authorize entered its blocking path; fake keyboard must deliver a key\n";
++        (void)!write(2, message, sizeof(message) - 1);
++        _exit(3);
++    }
++}
++
++namespace Process
++{
++    Security::CapabilitySet current_capabilities() { return h.capabilities; }
++}
++
++/* ------------------------------- tests ------------------------------------ */
++
++using ValveManager::Action;
++using ValveManager::authorize;
++
++constexpr Security::CapabilitySet FULL = Security::INTERACTIVE_SHELL_CAPABILITIES;
++constexpr Security::CapabilitySet LAUNCH_ONLY =
++    static_cast<Security::CapabilitySet>(Security::Capability::LaunchProgram);
++constexpr Security::CapabilitySet MUTATE_ONLY =
++    static_cast<Security::CapabilitySet>(Security::Capability::MutateTestDisk);
++
++static const Action ELIGIBLE[] = {Action::LaunchProgram, Action::WriteTestDisk,
++                                  Action::DeleteData};
++
++static void test_y_authorizes_one_action()
++{
++    for (Action action : ELIGIBLE)
++    {
++        const uint16_t keys[] = {'Y'};
++        reset(FULL, keys, 1);
++        CHECK(authorize(action, "test action"));
++        CHECK(h.read_key_calls == 1 && h.next_key == 1 && h.overruns == 0);
++        CHECK(prompts() == 1 && strstr(h.vga, "test action") && strstr(h.vga, "approved"));
++        CHECK(strstr(h.serial, "approved"));                    /* mirrored to serial */
++        CHECK(Heart::current_state() == Heart::State::Normal);
++    }
++
++    /* Lowercase y, a null description, and ignored keys before the answer. */
++    const uint16_t lower[] = {'y'};
++    reset(FULL, lower, 1);
++    CHECK(authorize(Action::LaunchProgram, nullptr));
++    CHECK(strstr(h.vga, "unnamed operation"));
++
++    const uint16_t noisy[] = {'x', 0x100 /* arrow */, ' ', 'y'};
++    reset(FULL, noisy, 4);
++    CHECK(authorize(Action::WriteTestDisk, "noisy"));
++    CHECK(h.read_key_calls == 4 && prompts() == 1 && h.overruns == 0);
++
++    /* ALERT is still eligible for confirmation. */
++    const uint16_t y[] = {'Y'};
++    reset(FULL, y, 1);
++    high_load();
++    CHECK(Heart::current_state() == Heart::State::Alert);
++    CHECK(authorize(Action::LaunchProgram, "in alert"));
++    CHECK(h.read_key_calls == 1);
++}
++
++static void test_n_cancels()
++{
++    const uint16_t answers[][1] = {{'N'}, {'n'}, {0x1B}};
++    for (const auto& answer : answers)
++        for (Action action : ELIGIBLE)
++        {
++            reset(FULL, answer, 1);
++            CHECK(!authorize(action, "cancel me"));
++            CHECK(h.read_key_calls == 1 && prompts() == 1 && h.overruns == 0);
++            CHECK(strstr(h.vga, "cancelled") && !strstr(h.vga, "approved"));
++        }
++}
++
++static void test_missing_capability_blocks_before_any_input()
++{
++    const uint16_t y[] = {'Y'};
++
++    reset(Security::NO_CAPABILITIES, y, 1);
++    for (Action action : ELIGIBLE)
++        CHECK(!authorize(action, "no caps"));
++    CHECK(no_input_requested());                  /* nothing read, nothing prompted */
++    CHECK(count_substring(h.vga, "[VALVE] Action blocked by HeartOS policy.") == 3);
++
++    /* Each capability covers only its own actions. */
++    reset(LAUNCH_ONLY, y, 1);
++    CHECK(!authorize(Action::WriteTestDisk, "w") && !authorize(Action::DeleteData, "d"));
++    CHECK(no_input_requested());
++    CHECK(authorize(Action::LaunchProgram, "launch"));      /* and this one prompts */
++    CHECK(h.read_key_calls == 1);
++
++    reset(MUTATE_ONLY, y, 1);
++    CHECK(!authorize(Action::LaunchProgram, "l"));
++    CHECK(no_input_requested());
++    CHECK(authorize(Action::DeleteData, "delete"));
++    CHECK(h.read_key_calls == 1);
++
++    /* Never-permitted actions are blocked without input even with all caps. */
++    reset(FULL, y, 1);
++    CHECK(!authorize(Action::RawHardwareAccess, "raw"));
++    CHECK(!authorize(Action::ModifyKernel, "kernel"));
++    CHECK(!authorize(Action::Invalid, "invalid"));
++    CHECK(no_input_requested());
++
++    /* Safe actions need no capability and no prompt, even when protected. */
++    reset(Security::NO_CAPABILITIES, y, 1);
++    critical();
++    CHECK(authorize(Action::ReadTelemetry, "telemetry") && authorize(Action::ReadFile, "file"));
++    CHECK(no_input_requested());
++}
++
++static void test_blocked_states_block_before_prompt()
++{
++    const uint16_t y[] = {'Y', 'Y', 'Y'};
++    void (*to_state[])() = {breach, critical};
++    const Heart::State expected[] = {Heart::State::Protect, Heart::State::Recovery};
++
++    for (size_t i = 0; i < 2; ++i)
++    {
++        reset(FULL, y, 3);
++        to_state[i]();
++        CHECK(Heart::current_state() == expected[i]);
++        for (Action action : ELIGIBLE)
++            CHECK(!authorize(action, "blocked"));
++        CHECK(no_input_requested());              /* queued Y keys were never consumed */
++        CHECK(count_substring(h.vga, "[VALVE] Action blocked by HeartOS policy.") == 3);
++    }
++
++    /* ALERT escalating to PROTECT before the call also blocks first. */
++    reset(FULL, y, 1);
++    high_load();
++    breach();
++    CHECK(Heart::current_state() == Heart::State::Protect);
++    CHECK(!authorize(Action::LaunchProgram, "after escalation"));
++    CHECK(no_input_requested());
++}
++
++static void test_state_change_during_pending_confirmation()
++{
++    const uint16_t y[] = {'Y'};
++    const struct { void (*change)(); Heart::State state; const char* name; } changes[] = {
++        {breach, Heart::State::Protect, "PROTECT"},
++        {critical, Heart::State::Recovery, "RECOVERY"},
++    };
++
++    for (const auto& c : changes)
++        for (Action action : ELIGIBLE)
++        {
++            /* (a) Exact window: after the Y was read and accepted (the
++               "approved" line is printed only then) and before the final
++               evaluation. */
++            reset(FULL, y, 1);
++            h.output_trigger = "approved";
++            h.on_output = c.change;
++            CHECK(!authorize(action, "race after key"));
++            CHECK(h.output_fired && h.read_key_calls == 1 && h.overruns == 0);
++            CHECK(prompts() == 1 && Heart::current_state() == c.state);
++
++            /* (b) While the prompt is pending, as the key is returned. */
++            reset(FULL, y, 1);
++            h.after_key = c.change;
++            CHECK(!authorize(action, "race during read"));
++            CHECK(h.after_key_fired && h.read_key_calls == 1 && prompts() == 1);
++            CHECK(Heart::current_state() == c.state);
++        }
++
++    /* From ALERT as well. */
++    reset(FULL, y, 1);
++    high_load();
++    h.output_trigger = "approved";
++    h.on_output = breach;
++    CHECK(!authorize(Action::DeleteData, "alert then protect"));
++    CHECK(h.output_fired && Heart::current_state() == Heart::State::Protect);
++
++    /* Control: a change to a state that is still eligible does not deny, so the
++       result above reflects the state evaluated, not merely "something changed". */
++    reset(FULL, y, 1);
++    h.output_trigger = "approved";
++    h.on_output = high_load;
++    CHECK(authorize(Action::LaunchProgram, "normal to alert"));
++    CHECK(h.output_fired && Heart::current_state() == Heart::State::Alert);
++
++    /* The accepted Y does not outlive the denial: while protected the next
++       request is blocked before any input is read. */
++    reset(FULL, y, 1);
++    h.output_trigger = "approved";
++    h.on_output = breach;
++    CHECK(!authorize(Action::LaunchProgram, "first"));
++    const size_t reads = h.read_key_calls;
++    CHECK(!authorize(Action::LaunchProgram, "second while protected"));
++    CHECK(h.read_key_calls == reads && prompts() == 1 && h.overruns == 0);
++
++    /* ...and after recovery to NORMAL a fresh Y/N is required again. */
++    Heart::report(Heart::Signal::RecoveryStarted);
++    Heart::report(Heart::Signal::RecoveryComplete);
++    CHECK(Heart::current_state() == Heart::State::Normal);
++    h.output_trigger = nullptr;
++    h.on_output = nullptr;
++    CHECK(!authorize(Action::LaunchProgram, "after recovery, no new Y"));
++    CHECK(h.overruns == 1 && prompts() == 2);       /* it asked again; no old Y reused */
++}
++
++static void test_confirmation_is_not_persistent()
++{
++    /* Two requests, two Y answers. */
++    const uint16_t yy[] = {'Y', 'Y'};
++    reset(FULL, yy, 2);
++    CHECK(authorize(Action::LaunchProgram, "first"));
++    CHECK(authorize(Action::LaunchProgram, "second"));
++    CHECK(h.read_key_calls == 2 && prompts() == 2 && h.overruns == 0);
++
++    /* A single Y does not carry over to the same action, or to a different one. */
++    const uint16_t one[] = {'Y'};
++    reset(FULL, one, 1);
++    CHECK(authorize(Action::LaunchProgram, "first"));
++    CHECK(!authorize(Action::LaunchProgram, "same action again"));
++    CHECK(h.overruns == 1 && prompts() == 2);
++
++    reset(FULL, one, 1);
++    CHECK(authorize(Action::WriteTestDisk, "write"));
++    CHECK(!authorize(Action::DeleteData, "delete"));
++    CHECK(h.overruns == 1 && prompts() == 2);
++
++    /* An N answer is not remembered either. */
++    const uint16_t ny[] = {'N', 'Y'};
++    reset(FULL, ny, 2);
++    CHECK(!authorize(Action::LaunchProgram, "declined"));
++    CHECK(authorize(Action::LaunchProgram, "retry"));
++    CHECK(h.read_key_calls == 2 && h.overruns == 0);
++}
++
++int main()
++{
++    test_y_authorizes_one_action();
++    test_n_cancels();
++    test_missing_capability_blocks_before_any_input();
++    test_blocked_states_block_before_prompt();
++    test_state_change_during_pending_confirmation();
++    test_confirmation_is_not_persistent();
++
++    Heart::initialize();
++    if (failures)
++    {
++        printf("valve_authorization_test: %d FAILURE(S)\n", failures);
++        return 1;
++    }
++    puts("valve_authorization_test: OK (real ValveManager::authorize, boundary stubs only)");
++    return 0;
++}

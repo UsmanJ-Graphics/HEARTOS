@@ -37,7 +37,7 @@ UEFI_USB_IMAGE:=$(BUILD)/heartos-uefi-usb.img
 AHCI_TEST_DISK:=$(BUILD)/heartos-ahci-test.img
 AHCI_LAUNCHER_DISK:=$(BUILD)/heartos-launcher-test.img
 
-.PHONY: all bios uefi usb-image run run-vga run-uefi run-uefi-existing-test-disk require-existing-test-disk clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-pe64 test-winapi-compat test-vfs-seek test-memory test-nx-permissions test-user-process-policy test-virtual-memory test-shell-path test-shell-hai check-shell-hai-production test-shell-config test-shell-config-persist test-elf64-disk test-valve-manager test-valve-authorization test-heart-state-machine test-heart-instincts test-heart-ai test-heart-ai-bridge heart-ai-bridge-freestanding test-heart-ai-training train-heart-ai test-cpu-accounting test-gui-transition test-reproducible-fixtures test-capability-probe test-overwrite-pointer-probe test-syscall-buffer-probe test-heart-self-test-history test-ring3-selftest-code
+.PHONY: all bios uefi usb-image run run-vga run-uefi run-uefi-existing-test-disk require-existing-test-disk clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-pe64 test-winapi-compat test-vfs-seek test-memory test-nx-permissions test-user-process-policy test-virtual-memory test-shell-path test-shell-hai check-shell-hai-production test-shell-config test-shell-config-persist test-elf64-disk test-valve-manager test-valve-authorization test-heart-state-machine test-heart-instincts test-heart-ai test-heart-ai-bridge heart-ai-bridge-freestanding test-heart-ai-training train-heart-ai test-cpu-accounting test-telemetry-sample test-gui-transition test-reproducible-fixtures test-capability-probe test-overwrite-pointer-probe test-syscall-buffer-probe test-heart-self-test-history test-ring3-selftest-code
 
 all: bios uefi
 
@@ -69,7 +69,7 @@ $(BUILD)/kernel_main.o: kernel/core/kernel_main.cpp kernel/core/logger.hpp kerne
 $(BUILD)/kernel_main_uefi.o: kernel/core/kernel_main.cpp kernel/core/logger.hpp kernel/core/shell.hpp kernel/cpu/segments.hpp kernel/cpu/user_mode.hpp kernel/interrupts/interrupts.hpp kernel/drivers/keyboard.hpp kernel/drivers/mouse.hpp kernel/drivers/pci.hpp kernel/drivers/ahci.hpp kernel/memory/physical.hpp kernel/memory/heap.hpp kernel/memory/virtual.hpp kernel/process/scheduler.hpp kernel/process/process.hpp kernel/process/user_shell.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp kernel/filesystem/partition_table.hpp kernel/filesystem/fat32.hpp kernel/security/valve_manager.hpp kernel/heart/state_machine.hpp kernel/heart/instincts.hpp kernel/telemetry/cpu_accounting.hpp include/heartos_ipc.h include/heartos_boot.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -DHEARTOS_ENABLE_USER_SHELL -c $< -o $@
 
-$(BUILD)/user_shell.o: user/shell/main.c heart/HeartAI/bridge_shell.h user/shell/shell_api.h user/shell/shell_config.h user/monitor/monitor.h user/gui/desktop.h include/heartos_syscall.h include/heartos_keyboard.h include/heartos_mouse.h include/heartos_ipc.h include/heartos_telemetry.h include/heartos_heart.h | $(BUILD)
+$(BUILD)/user_shell.o: user/shell/main.c heart/HeartAI/bridge_shell.h user/shell/shell_api.h user/shell/shell_config.h user/shell/cpu_sample.h user/monitor/monitor.h user/gui/desktop.h include/heartos_syscall.h include/heartos_keyboard.h include/heartos_mouse.h include/heartos_ipc.h include/heartos_telemetry.h include/heartos_heart.h | $(BUILD)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
 $(BUILD)/gui_toolkit.o: user/gui/toolkit.c user/gui/toolkit.h include/heartos_syscall.h include/heartos_keyboard.h include/heartos_telemetry.h | $(BUILD)
@@ -416,12 +416,12 @@ $(BUILD)/heartai_host_objects.a: $(HEARTAI_HOST_DEPS) | $(BUILD)
 	ar rcs $@ $(BUILD)/heartai_host_bridge_shell.o $(BUILD)/heartai_host_bridge.o $(BUILD)/heartai_host_classifier.o
 
 # main.c now references the HeartAI bridge, so the shell host tests link it.
-$(BUILD)/shell_path_host_test: tests/shell_path_host_test.c user/shell/main.c user/shell/shell_config.h include/heartos_syscall.h include/heartos_ipc.h include/heartos_telemetry.h include/heartos_heart.h $(BUILD)/heartai_host_objects.a | $(BUILD)
+$(BUILD)/shell_path_host_test: tests/shell_path_host_test.c user/shell/main.c user/shell/shell_config.h user/shell/cpu_sample.h include/heartos_syscall.h include/heartos_ipc.h include/heartos_telemetry.h include/heartos_heart.h $(BUILD)/heartai_host_objects.a | $(BUILD)
 	$(CC) -std=c11 -O2 -Wall -Wextra -D_start=heartos_shell_entry \
 		-Iinclude -c $< -o $(BUILD)/shell_path_host_test.o
 	$(CXX) -no-pie $(BUILD)/shell_path_host_test.o $(BUILD)/heartai_host_objects.a -o $@
 
-$(BUILD)/shell_hai_host_test: tests/shell_hai_host_test.c user/shell/main.c user/shell/shell_config.h include/heartos_syscall.h include/heartos_ipc.h include/heartos_telemetry.h include/heartos_heart.h $(BUILD)/heartai_host_objects.a | $(BUILD)
+$(BUILD)/shell_hai_host_test: tests/shell_hai_host_test.c user/shell/main.c user/shell/shell_config.h user/shell/cpu_sample.h include/heartos_syscall.h include/heartos_ipc.h include/heartos_telemetry.h include/heartos_heart.h $(BUILD)/heartai_host_objects.a | $(BUILD)
 	$(CC) -std=c11 -O2 -Wall -Wextra -DHEARTOS_SHELL_HOST_TEST \
 		-D_start=heartos_shell_entry -Iinclude -c $< -o $(BUILD)/shell_hai_host_test.o
 	$(CXX) -no-pie $(BUILD)/shell_hai_host_test.o $(BUILD)/heartai_host_objects.a -o $@
@@ -464,6 +464,13 @@ $(BUILD)/cpu_accounting_host_test: tests/cpu_accounting_host_test.cpp kernel/tel
 
 test-cpu-accounting: $(BUILD)/cpu_accounting_host_test
 	$(BUILD)/cpu_accounting_host_test
+
+# Pure shell CPU-sample helper only; does not run the shell or kernel code.
+$(BUILD)/cpu_sample_host_test: tests/cpu_sample_host_test.c user/shell/cpu_sample.h include/heartos_telemetry.h | $(BUILD)
+	$(CC) -std=gnu11 -O2 -Wall -Wextra $< -o $@
+
+test-telemetry-sample: $(BUILD)/cpu_sample_host_test
+	$(BUILD)/cpu_sample_host_test
 
 $(BUILD)/gui_transition_host_test: tests/gui_transition_host_test.c user/gui/transition.h | $(BUILD)
 	$(CC) -std=c11 -O2 -Wall -Wextra $< -o $@
@@ -516,6 +523,7 @@ test:
 	$(MAKE) test-heart-ai-bridge
 	$(MAKE) test-heart-ai-training
 	$(MAKE) test-cpu-accounting
+	$(MAKE) test-telemetry-sample
 	$(MAKE) test-gui-transition
 	$(MAKE) test-reproducible-fixtures
 	$(MAKE) test-capability-probe

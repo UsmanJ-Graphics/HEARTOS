@@ -1,0 +1,29 @@
+diff --git a/user/gui/desktop.c b/user/gui/desktop.c
+index e449e07..4c2653e 100644
+--- a/user/gui/desktop.c
++++ b/user/gui/desktop.c
+@@ -1466,11 +1466,20 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
+                     }
+                     else if (*pointer_x < 390)
+                     {
+-                        monitor_window.visible = 1;
+                         desktop_selection = 1;
+-                        focus = 2;
+-                        begin_window_transition(&window_transition,
+-                                                &monitor_window, 1);
++                        if (monitor_supports_desktop_window(display))
++                        {
++                            monitor_window.visible = 1;
++                            focus = 2;
++                            begin_window_transition(&window_transition,
++                                                    &monitor_window, 1);
++                        }
++                        else
++                        {
++                            window_transition_cancel(&window_transition);
++                            heart_monitor_run();
++                            focus = 0;
++                        }
+                     }
+                     else
+                     {

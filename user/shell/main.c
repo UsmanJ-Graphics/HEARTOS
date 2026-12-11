@@ -10,6 +10,7 @@
 #include "../gui/desktop.h"
 #include "shell_api.h"
 #include "shell_config.h"
+#include "cpu_sample.h"
 #include "../../heart/HeartAI/bridge_shell.h"
 
 enum
@@ -506,41 +507,34 @@ static void display_cpu_activity(
     const HeartOSTelemetrySnapshot* snapshot,
     HeartOSTelemetrySnapshot* previous, int* have_previous)
 {
-    if (!*have_previous)
+    HeartOSCpuSample sample;
+    switch (heartos_cpu_sample_compute(*have_previous ? previous : NULL,
+                                       snapshot, &sample))
     {
+    case HEARTOS_CPU_SAMPLE_NO_BASELINE:
         write_text("CPU activity: baseline captured; run status again after a short interval.\r\n");
-    }
-    else if (snapshot->pit_ticks >= previous->pit_ticks &&
-             snapshot->idle_ticks >= previous->idle_ticks &&
-             snapshot->kernel_ticks >= previous->kernel_ticks &&
-             snapshot->process_ticks >= previous->process_ticks)
-    {
-        const uint64_t elapsed = snapshot->pit_ticks - previous->pit_ticks;
-        const uint64_t idle = snapshot->idle_ticks - previous->idle_ticks;
-        const uint64_t kernel = snapshot->kernel_ticks - previous->kernel_ticks;
-        const uint64_t process = snapshot->process_ticks - previous->process_ticks;
-        const uint64_t sampled = idle + kernel + process;
-
-        if (elapsed != 0 && sampled != 0)
-        {
-            write_text("CPU activity since previous status (PIT sample estimate): idle=");
-            write_decimal(idle * 100 / sampled);
-            write_text("% kernel=");
-            write_decimal(kernel * 100 / sampled);
-            write_text("% process=");
-            write_decimal(process * 100 / sampled);
-            write_text("% over ");
-            write_decimal(elapsed);
-            write_text(" ticks\r\n");
-        }
-        else
-        {
-            write_text("CPU activity: no new PIT samples since previous status.\r\n");
-        }
-    }
-    else
-    {
+        break;
+    case HEARTOS_CPU_SAMPLE_VALID:
+        write_text("CPU activity since previous status (PIT sample estimate, rounded down): idle=");
+        write_decimal(sample.idle_percent);
+        write_text("% kernel=");
+        write_decimal(sample.kernel_percent);
+        write_text("% process=");
+        write_decimal(sample.process_percent);
+        write_text("% over ");
+        write_decimal(sample.elapsed_ticks);
+        write_text(" ticks\r\n");
+        break;
+    case HEARTOS_CPU_SAMPLE_NO_NEW_SAMPLES:
+        write_text("CPU activity: no new PIT samples since previous status.\r\n");
+        break;
+    case HEARTOS_CPU_SAMPLE_COUNTER_RESET:
         write_text("CPU activity: counters reset; collecting a new baseline.\r\n");
+        break;
+    default:
+        /* Malformed: never print percentages or replace the baseline. */
+        write_text("CPU activity unavailable: snapshot failed validation; baseline unchanged.\r\n");
+        return;
     }
 
     *previous = *snapshot;
@@ -1443,8 +1437,7 @@ static void execute_command(const char* command, char* current_directory,
         HeartOSTelemetrySnapshot snapshot = {0};
         const uint64_t result = syscall1(
             SYS_GET_TELEMETRY, (uint64_t)(uintptr_t)&snapshot);
-        if (result != 0 || snapshot.version != HEARTOS_TELEMETRY_VERSION ||
-            snapshot.size != sizeof(snapshot))
+        if (result != 0 || !heartos_telemetry_snapshot_valid(&snapshot))
         {
             write_text("HeartTelemetry snapshot unavailable.\r\n");
         }

@@ -15,6 +15,13 @@ deterministic training, validation metrics, and export-header generation using
 temporary synthetic fixtures. Those fixtures test the tooling only; they are
 not a HeartAI training dataset.
 
+`make test-telemetry-sample` checks the shell's pure CPU-sample helper
+(`user/shell/cpu_sample.h`) on the host: snapshot validation, no-baseline /
+no-new-samples / counter-reset / malformed results, floor rounding, and exact
+arithmetic for counters near `UINT64_MAX` (cross-checked against 128-bit
+integers). It does not run the shell, the kernel accounting, or the
+`GET_TELEMETRY` syscall.
+
 `make test-shell-path` checks shell identity validation, current-directory path
 joining, absolute paths, `.`/`..` normalization, path-length rejection, Hrun
 path/argument parsing, and Htree child-path construction on the host.

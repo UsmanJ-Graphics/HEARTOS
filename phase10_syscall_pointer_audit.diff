@@ -1,0 +1,133 @@
+--- a/kernel/memory/virtual.hpp
++++ b/kernel/memory/virtual.hpp
+@@ -29,6 +29,9 @@
+         bool copy_to_user(uint64_t destination, const void* source,
+                           size_t length);
+         bool user_range_writable(uint64_t destination, size_t length);
++        /* Validation only: true when copy_from_user would pass the page-table
++           checks for this range in the active address space. */
++        bool user_range_readable(uint64_t source, size_t length);
+ 
+         /* Clone the kernel mappings into a private page-table root. */
+         bool create_address_space(AddressSpace* address_space);
+--- a/kernel/memory/virtual.cpp
++++ b/kernel/memory/virtual.cpp
+@@ -645,6 +645,30 @@
+             return true;
+         }
+ 
++        bool user_range_readable(uint64_t source, size_t length)
++        {
++            Memory::IrqSpinLockGuard lock_guard(page_table_lock);
++            if (length == 0)
++                return true;
++            if (!paging_initialized || source > UINT64_MAX - (length - 1))
++                return false;
++
++            const uint64_t active_root = current_cr3();
++            const uint64_t final_page =
++                (source + length - 1) & ~(PAGE_SIZE - 1);
++            uint64_t page_address = source & ~(PAGE_SIZE - 1);
++            for (;;)
++            {
++                if (!translate_user_root_with_permissions(
++                        active_root, page_address, nullptr, false))
++                    return false;
++                if (page_address == final_page)
++                    break;
++                page_address += PAGE_SIZE;
++            }
++            return true;
++        }
++
+         bool copy_to_user(uint64_t destination, const void* source,
+                           size_t length)
+         {
+--- a/kernel/syscall/syscall.cpp
++++ b/kernel/syscall/syscall.cpp
+@@ -720,6 +720,14 @@
+             number = EFAULT_VALUE;
+             return 0;
+         }
++        /* Reject an unreadable data buffer before asking the operator to
++           confirm; the bytes are still copied (and re-validated) below. */
++        if (!Memory::Virtual::user_range_readable(
++                argument2, static_cast<size_t>(argument3)))
++        {
++            number = EFAULT_VALUE;
++            return 0;
++        }
+         if (!ValveManager::authorize(ValveManager::Action::WriteTestDisk,
+                                      "overwrite a test-disk file"))
+         {
+--- a/tests/virtual_memory_host_test.cpp
++++ b/tests/virtual_memory_host_test.cpp
+@@ -703,6 +703,29 @@
+     CHECK(!V::user_range_writable(0x10000, 8));                 // kernel identity map
+     CHECK(!V::user_range_writable(0x8000000000ULL, 8));         // outside the user window
+ 
++    // user_range_readable uses the same page walk without the write bit, so it
++    // accepts exactly the ranges copy_from_user may read, and nothing else.
++    CHECK(V::user_range_readable(VA_USER, 0));                   // empty range
++    CHECK(V::user_range_readable(VA_USER, PAGE));
++    CHECK(V::user_range_readable(VA_USER + 0xFF0, 0x20));        // RW -> RW
++    CHECK(V::user_range_readable(VA_USER + 0x1FF0, 0x20));       // RW -> RX: readable
++    CHECK(V::user_range_readable(VA_USER + 2 * PAGE, 1));        // RX
++    CHECK(V::user_range_readable(VA_USER + 3 * PAGE, PAGE));     // R
++    CHECK(V::user_range_readable(VA_USER, 5 * PAGE));            // pages 0..4 all mapped
++    CHECK(!V::user_range_readable(VA_USER, 5 * PAGE + 1));       // one byte into unmapped page 5
++    CHECK(!V::user_range_readable(VA_USER + 4 * PAGE + 0xFF0, 0x20));   // runs into unmapped
++    CHECK(!V::user_range_readable(VA_USER + 5 * PAGE, 1));       // unmapped
++    CHECK(!V::user_range_readable(UINT64_MAX - 0x10, 0x100));    // wraps
++    CHECK(!V::user_range_readable(UINT64_MAX, 2));               // wraps by one byte
++    CHECK(!V::user_range_readable(0, 1));                        // null
++    CHECK(!V::user_range_readable(0x10000, 8));                  // kernel identity map
++    CHECK(!V::user_range_readable(0x8000000000ULL, 8));          // outside the user window
++    // Readable must be a superset of writable on the same range.
++    CHECK(V::user_range_readable(VA_USER + 4 * PAGE, PAGE) &&
++          V::user_range_writable(VA_USER + 4 * PAGE, PAGE));
++    CHECK(V::user_range_readable(VA_USER + 3 * PAGE, 1) &&
++          !V::user_range_writable(VA_USER + 3 * PAGE, 1));       // read-only page
++
+     // copy_to_user/copy_from_user: only rejected paths, which stop during
+     // validation and never touch the (fake) user addresses.
+     uint8_t scratch[16] = {};
+@@ -720,6 +743,7 @@
+     const V::AddressSpace original{k.root};
+     CHECK(V::activate_address_space(&original));
+     CHECK(!V::user_range_writable(VA_USER, 1));
++    CHECK(!V::user_range_readable(VA_USER, 1));                 // kernel root active again
+     CHECK(!V::unmap_user_page(&s, VA_USER + 5 * PAGE));         // never mapped
+     CHECK(!V::unmap_user_page(&s, VA_USER + 0x100000));         // tables absent for that PT
+     for (unsigned i = 0; i < 5; ++i)
+--- a/kernel/syscall/README.md
++++ b/kernel/syscall/README.md
+@@ -96,6 +96,12 @@
+ ValveManager confirmation, and disposable-disk restrictions. These commands do
+ not authenticate a user or change capabilities, and no syscall for account
+ identity was added.
++`GUARDED_FAT32_OVERWRITE` validates its path and checks that the whole data
++buffer is readable in the caller's address space (`user_range_readable`) before
++the ValveManager confirmation prompt, so a malformed pointer returns `-14`
++(`EFAULT`) without asking the operator to approve anything. The bytes are still
++copied, and re-validated, after approval. Other user-pointer syscalls already
++validated or copied their buffers before side effects.
+ `OPEN_FILE` (number `7`) takes a NUL-terminated absolute path in `RDI` and open
+ flags in `RSI`, returning a process-local descriptor in `RAX`. The flags are
+ `HEARTOS_FILE_OPEN_READ`, `HEARTOS_FILE_OPEN_WRITE`,
+--- a/PROGRESS.md
++++ b/PROGRESS.md
+@@ -131,6 +131,13 @@
+ `WriteFile` thunk had overlapped `GetLastError` and changed its `int 0x80`
+ instruction. Host tests now check the syscall bytes remain intact.
+ 
++A syscall user-pointer audit found one ordering defect: `GUARDED_FAT32_OVERWRITE`
++asked for ValveManager confirmation before it checked the data buffer, so a bad
++pointer could still produce a prompt. It now checks the buffer first through a
++new validation-only `Memory::Virtual::user_range_readable`, which the real
++`virtual.cpp` host test covers. The dispatcher and ring-3 behavior are not
++exercised by host tests; the QEMU boot check for this change is still pending.
++
+ The relocation-aware runtime path compiles and the PE host test validates
+ DIR64 fixups, but a QEMU fixture with a nonpreferred load base has not yet
+ exercised that runtime branch.
