@@ -136,6 +136,7 @@ checked only by the boot self-tests (`make run-uefi`).
 ## Phase 14 — HeartAI learning pipeline
 - [x] Labeled CSV input validation and stratified train/validation split
 - [x] Offline fixed-point weight training/export; inference consumes exported header
+- [x] Deterministic provenance manifest for exported models (provenance only; does not validate labels, data, or model fitness)
 - Real telemetry dataset, reviewed labels, and trained-model validation remain
 
 ## Phase 15 — Heart Instinct Engine

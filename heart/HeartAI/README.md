@@ -88,6 +88,47 @@ Run `make test-heart-ai` for deterministic host inference scenarios and
 `make test-heart-ai-training` for CSV validation, training, validation-split,
 and export checks.
 
+### Provenance manifest (Phase 14)
+
+Each successful export also writes a deterministic JSON provenance manifest
+next to the model. By default its path is the `--output` path plus
+`.manifest.json` (for `make train-heart-ai`:
+`heart/HeartAI/trained_model.hpp.manifest.json`); `--manifest PATH` overrides
+it, and it must differ from `--output`. It records: the schema version
+(`manifest_schema_version`), the SHA-256 and size of the exact CSV bytes that
+were parsed, row and per-class counts, the seed, split fractions, per-partition
+and per-class counts, epochs and learning rate, the network shape, validation
+and test accuracy with confusion matrices, the fixed-point scale (1000) and
+weight limit (8.0, quantized 8000), whether `--min-validation-accuracy` was
+requested and passed, and the SHA-256 of the exported header. It contains no
+paths, timestamps, host details, or sample contents.
+
+Behavior to rely on:
+
+- The model and manifest are written as a unit. Both files are staged first;
+  if the manifest cannot be written after the model was replaced, the previous
+  model is restored (or removed if there was none) and the tool exits non-zero
+  with a message saying so. A staging or write failure reports that nothing was
+  exported. If the restore itself fails, the message says the model has no
+  matching manifest and must not be used.
+- A model rejected by the validation gate writes neither a model nor a
+  manifest, and leaves any earlier model and manifest untouched.
+- The test split is recorded as `informational_only` with
+  `used_for_export_decision: false`; it is evaluated once and cannot affect
+  training, the gate, or export.
+- The same input bytes and options produce a byte-identical manifest on the same
+  Python and platform. Training uses floating-point math, so a different
+  platform or Python build could in principle round differently; compare
+  `model_header.sha256` to detect that.
+
+The manifest is provenance only. It does not validate labels, dataset quality,
+or model fitness, and its metrics are not evidence that a model is accurate or
+safe. It is unsigned, so it shows what a run recorded, not that the file was not
+edited afterwards. No real, reviewed telemetry dataset is included and none is
+implied: a real reviewed dataset and trained-model validation are still
+required, and the checked-in starter weights remain hand-authored.
+
+
 ## Phase 9 status and the read-only telemetry bridge
 
 `bridge.hpp`/`bridge.cpp` add a pure, allocation-free, syscall-free adapter from

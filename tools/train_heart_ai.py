@@ -3,6 +3,9 @@
 
 import argparse
 import csv
+import hashlib
+import io
+import json
 import math
 import random
 import sys
@@ -22,11 +25,25 @@ INPUTS = len(FEATURES)
 HIDDEN = 5
 OUTPUTS = len(LABELS)
 WEIGHT_LIMIT = 8.0
+FIXED_POINT_SCALE = 1000
+FIXED_POINT_LIMIT = int(WEIGHT_LIMIT * FIXED_POINT_SCALE)
+MANIFEST_SCHEMA_VERSION = 1
+MANIFEST_SUFFIX = ".manifest.json"
+MANIFEST_NOTICE = (
+    "Provenance only: this manifest records how a model file was produced. "
+    "It does not validate labels, dataset quality, or model fitness, and the "
+    "metrics are not evidence that the model is safe or accurate."
+)
 
 
 def load_dataset(path):
+    return parse_dataset(Path(path).read_bytes())
+
+
+def parse_dataset(data):
+    """Parse CSV bytes. Callers that need provenance hash the same bytes."""
     samples = []
-    with Path(path).open("r", newline="", encoding="utf-8") as source:
+    with io.StringIO(data.decode("utf-8"), newline="") as source:
         reader = csv.DictReader(source)
         expected = list(FEATURES) + ["label"]
         if reader.fieldnames != expected:
@@ -201,8 +218,8 @@ def evaluate(model, samples):
 
 
 def quantize(value):
-    scaled = int(round(value * 1000))
-    if not -8000 <= scaled <= 8000:
+    scaled = int(round(value * FIXED_POINT_SCALE))
+    if not -FIXED_POINT_LIMIT <= scaled <= FIXED_POINT_LIMIT:
         raise ValueError("trained weight is outside the supported fixed-point range")
     return scaled
 
@@ -216,8 +233,8 @@ def format_matrix(rows):
                                for row in rows) + "\n    }"
 
 
-def export_model(model, path):
-    content = """#pragma once
+def render_model_header(model):
+    return """#pragma once
 
 #include <stdint.h>
 
@@ -235,11 +252,174 @@ namespace HeartAIModel
         format_matrix(model["w2"]),
         format_vector(model["b2"]),
     )
+
+
+def export_model(model, path):
+    content = render_model_header(model)
     destination = Path(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_suffix(destination.suffix + ".tmp")
     temporary.write_text(content, encoding="utf-8", newline="\n")
     temporary.replace(destination)
+
+
+def class_counts(samples):
+    counts = [0] * OUTPUTS
+    for _, label in samples:
+        counts[label] += 1
+    return {name: counts[index] for index, name in enumerate(LABELS)}
+
+
+def metrics_record(samples, accuracy, confusion):
+    return {
+        "accuracy": round(accuracy, 6),
+        "confusion_matrix": confusion,
+        "correct": sum(confusion[index][index] for index in range(OUTPUTS)),
+        "rows": len(samples),
+    }
+
+
+def build_manifest(dataset_bytes, samples, partitions, options,
+                   validation_result, test_result, model_header):
+    """Deterministic provenance record for one exported model.
+
+    It holds no paths, timestamps, host details, or sample contents, so the
+    same input bytes and options always produce the same manifest bytes. It
+    describes how the model was made; it does not validate anything.
+    """
+    training, validation, test = partitions
+    minimum = options["min_validation_accuracy"]
+    header_bytes = model_header.encode("utf-8")
+    return {
+        "manifest_schema_version": MANIFEST_SCHEMA_VERSION,
+        "generator": "tools/train_heart_ai.py",
+        "notice": MANIFEST_NOTICE,
+        "dataset": {
+            "sha256": hashlib.sha256(dataset_bytes).hexdigest(),
+            "bytes": len(dataset_bytes),
+            "rows": len(samples),
+            "class_counts": class_counts(samples),
+            "features": list(FEATURES),
+            "labels": list(LABELS),
+        },
+        "split": {
+            "seed": options["seed"],
+            "validation_fraction": options["validation_fraction"],
+            "test_fraction": options["test_fraction"],
+            "partitions": {
+                "train": {"rows": len(training),
+                          "class_counts": class_counts(training)},
+                "validation": {"rows": len(validation),
+                               "class_counts": class_counts(validation)},
+                "test": {"rows": len(test),
+                         "class_counts": class_counts(test)},
+            },
+        },
+        "training": {
+            "seed": options["seed"],
+            "epochs": options["epochs"],
+            "learning_rate": options["learning_rate"],
+            "inputs": INPUTS,
+            "hidden": HIDDEN,
+            "outputs": OUTPUTS,
+        },
+        "validation_gate": {
+            "requested": minimum is not None,
+            "minimum_validation_accuracy": minimum,
+            "passed": True if minimum is not None else None,
+        },
+        "validation": metrics_record(validation, *validation_result),
+        "test": dict(
+            metrics_record(test, *test_result),
+            informational_only=True,
+            used_for_export_decision=False,
+        ),
+        "fixed_point": {
+            "scale": FIXED_POINT_SCALE,
+            "weight_limit": WEIGHT_LIMIT,
+            "quantized_limit": FIXED_POINT_LIMIT,
+        },
+        "model_header": {
+            "sha256": hashlib.sha256(header_bytes).hexdigest(),
+            "bytes": len(header_bytes),
+        },
+    }
+
+
+def render_manifest(manifest):
+    return json.dumps(manifest, indent=2, sort_keys=True,
+                      ensure_ascii=True) + "\n"
+
+
+def default_manifest_path(output):
+    return str(output) + MANIFEST_SUFFIX
+
+
+def _stage(path, data):
+    destination = Path(path)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_name(destination.name + ".tmp")
+    temporary.write_bytes(data)
+    return temporary
+
+
+def _discard(*paths):
+    for path in paths:
+        try:
+            Path(path).unlink()
+        except OSError:
+            pass
+
+
+def write_artifacts(model_path, model_text, manifest_path, manifest_text):
+    """Write the model header and its manifest as one unit.
+
+    Both files are staged first, so a staging failure changes nothing. The
+    model is then replaced and the manifest replaced; if the second step fails
+    the previous model (or its absence) is restored, so a manifest is never
+    left describing a model that is not the one on disk. Raises OSError with a
+    message saying exactly what state the files are in.
+    """
+    model = Path(model_path)
+    manifest = Path(manifest_path)
+    model_tmp = manifest_tmp = None
+    try:
+        model_tmp = _stage(model, model_text.encode("utf-8"))
+        manifest_tmp = _stage(manifest, manifest_text.encode("utf-8"))
+    except OSError as error:
+        _discard(*[p for p in (model_tmp, manifest_tmp) if p])
+        raise OSError(f"{error}; nothing was exported") from error
+
+    try:
+        previous = model.read_bytes() if model.is_file() else None
+    except OSError as error:
+        _discard(model_tmp, manifest_tmp)
+        raise OSError(f"{error}; nothing was exported") from error
+
+    try:
+        model_tmp.replace(model)
+    except OSError as error:
+        _discard(model_tmp, manifest_tmp)
+        raise OSError(f"{error}; nothing was exported") from error
+
+    try:
+        manifest_tmp.replace(manifest)
+    except OSError as error:
+        _discard(manifest_tmp)
+        try:
+            if previous is None:
+                model.unlink()
+            else:
+                restore = _stage(model, previous)
+                restore.replace(model)
+        except OSError as rollback_error:
+            raise OSError(
+                f"{error}; the manifest was not written and restoring the "
+                f"previous model failed ({rollback_error}); the model file "
+                "has NO matching manifest and must not be used") from error
+        raise OSError(
+            f"{error}; the manifest was not written, so the model export was "
+            "rolled back") from error
 
 
 def print_report(name, accuracy, confusion):
@@ -254,6 +434,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("dataset", help="labeled CSV; never generated by this tool")
     parser.add_argument("--output", default="heart/HeartAI/trained_model.hpp")
+    parser.add_argument(
+        "--manifest",
+        help="provenance manifest path (default: the --output path plus "
+             f"{MANIFEST_SUFFIX}); written only for an exported model")
     parser.add_argument("--epochs", type=int, default=300)
     parser.add_argument("--learning-rate", type=float, default=0.03)
     parser.add_argument("--validation-fraction", type=float, default=0.2)
@@ -274,8 +458,13 @@ def main(argv=None):
             0.0 <= args.min_validation_accuracy <= 1.0):
         parser.error("min-validation-accuracy must be in 0..1")
 
+    manifest_path = args.manifest or default_manifest_path(args.output)
+    if Path(manifest_path).absolute() == Path(args.output).absolute():
+        parser.error("manifest path must differ from the model output path")
+
     try:
-        samples = load_dataset(args.dataset)
+        dataset_bytes = Path(args.dataset).read_bytes()
+        samples = parse_dataset(dataset_bytes)
         training, validation, test = stratified_split(
             samples, args.validation_fraction, args.seed, args.test_fraction)
         model = train_model(training, args.epochs,
@@ -294,8 +483,23 @@ def main(argv=None):
                   "requested minimum", file=sys.stderr)
             return 1
 
-        export_model(model, args.output)
+        # Reached only after the validation gate (if any) passed. The test
+        # result is recorded for review and was not consulted for this decision.
+        header = render_model_header(model)
+        manifest = build_manifest(
+            dataset_bytes, samples, (training, validation, test),
+            {"seed": args.seed, "epochs": args.epochs,
+             "learning_rate": args.learning_rate,
+             "validation_fraction": args.validation_fraction,
+             "test_fraction": args.test_fraction,
+             "min_validation_accuracy": args.min_validation_accuracy},
+            (accuracy, confusion), (test_accuracy, test_confusion), header)
+        write_artifacts(args.output, header, manifest_path,
+                        render_manifest(manifest))
         print(f"fixed-point weights exported to {args.output}")
+        print(f"provenance manifest written to {manifest_path}")
+        print("The manifest records provenance only; it does not validate "
+              "labels, data quality, or model fitness.")
         print("Review the validation results before using this model.")
         return 0
     except (OSError, ValueError, csv.Error) as error:

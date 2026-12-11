@@ -226,7 +226,7 @@ ValveManager, which remains the project's safety boundary.
 | 11 Telemetry | Snapshot and sampled CPU ticks | QEMU status reports PIT ticks, estimated uptime, idle/kernel/process-attributed tick samples, requesting process ticks, free pages, process count, and current state. Precise utilization, cross-process CPU measurements, device health, and tracing remain. |
 | 12 Heart state machine | Engine and policy integration implemented | Security-breach and severe-memory signals escalate to PROTECT, and ValveManager blocks launches and guarded disk mutations in PROTECT/RECOVERY. The trusted signals and containment come from the Phase 15 engine (next row). Host tests cover observation, state, and policy; PIT termination of marked apps needs QEMU. PROTECT is latched until reboot because no monitor reports `RecoveryStarted`; broader sensors remain. |
 | 13 HeartAI neural network | Inference foundation | Fixed-point six-feature classifier and host scenarios exist, including a security-threat input. Trusted sensor inputs are unavailable. |
-| 14 Learning pipeline | Tooling implemented | Labeled CSV validation, deterministic stratified train/validation/test splitting, host-side training and separate metrics, and fixed-point export are available. No real dataset or validated trained weights are provided. |
+| 14 Learning pipeline | Tooling implemented | Labeled CSV validation, deterministic stratified train/validation/test splitting, host-side training and separate metrics, fixed-point export, and a deterministic provenance manifest (dataset SHA-256, counts, options, metrics; provenance only) are available. No real dataset or validated trained weights are provided. |
 | 15 Instinct Engine | Three trusted monitors plus marked-app containment | Eight unsupported syscalls within one PIT second trigger a recorded security breach and PROTECT; critically low free memory triggers PROTECT; eight queued threads trigger ALERT, clearing at three through RECOVERY. The PIT terminates marked ELF apps in PROTECT/RECOVERY. Broader sensors and kernel-service containment remain. |
 | 16 Cardiac records | Volatile history exposed to shell | The newest 32 accepted Heart signals and resulting state transitions are retained in memory and displayed read-only by `Hrecords`. Persistence and richer cardiac records remain. |
 | 17 HeartMonitor GUI | Early foundation implemented | A ring-3 monitor reads a versioned kernel telemetry snapshot and draws a 2D dashboard. Earlier QEMU runs confirmed refresh, keyboard page navigation, pointer movement, and sidebar clicks. Current source renders its full pages inside a kernel-clipped Hdesktop window on supported display widths, falls back to full-screen on narrower displays, and compresses Machine-page rows in short windows. The latest overlap correction awaits QEMU confirmation. |
@@ -439,6 +439,17 @@ quantized weights for the fixed-point HeartAI inference code. Validation gates
 export; test metrics are reported separately and do not affect training or
 export. Host training-tool checks pass. No real dataset is included, so the
 starter weights remain in use until reviewed data is trained and evaluated.
+
+Phase 14 provenance: each successful export now also writes a deterministic,
+path- and timestamp-free JSON manifest (default `<output>.manifest.json`, or
+`--manifest`) recording the SHA-256 of the exact CSV bytes, counts, seed, split
+fractions, hyperparameters, validation and test metrics, fixed-point limits,
+gate status, and the exported header's SHA-256. The model and manifest are
+written as a unit; a failed gate writes neither, and a failed manifest write
+rolls the model back. Test metrics stay informational. The manifest does not
+validate labels, dataset quality, or model fitness. A real reviewed telemetry
+dataset and trained-model validation are still required, and the starter weights
+remain hand-authored.
 
 The user verified the HeartAI shell bridge in QEMU. `hai` read the empty
 since-boot record history as complete no-breach evidence; after `PROBE.ELF`
