@@ -224,7 +224,7 @@ ValveManager, which remains the project's safety boundary.
 | 9 System calls and HeartOS API | Implemented foundation | Ring-3 syscalls cover console, keyboard and mouse events, memory/ticks, files, IPC, and launching restricted static ELF64 programs with `argc`/`argv`. A complete capability-oriented HeartOS API remains. |
 | 10 ValveManager | Limited capability gate | Kernel process profiles give launch and guarded test-disk mutation capabilities to the interactive shell; ELF applications receive neither. Authentication, delegation, and object-level permissions remain. |
 | 11 Telemetry | Snapshot and sampled CPU ticks | QEMU status reports PIT ticks, estimated uptime, idle/kernel/process-attributed tick samples, requesting process ticks, free pages, process count, and current state. Precise utilization, cross-process CPU measurements, device health, and tracing remain. |
-| 12 Heart state machine | Transition engine implemented | Security-breach signals escalate directly to PROTECT and ValveManager blocks sensitive actions. Detection and containment are not yet wired. |
+| 12 Heart state machine | Engine and policy integration implemented | Security-breach and severe-memory signals escalate to PROTECT, and ValveManager blocks launches and guarded disk mutations in PROTECT/RECOVERY. The trusted signals and containment come from the Phase 15 engine (next row). Host tests cover observation, state, and policy; PIT termination of marked apps needs QEMU. PROTECT is latched until reboot because no monitor reports `RecoveryStarted`; broader sensors remain. |
 | 13 HeartAI neural network | Inference foundation | Fixed-point six-feature classifier and host scenarios exist, including a security-threat input. Trusted sensor inputs are unavailable. |
 | 14 Learning pipeline | Tooling implemented | Labeled CSV validation, deterministic stratified train/validation/test splitting, host-side training and separate metrics, and fixed-point export are available. No real dataset or validated trained weights are provided. |
 | 15 Instinct Engine | Three trusted monitors plus marked-app containment | Eight unsupported syscalls within one PIT second trigger a recorded security breach and PROTECT; critically low free memory triggers PROTECT; eight queued threads trigger ALERT, clearing at three through RECOVERY. The PIT terminates marked ELF apps in PROTECT/RECOVERY. Broader sensors and kernel-service containment remain. |
@@ -413,7 +413,14 @@ not broad threat detection. ELF-launched applications are terminated on a PIT
 tick while PROTECT/RECOVERY is active; generic kernel services are not
 quarantined. A once-per-second ready-queue sample enters ALERT at eight queued
 threads and clears after two low samples at three or fewer. It reports queued
-work and does not claim to measure CPU utilization.
+work and does not claim to measure CPU utilization. `make test-heart-protection-flow`
+checks, on the host only, that these observations drive the real Heart state
+machine and ValveManager decisions: policy in all four states, PROTECT staying
+latched when memory or run-queue pressure clears, and the ALERT-to-PROTECT
+escalation. It does not run interrupts, the scheduler, PIT termination or reaping
+of marked applications, or ring-3 code; those still need QEMU. No monitor reports
+`RecoveryStarted` or `CriticalFailure`, so only the run-queue ALERT episode returns
+to NORMAL automatically; a PROTECT from a breach or low memory lasts until reboot.
 
 ## Heart records
 

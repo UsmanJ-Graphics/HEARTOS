@@ -124,8 +124,9 @@ checked only by the boot self-tests (`make run-uefi`).
 ## Phase 12 — Heart state machine
 - [x] Deterministic NORMAL, ALERT, PROTECT, and RECOVERY transition engine
 - [x] ValveManager decisions consume the live state
-- Security breach signal escalates directly to PROTECT
-- Sensor-driven breach detection and nonessential-service containment remain
+- [x] Security breach signal escalates directly to PROTECT
+- [x] Trusted detection and containment are supplied by the Phase 15 engine (narrow syscall-probe, low-memory, and run-queue monitors; ValveManager gates; PIT termination of marked ELF apps)
+- Broader sensors, kernel-service containment, and any exit from PROTECT other than an explicit `RecoveryStarted` observation (no current monitor reports one) remain
 
 ## Phase 13 — HeartAI neural inference foundation
 - [x] Compact fixed-point feed-forward inference for six inputs and five advisory labels
@@ -145,7 +146,7 @@ checked only by the boot self-tests (`make run-uefi`).
 - [x] Once-per-second low-free-memory monitor with hysteresis
 - [x] Run-queue pressure monitor with ALERT/recovery hysteresis
 - [x] PIT containment for running ELF-launched applications while protected
-- Broader trusted sensors and kernel-service containment remain
+- Broader trusted sensors and kernel-service containment remain; a breach- or memory-driven PROTECT is latched until reboot because no monitor reports `RecoveryStarted`
 
 ## Phase 16 — Heart records
 - [x] Bounded volatile history of accepted Heart signals and state transitions

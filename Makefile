@@ -37,7 +37,7 @@ UEFI_USB_IMAGE:=$(BUILD)/heartos-uefi-usb.img
 AHCI_TEST_DISK:=$(BUILD)/heartos-ahci-test.img
 AHCI_LAUNCHER_DISK:=$(BUILD)/heartos-launcher-test.img
 
-.PHONY: all bios uefi usb-image run run-vga run-uefi run-uefi-existing-test-disk require-existing-test-disk clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-pe64 test-winapi-compat test-vfs-seek test-memory test-nx-permissions test-user-process-policy test-virtual-memory test-shell-path test-shell-hai check-shell-hai-production test-shell-config test-shell-config-persist test-elf64-disk test-valve-manager test-valve-authorization test-heart-state-machine test-heart-instincts test-heart-ai test-heart-ai-bridge heart-ai-bridge-freestanding test-heart-ai-training train-heart-ai test-cpu-accounting test-telemetry-sample test-gui-transition test-reproducible-fixtures test-capability-probe test-overwrite-pointer-probe test-syscall-buffer-probe test-heart-self-test-history test-ring3-selftest-code
+.PHONY: all bios uefi usb-image run run-vga run-uefi run-uefi-existing-test-disk require-existing-test-disk clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-pe64 test-winapi-compat test-vfs-seek test-memory test-nx-permissions test-user-process-policy test-virtual-memory test-shell-path test-shell-hai check-shell-hai-production test-shell-config test-shell-config-persist test-elf64-disk test-valve-manager test-valve-authorization test-heart-state-machine test-heart-instincts test-heart-protection-flow test-heart-ai test-heart-ai-bridge heart-ai-bridge-freestanding test-heart-ai-training train-heart-ai test-cpu-accounting test-telemetry-sample test-gui-transition test-reproducible-fixtures test-capability-probe test-overwrite-pointer-probe test-syscall-buffer-probe test-heart-self-test-history test-ring3-selftest-code
 
 all: bios uefi
 
@@ -193,6 +193,14 @@ $(BUILD)/heart_instincts_host_test: tests/heart_instincts_host_test.cpp kernel/h
 
 test-heart-instincts: $(BUILD)/heart_instincts_host_test
 	$(BUILD)/heart_instincts_host_test
+
+# Observation -> Heart state -> ValveManager policy. Host-only: no interrupts,
+# scheduler, PIT termination, or ring-3 execution.
+$(BUILD)/heart_protection_flow_host_test: tests/heart_protection_flow_host_test.cpp kernel/heart/instincts.cpp kernel/heart/state_machine.cpp kernel/heart/instincts.hpp kernel/heart/state_machine.hpp kernel/security/valve_manager.cpp kernel/security/valve_manager.hpp kernel/security/capabilities.hpp | $(BUILD)
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. tests/heart_protection_flow_host_test.cpp kernel/heart/instincts.cpp kernel/heart/state_machine.cpp kernel/security/valve_manager.cpp -o $@
+
+test-heart-protection-flow: $(BUILD)/heart_protection_flow_host_test
+	$(BUILD)/heart_protection_flow_host_test
 
 $(BUILD)/valve_manager_host_test: tests/valve_manager_host_test.cpp kernel/security/valve_manager.cpp kernel/security/valve_manager.hpp kernel/security/capabilities.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. tests/valve_manager_host_test.cpp kernel/security/valve_manager.cpp -o $@
@@ -519,6 +527,7 @@ test:
 	$(MAKE) test-heart-self-test-history
 	$(MAKE) test-ring3-selftest-code
 	$(MAKE) test-heart-instincts
+	$(MAKE) test-heart-protection-flow
 	$(MAKE) test-heart-ai
 	$(MAKE) test-heart-ai-bridge
 	$(MAKE) test-heart-ai-training

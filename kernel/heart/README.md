@@ -17,6 +17,16 @@ with a 128-page trigger and 256-page hysteresis, and a run-queue pressure
 monitor that moves the system to ALERT at eight ready threads. HeartAI
 recommendations alone must not declare a breach or perform privileged actions.
 
+PROTECT is latched. The state machine leaves it only on an explicit
+`RecoveryStarted` signal (then `RecoveryComplete` returns to NORMAL), and no
+current monitor reports either, so clearing the memory or run-queue condition
+does not lift a breach- or memory-driven PROTECT; a reboot does. The run-queue
+monitor's ALERT, RECOVERY, NORMAL episode is the only automatic return to
+NORMAL. Unsupported syscalls from any ring-3 process, including the shell,
+count toward the breach detector; this is a narrow probe heuristic, not general
+malware detection. Single-CPU operation and the volatile history are unchanged
+limits.
+
 The state machine keeps the most recent 32 accepted signals in a volatile ring
 history. Kernel code can read records by sequence number; the read-only ring-3
 syscall and `Hrecords` command expose the latest entries in chronological order.
