@@ -76,6 +76,7 @@ namespace
     volatile bool user_test_completed = false;
     volatile bool user_test_valid = false;
     volatile bool user_test_active = false;
+    volatile bool user_test_saw_heart_history = false;
     volatile uint64_t user_test_tick_value = 0;
     volatile uint64_t user_test_failure_mask = 0;
 
@@ -112,6 +113,7 @@ namespace Syscall
         user_test_completed = false;
         user_test_valid = false;
         user_test_active = true;
+        user_test_saw_heart_history = false;
         user_test_tick_value = 0;
         user_test_failure_mask = 0;
     }
@@ -472,6 +474,10 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         }
 
         const uint64_t total = Heart::record_count();
+        /* Boot self-test evidence only: records whether this dispatcher call
+           saw nonempty history (and so reached the output-pointer check). */
+        if (user_test_active)
+            user_test_saw_heart_history = total != 0;
         if (total == 0)
         {
             number = 0;
@@ -1128,6 +1134,14 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
             failures |= 1ULL << 11;
         if (interrupt_frame[-11] != EFAULT_VALUE)
             failures |= 1ULL << 12;
+        /* GET_HEART_RECORDS, valid capacity, unmapped output pointer: the
+           result (saved in RCX, frame slot -3) must be exactly -EFAULT, and
+           the dispatcher must have seen nonempty history. 0 would mean the
+           empty-history early return, not pointer rejection. */
+        if (interrupt_frame[-3] != EFAULT_VALUE)
+            failures |= Syscall::HEART_RECORDS_RESULT_FAILURE;
+        if (!user_test_saw_heart_history)
+            failures |= Syscall::HEART_RECORDS_HISTORY_FAILURE;
         user_test_failure_mask = failures;
         user_test_valid = failures == 0;
         /* Always leave ring 3 cleanly; report failed assertions to the caller. */

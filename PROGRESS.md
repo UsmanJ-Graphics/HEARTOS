@@ -331,6 +331,22 @@ also active. This is not authenticated login: user credentials, capability
 delegation, persistent consent, and defenses against physical keyboard
 injection or kernel bugs remain future work.
 
+`make test-valve-authorization` is a host test that links the actual
+`ValveManager::authorize`, `valve_manager.cpp` and `heart/state_machine.cpp`,
+stubbing only the keyboard, console, scheduler and process-capability
+boundaries. It checks Y and N handling, that a missing capability or a
+PROTECT/RECOVERY state denies before any prompt or key read, that a Heart change
+to PROTECT/RECOVERY after the Y was read still denies the action, and that
+approval is not reused for a later action. It runs no privileged instructions,
+does not exercise hardware keyboard timing or scheduler blocking, and is not
+QEMU evidence. A follow-up changed `authorization.cpp` in two small ways, both
+covered by that host test (which failed on the old code): keys already queued
+when the confirmation prompt appears are now discarded instead of being accepted
+as the answer, and a denial caused by a Heart state change during the prompt now
+prints an explanatory line instead of leaving only "approved" on screen. These
+production changes have NOT been run in QEMU yet. Not changed: capabilities are
+read once before the prompt. Phase 10 is not complete.
+
 The `CAPTEST.ELF` fixture now also checks that `GET_CAPABILITIES` returns an exactly zero mask before the guarded-create denial check (success exit code is now 0). Host coverage (`make test-capability-probe`) inspects the generated ELF bytes with a small instruction-subset emulator; it does not run ring-3 code. QEMU execution of `hrun CAPTEST.ELF` is still pending, and Phase 10 is not complete.
 
 A second disposable fixture, `BADWRITE.ELF`, probes the `GUARDED_FAT32_OVERWRITE`
@@ -343,6 +359,36 @@ needed to exercise the real dispatcher and has not been run for this fixture. An
 `hrun`-launched app lacks `MUTATE_TEST_DISK`, so this probe cannot show the
 order relative to the operator confirmation prompt, only that a bad buffer
 returns `-14` before authorization. Phase 10 is not complete.
+
+A third disposable fixture, `BADPTR.ELF`, hands an unmapped user pointer to
+`WRITE`, `GET_TELEMETRY` and `GET_HEART_RECORDS` and exits `0` only if each call
+returns its documented safe result. `WRITE` and `GET_TELEMETRY` must return
+`-14`; `GET_HEART_RECORDS` returns `-14` if records exist, or `0` if history is
+empty (in which case the output pointer is unused). Other results exit `1`, `2`
+or `3`. `make test-syscall-buffer-probe` checks the generated ELF bytes with an
+instruction-subset emulator, the registers and syscall numbers, the return
+handling, the exit codes, and its FAT32 placement after `BADWRITE.ELF`. The
+kernel startup root-listing check accepts the extra root entry. Host emulation
+does not execute the kernel; QEMU (`hrun BADPTR.ELF`) is still required to
+exercise the real dispatcher. Phase 10 is not complete.
+
+The `BADPTR.ELF` evidence has a known gap: `GET_HEART_RECORDS` returns `0` for
+empty history before it checks the output pointer, and the QEMU `hrun BADPTR.ELF`
+line `GET_HEART_RECORDS empty history ok` therefore does not show pointer
+rejection (only its `WRITE` and `GET_TELEMETRY` lines exercised the real
+dispatcher's pointer checks). Source now closes the gap in the kernel boot
+ring-3 syscall self-test: `Heart::ScopedSelfTestHistory` adds one state-neutral
+`AlertCleared` record (Heart stays NORMAL) and restores the clean baseline
+afterwards, the ring-3 test code calls `GET_HEART_RECORDS` with capacity 4 and
+an unmapped pointer, and the completion check requires exactly `-14` plus a
+dispatcher-side flag showing nonempty history. Host checks that pass:
+`make test-heart-self-test-history` (seed/restore policy against the real
+state machine) and `make test-ring3-selftest-code` (static check of the test
+code, its result register, and the handler checks); neither executes the
+dispatcher. The changed kernel files compile with the kernel's freestanding
+flags. A kernel boot has **not** been run for this change, so the startup line
+`Heart records nonempty-history invalid-pointer self-test passed (-EFAULT).` is
+still unconfirmed. Phase 10 is not complete.
 
 ## Earlier milestone: Heart state machine
 
@@ -419,3 +465,12 @@ remain future work.
 - ELF support is static and bounded; dynamic linking and background jobs are
   unsupported.
 - General-purpose persistent disk writes are not enabled in ordinary builds.
+git add Makefile PROGRESS.md \
+  kernel/core/kernel_main.cpp kernel/cpu/user_mode.cpp \
+  kernel/heart/README.md kernel/heart/self_test_history.hpp \
+  kernel/security/authorization.cpp kernel/security/README.md \
+  kernel/syscall/README.md kernel/syscall/syscall.cpp kernel/syscall/syscall.hpp \
+  scripts/build_syscall_buffer_probe_elf.py scripts/create_ahci_test_disk.py \
+  tests/elf64_disk_host_test.cpp tests/heart_self_test_history_host_test.cpp \
+  tests/reproducible_fixture_test.py tests/ring3_selftest_code_test.py \
+  tests/syscall_buffer_probe_fixture_test.py tests/valve_authorization_host_test.cpp

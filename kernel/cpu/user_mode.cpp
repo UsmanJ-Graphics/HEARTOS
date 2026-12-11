@@ -7,6 +7,7 @@
 #include "../memory/virtual.hpp"
 #include "../process/scheduler.hpp"
 #include "../syscall/syscall.hpp"
+#include "../heart/self_test_history.hpp"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -15,7 +16,10 @@ namespace
 {
     constexpr uint64_t USER_CODE_ADDRESS = 0x4000000000ULL;
     constexpr uint64_t USER_STACK_ADDRESS = 0x4000002000ULL;
-    /* Test syscall I/O, invalid user pointers, IPC errors, and errno returns. */
+    /* Test syscall I/O, invalid user pointers, IPC errors, and errno returns.
+       The GET_HEART_RECORDS call (number 24, capacity 4, unmapped output
+       pointer) keeps its result in RCX; the code only passes the address
+       and never dereferences it. */
     const uint8_t user_test_code[] = {
         0x48, 0xB8, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0xCD, 0x80,                         /* int 0x80: GET_TICKS */
@@ -39,6 +43,11 @@ namespace
         0x48, 0xBF, 0x00, 0x10, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00,
         0xCD, 0x80,                         /* GET_TELEMETRY unmapped output */
         0x48, 0x89, 0xC5,                   /* mov rbp, rax */
+        0x48, 0xB8, 0x18, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x48, 0xBF, 0x00, 0x10, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00,
+        0x48, 0xBE, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0xCD, 0x80,                         /* GET_HEART_RECORDS unmapped output */
+        0x48, 0x89, 0xC1,                   /* mov rcx, rax */
         0x48, 0xB8, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x48, 0xBF, 0x00, 0x10, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00,
         0x48, 0xBE, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -106,6 +115,11 @@ namespace Cpu
         if (!segment_self_test())
             return false;
 
+        /* Make Heart history nonempty (state-neutral) so GET_HEART_RECORDS
+           reaches its output-pointer check; restored below. */
+        Heart::ScopedSelfTestHistory heart_history;
+        const bool heart_history_ready = heart_history.history_nonempty();
+
         const uint64_t original_root = Memory::Virtual::active_root();
         const uint64_t original_free_pages =
             Memory::Physical::available_pages();
@@ -156,6 +170,11 @@ namespace Cpu
             if (!trap_valid)
                 Log::hex("Ring-3 syscall test failure mask",
                          Syscall::user_round_trip_test_failures());
+            if (trap_valid && heart_history_ready)
+                Log::info("Heart records nonempty-history invalid-pointer self-test passed (-EFAULT).");
+            else if (Syscall::user_round_trip_test_failures() &
+                     Syscall::HEART_RECORDS_FAILURES)
+                Log::error("Heart records nonempty-history invalid-pointer self-test failed.");
             returned_to_kernel = Memory::Virtual::active_root() ==
                                  original_root;
         }
@@ -176,11 +195,17 @@ namespace Cpu
         const bool code_freed = code_page &&
             Memory::Physical::free_page(code_page);
 
+        /* Return Heart state and history to what they were before the test. */
+        const bool heart_history_restored = heart_history.restore();
+        if (!heart_history_restored)
+            Log::error("Heart history restore after the records pointer self-test failed.");
+
         return space_created && code_page && stack_page && initially_isolated &&
                code_mapped && stack_mapped && gate_ready && scheduler_ran &&
                trap_valid &&
                returned_to_kernel && kernel_restored && stack_unmapped &&
                code_unmapped && space_destroyed && stack_freed && code_freed &&
+               heart_history_ready && heart_history_restored &&
                Memory::Physical::available_pages() == original_free_pages;
     }
 }

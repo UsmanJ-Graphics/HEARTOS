@@ -69,6 +69,13 @@ namespace Syscall
         HEARTOS_SYSCALL_SEEK_FILE_EX_POINTER_MODE;
     constexpr uint64_t TEST_COMPLETE = 0xFFFFFFFFFFFFFFFEULL;
 
+    /* Failure-mask bits of the boot ring-3 round-trip test that belong to the
+       GET_HEART_RECORDS nonempty-history invalid-pointer check. */
+    constexpr uint64_t HEART_RECORDS_RESULT_FAILURE = 1ULL << 13;
+    constexpr uint64_t HEART_RECORDS_HISTORY_FAILURE = 1ULL << 14;
+    constexpr uint64_t HEART_RECORDS_FAILURES =
+        HEART_RECORDS_RESULT_FAILURE | HEART_RECORDS_HISTORY_FAILURE;
+
     void reset_user_round_trip_test();
     bool user_round_trip_test_passed();
     uint64_t user_round_trip_test_failures();

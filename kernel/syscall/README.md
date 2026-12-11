@@ -116,6 +116,44 @@ receive an overwrite confirmation prompt: the probe shows that an invalid buffer
 returns `-14` rather than reaching authorization (`-13`) and that the kernel
 survives it. It cannot show the order relative to the operator prompt, which
 would need a caller holding `MUTATE_TEST_DISK`.
+The disposable `BADPTR.ELF` fixture (`make test-syscall-buffer-probe`, disk file
+`/BADPTR.ELF`) passes a canonical, unmapped address inside the user window to
+three syscalls and expects exactly `-14` from each: `WRITE` (`RDI` = input
+pointer, `RSI` = 16), `GET_TELEMETRY` (`RDI` = output pointer), and
+`GET_HEART_RECORDS` (`RDI` = output pointer, `RSI` = capacity 4). It prints one
+line per safe result and exits `0`; for `GET_HEART_RECORDS` it reports either
+`-EFAULT` when records exist or `0` when history is empty. The empty-history
+path returns before touching the output pointer, as documented. Any other
+result prints an error and exits immediately with `1` (WRITE), `2`
+(GET_TELEMETRY) or `3` (GET_HEART_RECORDS). Host tests parse the generated ELF,
+emulate its instructions against fake or modelled return values, and check the
+registers, exit codes, and FAT32 placement; they do not run ring-3 code or
+`heartos_syscall_dispatch`, so only QEMU (`hrun BADPTR.ELF`, approving the
+normal program-launch prompt) exercises the real dispatcher.
+`GET_HEART_RECORDS` returns `0` for empty history *before* it looks at the
+output pointer, so a `0` from `BADPTR.ELF` is the documented empty-history
+result and is not evidence of pointer rejection. Startup restores an empty
+history, so `hrun BADPTR.ELF` at the shell normally prints the empty-history
+line and does not exercise that check. The pointer check with a nonempty history
+is instead covered by the kernel's boot ring-3 syscall self-test
+(`Cpu::scheduled_ring3_syscall_self_test`, `kernel/cpu/user_mode.cpp`), which
+drives the real `heartos_syscall_dispatch`: `Heart::ScopedSelfTestHistory`
+(`kernel/heart/self_test_history.hpp`) first adds one state-neutral
+`AlertCleared` record when history is clean (NORMAL stays NORMAL; no
+ALERT/PROTECT/RECOVERY, no Instinct monitor or breach path), then the ring-3
+test code calls syscall `24` with capacity `4` and a canonical, unmapped,
+never-dereferenced address, and the existing private completion call requires
+exactly `-14` plus a dispatcher-side flag showing that the call saw nonempty
+history. The helper then restores the clean baseline; if history was already
+nonempty it adds nothing and only verifies that nothing moved. A passing boot
+logs `Heart records nonempty-history invalid-pointer self-test passed (-EFAULT).`
+No syscall number, ABI, or user-reachable test hook was added.
+What each check proves: `make test-ring3-selftest-code` statically checks the
+test code's bytes, the result register, and the handler's frame-slot checks;
+`make test-heart-self-test-history` checks the seed/restore policy against the
+real state machine; `make test-syscall-buffer-probe` checks the `BADPTR.ELF`
+bytes against modelled results. None of them executes the dispatcher; only a
+kernel boot does.
 `OPEN_FILE` (number `7`) takes a NUL-terminated absolute path in `RDI` and open
 flags in `RSI`, returning a process-local descriptor in `RAX`. The flags are
 `HEARTOS_FILE_OPEN_READ`, `HEARTOS_FILE_OPEN_WRITE`,

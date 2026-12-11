@@ -22,3 +22,12 @@ history. Kernel code can read records by sequence number; the read-only ring-3
 syscall and `Hrecords` command expose the latest entries in chronological order.
 Entries older than the retained window are overwritten, and records reset at
 boot rather than being saved across reboot.
+
+`kernel/heart/self_test_history.hpp` holds a kernel-only boot-test helper,
+`Heart::ScopedSelfTestHistory`. The ring-3 syscall self-test uses it to make
+history nonempty so `GET_HEART_RECORDS` reaches its output-pointer check. From a
+clean baseline it adds one `AlertCleared` record (NORMAL stays NORMAL, so Heart
+never enters ALERT, PROTECT, or RECOVERY) and afterwards calls `initialize()` to
+return to the clean baseline; from a non-clean baseline it changes nothing and
+verifies nothing moved. It refuses to erase any record it did not create. It is
+for single-threaded early boot only and is not exposed to user mode.

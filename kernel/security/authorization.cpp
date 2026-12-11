@@ -21,6 +21,19 @@ namespace
         Serial::write(text);
     }
 
+    /* Discard keys that were already queued when the prompt appeared, so type-
+       ahead cannot answer a question the operator has not seen. Uses only the
+       existing has_key/read_key API; stops if the two ever disagree. */
+    void discard_queued_keys()
+    {
+        uint16_t discarded = 0;
+        while (Keyboard::has_key())
+        {
+            if (!Keyboard::read_key(&discarded))
+                break;
+        }
+    }
+
     bool read_confirmation_key()
     {
         for (;;)
@@ -60,9 +73,18 @@ namespace ValveManager
         write_both("\r\n[VALVE] Confirm action: ");
         write_both(description ? description : "unnamed operation");
         write_both(". Press Y to approve or N to cancel: ");
+        discard_queued_keys();
         const bool confirmed = read_confirmation_key();
         write_both(confirmed ? "approved\r\n" : "cancelled\r\n");
-        return evaluate(action, capabilities, Heart::current_state(), confirmed) ==
-               Decision::Safe;
+        if (evaluate(action, capabilities, Heart::current_state(), confirmed) ==
+            Decision::Safe)
+            return true;
+        /* Only a Heart state change can turn a confirmed action into a block
+           here (the capability set is unchanged), so say so instead of leaving
+           "approved" on screen with no explanation. */
+        if (confirmed)
+            write_both("[VALVE] Approval withdrawn: Heart state changed while "
+                       "confirmation was pending. Action blocked.\r\n");
+        return false;
     }
 }

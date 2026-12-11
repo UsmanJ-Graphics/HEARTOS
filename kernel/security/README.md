@@ -33,7 +33,42 @@ to repeated unknown syscall numbers; it is not a general malware detector.
 
 The boot self-test and `make test-valve-manager` cover all three decisions,
 protected-state restrictions, missing capabilities even after confirmation,
-and invalid inputs. Process and shell startup checks verify that the ELF
+and invalid inputs. Those test the pure policy function only.
+
+`make test-valve-authorization` additionally calls the actual
+`ValveManager::authorize` in `authorization.cpp`, linked with the real
+`valve_manager.cpp` and `heart/state_machine.cpp`. The test stubs only the
+keyboard, console (VGA/serial), scheduler and process-capability boundaries;
+no policy or authorization logic is modelled, and no production test hook was
+added. It checks that: a Y authorizes exactly one eligible action in NORMAL or
+ALERT; N, lowercase n and Escape cancel; a missing capability, or a PROTECT or
+RECOVERY state, denies before any prompt is printed or any key is read (queued
+Y keys stay unread); if Heart moves to PROTECT or RECOVERY after the Y has been
+read (checked both inside the key read and at the "approved" line, which is
+printed after the key is accepted and before the final evaluation), the action
+is denied despite the accepted key, and the operator is told (`[VALVE] Approval
+withdrawn: Heart state changed while confirmation was pending.`) instead of
+seeing a bare "approved", while a change to a still-eligible state (ALERT) does
+not deny; keys that were already queued when the prompt appeared (type-ahead)
+are discarded after the prompt is printed and never count as the answer; and
+approval is not persistent: a second action, a repeat of the same action, or a
+request after recovery each needs a fresh Y/N.
+The fake keyboard delivers a key synchronously on every read, and the scheduler
+stub terminates the process if the blocking path were ever entered, so the
+privileged `sti; hlt; cli` in `authorization.cpp` (compiled in, never reached)
+does not run on the host.
+
+This is host coverage of the authorization sequence only. It does not exercise
+PS/2 hardware or keyboard-queue timing, scheduler blocking and wakeup, console
+rendering, or the syscall callers, and it is not evidence about system security
+as a whole; only a QEMU boot exercises those. The stale-key discard and the
+withdrawal message were added to `authorization.cpp` after the first version of
+this test and have host coverage only; they have not yet been observed in QEMU.
+Because the queue is cleared once the prompt is on screen, a Y/N sent before the
+prompt is visible is dropped and the operator must answer again. Known limit
+deliberately not changed: the process capability mask is read once, before the
+prompt, and reused for the second evaluation (nothing revokes capabilities
+today). Process and shell startup checks verify that the ELF
 application profile has no elevated capabilities and the shell has the expected
 profile.
 

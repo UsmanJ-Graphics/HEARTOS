@@ -37,7 +37,7 @@ UEFI_USB_IMAGE:=$(BUILD)/heartos-uefi-usb.img
 AHCI_TEST_DISK:=$(BUILD)/heartos-ahci-test.img
 AHCI_LAUNCHER_DISK:=$(BUILD)/heartos-launcher-test.img
 
-.PHONY: all bios uefi usb-image run run-vga run-uefi run-uefi-existing-test-disk require-existing-test-disk clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-pe64 test-winapi-compat test-vfs-seek test-memory test-nx-permissions test-user-process-policy test-virtual-memory test-shell-path test-shell-hai check-shell-hai-production test-shell-config test-shell-config-persist test-elf64-disk test-valve-manager test-heart-state-machine test-heart-instincts test-heart-ai test-heart-ai-bridge heart-ai-bridge-freestanding test-heart-ai-training train-heart-ai test-cpu-accounting test-gui-transition test-reproducible-fixtures test-capability-probe test-overwrite-pointer-probe
+.PHONY: all bios uefi usb-image run run-vga run-uefi run-uefi-existing-test-disk require-existing-test-disk clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-pe64 test-winapi-compat test-vfs-seek test-memory test-nx-permissions test-user-process-policy test-virtual-memory test-shell-path test-shell-hai check-shell-hai-production test-shell-config test-shell-config-persist test-elf64-disk test-valve-manager test-valve-authorization test-heart-state-machine test-heart-instincts test-heart-ai test-heart-ai-bridge heart-ai-bridge-freestanding test-heart-ai-training train-heart-ai test-cpu-accounting test-gui-transition test-reproducible-fixtures test-capability-probe test-overwrite-pointer-probe test-syscall-buffer-probe test-heart-self-test-history test-ring3-selftest-code
 
 all: bios uefi
 
@@ -107,7 +107,7 @@ $(BUILD)/user_shell_blob.o: $(BUILD)/user_shell.bin
 $(BUILD)/segments.o: kernel/cpu/segments.cpp kernel/cpu/segments.hpp kernel/process/scheduler.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/user_mode.o: kernel/cpu/user_mode.cpp kernel/cpu/user_mode.hpp kernel/cpu/segments.hpp kernel/core/logger.hpp kernel/interrupts/interrupts.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp kernel/process/scheduler.hpp kernel/syscall/syscall.hpp include/heartos_syscall.h | $(BUILD)
+$(BUILD)/user_mode.o: kernel/cpu/user_mode.cpp kernel/cpu/user_mode.hpp kernel/cpu/segments.hpp kernel/core/logger.hpp kernel/interrupts/interrupts.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp kernel/process/scheduler.hpp kernel/syscall/syscall.hpp kernel/heart/self_test_history.hpp kernel/heart/state_machine.hpp include/heartos_syscall.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/syscall.o: kernel/syscall/syscall.cpp kernel/syscall/syscall.hpp kernel/core/logger.hpp kernel/interrupts/interrupts.hpp kernel/memory/virtual.hpp kernel/memory/physical.hpp kernel/drivers/serial.hpp kernel/drivers/vga.hpp kernel/drivers/keyboard.hpp kernel/drivers/mouse.hpp kernel/process/scheduler.hpp kernel/process/process.hpp kernel/process/elf_loader.hpp kernel/process/pe_loader.hpp kernel/security/authorization.hpp kernel/security/valve_manager.hpp kernel/heart/state_machine.hpp kernel/heart/instincts.hpp kernel/telemetry/cpu_accounting.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp kernel/filesystem/fat32.hpp include/heartos_syscall.h include/heartos_keyboard.h include/heartos_mouse.h include/heartos_ipc.h include/heartos_telemetry.h include/heartos_heart.h | $(BUILD)
@@ -203,6 +203,20 @@ $(BUILD)/heart_state_machine_host_test: tests/heart_state_machine_host_test.cpp 
 test-heart-state-machine: $(BUILD)/heart_state_machine_host_test
 	$(BUILD)/heart_state_machine_host_test
 
+# Host test of the boot self-test's Heart history seed/restore helper, linked
+# against the real state machine. It does not run the syscall dispatcher.
+$(BUILD)/heart_self_test_history_host_test: tests/heart_self_test_history_host_test.cpp kernel/heart/self_test_history.hpp kernel/heart/state_machine.cpp kernel/heart/state_machine.hpp | $(BUILD)
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. tests/heart_self_test_history_host_test.cpp kernel/heart/state_machine.cpp -o $@
+
+test-heart-self-test-history: $(BUILD)/heart_self_test_history_host_test
+	$(BUILD)/heart_self_test_history_host_test
+
+# Static host check of the boot ring-3 syscall self-test code and its handler
+# checks (user_mode.cpp / syscall.cpp / isr.asm). Does not run ring-3 code or
+# the dispatcher; the kernel boot self-test is what exercises them.
+test-ring3-selftest-code:
+	$(PYTHON) tests/ring3_selftest_code_test.py
+
 $(BUILD)/heart_ai_host_test: tests/heart_ai_host_test.cpp heart/HeartAI/classifier.cpp heart/HeartAI/classifier.hpp heart/HeartAI/starter_model.hpp $(wildcard heart/HeartAI/trained_model.hpp) | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. tests/heart_ai_host_test.cpp heart/HeartAI/classifier.cpp -o $@
 
@@ -232,6 +246,16 @@ train-heart-ai:
 test-valve-manager: $(BUILD)/valve_manager_host_test
 	$(BUILD)/valve_manager_host_test
 
+# Links the REAL kernel/security/authorization.cpp, valve_manager.cpp and
+# heart/state_machine.cpp; the test supplies only keyboard/console/scheduler/
+# process boundary stubs. It never executes privileged instructions (the fake
+# keyboard always delivers a key). Host coverage only, not QEMU evidence.
+$(BUILD)/valve_authorization_host_test: tests/valve_authorization_host_test.cpp kernel/security/authorization.cpp kernel/security/authorization.hpp kernel/security/valve_manager.cpp kernel/security/valve_manager.hpp kernel/security/capabilities.hpp kernel/heart/state_machine.cpp kernel/heart/state_machine.hpp kernel/drivers/keyboard.hpp kernel/drivers/serial.hpp kernel/drivers/vga.hpp kernel/process/scheduler.hpp kernel/process/process.hpp | $(BUILD)
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. tests/valve_authorization_host_test.cpp kernel/security/authorization.cpp kernel/security/valve_manager.cpp kernel/heart/state_machine.cpp -o $@
+
+test-valve-authorization: $(BUILD)/valve_authorization_host_test
+	$(BUILD)/valve_authorization_host_test
+
 $(BUILD)/message_queue.o: kernel/ipc/message_queue.cpp kernel/ipc/message_queue.hpp include/heartos_ipc.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
@@ -258,6 +282,9 @@ $(BUILD)/CAPTEST.ELF: scripts/build_capability_probe_elf.py | $(BUILD)
 
 $(BUILD)/BADWRITE.ELF: scripts/build_overwrite_pointer_probe_elf.py | $(BUILD)
 	$(PYTHON) scripts/build_overwrite_pointer_probe_elf.py $@
+
+$(BUILD)/BADPTR.ELF: scripts/build_syscall_buffer_probe_elf.py | $(BUILD)
+	$(PYTHON) scripts/build_syscall_buffer_probe_elf.py $@
 
 $(BUILD)/context_switch.o: kernel/process/context_switch.S | $(BUILD)
 	$(CC) -c $< -o $@
@@ -299,8 +326,8 @@ $(BUILD)/HELLO.EXE: scripts/build_hello_pe64.py | $(BUILD)
 $(BUILD)/MEMTEST.EXE: scripts/build_memory_api_pe64.py | $(BUILD)
 	$(PYTHON) $< $@ --expect-command-line 'C:\memtest.exe marker-123'
 
-prepare-ahci-launcher-disk: $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF | $(BUILD)
-	$(PYTHON) scripts/create_ahci_test_disk.py $(AHCI_LAUNCHER_DISK) $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF
+prepare-ahci-launcher-disk: $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF $(BUILD)/BADPTR.ELF | $(BUILD)
+	$(PYTHON) scripts/create_ahci_test_disk.py $(AHCI_LAUNCHER_DISK) $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF $(BUILD)/BADPTR.ELF
 
 $(BUILD)/fat32_path_host_test: tests/fat32_path_host_test.cpp kernel/filesystem/fat32.cpp kernel/filesystem/vfs.cpp kernel/filesystem/fat32.hpp kernel/filesystem/vfs.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \
@@ -456,6 +483,11 @@ test-capability-probe:
 test-overwrite-pointer-probe:
 	$(PYTHON) tests/overwrite_pointer_probe_fixture_test.py
 
+# Host check of the generated BADPTR.ELF bytes and its disk placement; does
+# not run ring-3 code or the syscall dispatcher (that needs QEMU).
+test-syscall-buffer-probe:
+	$(PYTHON) tests/syscall_buffer_probe_fixture_test.py
+
 # Run the existing host regression checks serially. Several filesystem checks
 # use disposable disk images under build/, so keep their execution ordered.
 test:
@@ -475,7 +507,10 @@ test:
 	$(MAKE) test-shell-config-persist
 	$(MAKE) test-elf64-disk
 	$(MAKE) test-valve-manager
+	$(MAKE) test-valve-authorization
 	$(MAKE) test-heart-state-machine
+	$(MAKE) test-heart-self-test-history
+	$(MAKE) test-ring3-selftest-code
 	$(MAKE) test-heart-instincts
 	$(MAKE) test-heart-ai
 	$(MAKE) test-heart-ai-bridge
@@ -485,6 +520,7 @@ test:
 	$(MAKE) test-reproducible-fixtures
 	$(MAKE) test-capability-probe
 	$(MAKE) test-overwrite-pointer-probe
+	$(MAKE) test-syscall-buffer-probe
 
 test-filesystem: $(BUILD)/fat32_path_host_test prepare-ahci-test-disk
 	$(BUILD)/fat32_path_host_test $(AHCI_TEST_DISK)
