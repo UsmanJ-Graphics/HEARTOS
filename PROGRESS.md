@@ -253,7 +253,13 @@ spinlocks do not establish SMP safety without AP startup and TLB shootdown).
 Real QEMU execution is still required on a Linux/QEMU host, and `baap
 programming.exe` / general Windows applications remain blocked (`145` imports
 above the `64`-import limit, missing DLL loading, and unsupported
-CRT/threads/TLS/SEH/runtime features).
+CRT/threads/TLS/SEH/runtime features). The CRT shim now resolves bounded
+`calloc` calls with checked multiplication, null-on-zero/overflow behavior,
+and demand-zeroed per-process pages. The sub-4 KiB `LOWBASE.EXE` guest fixture
+exercises calloc zero-size, overflow, zero-fill, free, and allocation-limit
+failure behavior during the low-base boot launch test. `realloc` remains
+unsupported because the allocator records page counts rather than exact
+requested object sizes.
 
 ## Progress estimate
 

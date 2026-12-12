@@ -186,7 +186,7 @@ int main(int argc, char** argv)
         lowbase_plan.preferred_base != 0x400000ULL ||
         lowbase_plan.entry != 0x401000ULL ||
         lowbase_plan.relocation_count != 0 ||
-        lowbase_plan.import_count != 3 ||
+        lowbase_plan.import_count != 5 ||
         !Process::PE64::materialize(image, image_size, &lowbase_plan,
                                     mapped_image, sizeof(mapped_image)) ||
         !Process::PE64::bind_imports(mapped_image, sizeof(mapped_image),
@@ -195,6 +195,29 @@ int main(int argc, char** argv)
         std::cerr << "LOWBASE.EXE failed 0x400000 PE32+ inspection or IAT binding\n";
         return 1;
     }
+    const char* lowbase_imports[] = {
+        "GetStdHandle", "WriteFile", "ExitProcess", "calloc", "free"
+    };
+    for (size_t index = 0; index < lowbase_plan.import_count; ++index)
+    {
+        const Process::PE64::Import& import = lowbase_plan.imports[index];
+        const size_t expected_module = index < 3 ? 0 : 1;
+        uint64_t expected_address = 0;
+        uint64_t bound_address = 0;
+        memcpy(&bound_address, mapped_image + import.iat_rva,
+               sizeof(bound_address));
+        if (strcmp(import.name, lowbase_imports[index]) != 0 ||
+            import.module_index != expected_module ||
+            !Process::WinAPI::resolve_import(
+                lowbase_plan.import_modules[import.module_index], import,
+                0x403000ULL, &expected_address) ||
+            bound_address != expected_address)
+        {
+            std::cerr << "LOWBASE.EXE calloc fixture import did not bind\n";
+            return 1;
+        }
+    }
+    std::cout << "PASS: LOWBASE.EXE stays under 4 KiB and binds calloc/free stubs\n";
 
     image_size = 0;
     if (VFS::load_file("/MEMTEST.EXE", image, sizeof(image), &image_size) !=

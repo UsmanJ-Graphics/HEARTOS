@@ -149,7 +149,17 @@ supported-export list below. It supports `ExitProcess`, `GetStdHandle`,
 `QueryPerformanceFrequency`, `GetFileType`, `GetCurrentProcessId`,
 `GetCurrentProcess`, `GetCurrentThreadId`, `Sleep`, `GetFileSize`,
 `SetLastError`, `CloseHandle`, and CRT primitives `memcpy`, `memmove`, `memset`,
-`memcmp`, `strlen`, `strcmp`, `strcpy`, `malloc`, and `free`.
+`memcmp`, `strlen`, `strcmp`, `strcpy`, `malloc`, `calloc`, and `free`.
+The bounded CRT `calloc(count, size)` stub rejects zero count/size and
+unsigned multiplication overflow before calling the existing per-process
+user-memory allocator. Allocated physical pages are zeroed by the physical
+allocator before mapping, so returned pages start cleared; allocation failure
+returns null. The `LOWBASE.EXE` fixture exercises zero count, zero element size,
+overflow, a zero-filled allocation, freeing, and the allocator's size-limit
+failure path; it remains under the 4096-byte VFS limit. `realloc` remains unsupported: the per-process allocation table
+tracks page count, not the caller's exact requested byte length, so the current
+ABI cannot determine the exact old object extent for a standards-correct copy.
+No global CRT allocation table or additional syscall was added.
 `SetFilePointer` supports
 `FILE_BEGIN`, `FILE_CURRENT`, and `FILE_END` with signed 32-bit displacements
 and a null high-offset pointer. The resulting cursor must fit in 32 bits;

@@ -207,6 +207,8 @@ namespace WinAPI
             offset = CRT_STRCPY_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "malloc"))
             offset = CRT_MALLOC_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "calloc"))
+            offset = CRT_CALLOC_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "free"))
             offset = CRT_FREE_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetModuleHandleA"))
@@ -238,8 +240,9 @@ namespace WinAPI
             return false;
         }
 
-        const bool crt_export = offset >= CRT_MEMCPY_OFFSET &&
-                                offset <= CRT_FREE_OFFSET;
+        const bool crt_export =
+            (offset >= CRT_MEMCPY_OFFSET && offset <= CRT_FREE_OFFSET) ||
+            offset == CRT_CALLOC_OFFSET;
         if (crt_module != crt_export)
         {
             if (error)
@@ -835,6 +838,30 @@ namespace WinAPI
             0x5F, 0xC3,
             0x31, 0xC0, 0xC3                          // .zero: return NULL
         };
+        /* calloc(count, size): reject zero count/size or 64-bit unsigned
+           multiplication overflow without issuing a syscall, then request
+           per-process demand-zeroed pages via USER_MEMORY_ALLOCATE.
+           Note: realloc stays intentionally unsupported because HeartOS's
+           existing memory syscalls (37/38) expose neither old allocation size
+           query nor kernel-side reallocation, and adding guest headers would
+           alter malloc/free pointer and limit semantics. */
+        static const uint8_t crt_calloc[] = {
+            0x48, 0x85, 0xC9,                         // test rcx, rcx (count)
+            0x74, 0x18,                               // jz .null
+            0x48, 0x85, 0xD2,                         // test rdx, rdx (size)
+            0x74, 0x13,                               // jz .null
+            0x48, 0x89, 0xC8,                         // mov rax, rcx
+            0x48, 0xF7, 0xE2,                         // mul rdx (RDX:RAX = count * size)
+            0x72, 0x0B,                               // jc .null (overflow -> NULL)
+            0x57,                                     // preserve Win64 nonvolatile rdi
+            0x48, 0x89, 0xC7,                         // mov rdi, rax
+            0x6A, 0x25, 0x58,                         // push USER_MEMORY_ALLOCATE (37); pop rax
+            0xCD, 0x80,                               // int 0x80
+            0x5F,                                     // pop rdi
+            0xC3,                                     // ret
+            0x31, 0xC0,                               // .null: xor eax, eax
+            0xC3                                      // ret
+        };
         static const uint8_t crt_free[] = {
             0x48, 0x85, 0xC9,                         // free(NULL) is a no-op
             0x74, 0x0C,
@@ -1104,7 +1131,10 @@ namespace WinAPI
                       MODULE_PATH_WIDE_OFFSET < GET_FILE_ATTRIBUTES_W_OFFSET,
                       "module path buffer overlap");
         static_assert(sizeof(get_file_attributes_w) <=
-                      STUB_PAGE_SIZE - GET_FILE_ATTRIBUTES_W_OFFSET,
+                      CRT_CALLOC_OFFSET - GET_FILE_ATTRIBUTES_W_OFFSET,
+                      "stub overlap");
+        static_assert(sizeof(crt_calloc) <=
+                      STUB_PAGE_SIZE - CRT_CALLOC_OFFSET,
                       "stub overlap");
 
         copy_code(page, EXIT_PROCESS_OFFSET, exit_process,
@@ -1193,6 +1223,7 @@ namespace WinAPI
         copy_code(page, CRT_STRCMP_OFFSET, crt_strcmp, sizeof(crt_strcmp));
         copy_code(page, CRT_STRCPY_OFFSET, crt_strcpy, sizeof(crt_strcpy));
         copy_code(page, CRT_MALLOC_OFFSET, crt_malloc, sizeof(crt_malloc));
+        copy_code(page, CRT_CALLOC_OFFSET, crt_calloc, sizeof(crt_calloc));
         copy_code(page, CRT_FREE_OFFSET, crt_free, sizeof(crt_free));
         copy_code(page, GET_MODULE_HANDLE_A_OFFSET, get_module_handle,
                   sizeof(get_module_handle));
