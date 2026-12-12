@@ -695,6 +695,15 @@ def _build_critical_section_fixture(workdir, name="CRITSECT.EXE"):
     return bytearray(out.read_bytes())
 
 
+def _build_crt_string_fixture(workdir, name="STRTEST.EXE"):
+    out = workdir / name
+    subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "build_memory_api_pe64.py"),
+         str(out), "--crt-string-suite"],
+        check=True, stdout=subprocess.DEVNULL)
+    return bytearray(out.read_bytes())
+
+
 def _expected_command_line(module_path, arguments):
     text = module_path
     if text.startswith("/"):
@@ -771,8 +780,8 @@ class Env:
         by_name["QueryPerformanceCounter"] = "QueryPerformanceCounter"
         by_name["QueryPerformanceFrequency"] = "QueryPerformanceFrequency"
         for name in ("memcpy", "memmove", "memset", "memcmp", "strlen",
-                     "strcmp", "strcpy", "malloc", "calloc", "realloc",
-                     "free"):
+                     "strcmp", "strcpy", "memchr", "strncmp", "wcslen",
+                     "malloc", "calloc", "realloc", "free"):
             by_name[name] = name
         by_name["GetModuleHandleA"] = "GetModuleHandleA"
         by_name["GetModuleHandleW"] = "GetModuleHandleW"
@@ -1745,6 +1754,16 @@ class MemtestAndStubTests(unittest.TestCase):
         self.assertEqual(e.call_stub("memcmp", rcx=tmp_buf, rdx=tmp_buf, r8=3)[0], 0)
         covered.update(("strlen", "strcmp", "strcpy", "memset", "memcpy", "memmove", "memcmp"))
 
+        e.uc.mem_write(tmp_buf, b"\x80x\0")
+        self.assertEqual(e.call_stub("memchr", rcx=tmp_buf, rdx=0x80,
+                                     r8=3)[0], tmp_buf)
+        e.uc.mem_write(tmp_buf2, b"same\0")
+        self.assertEqual(e.call_stub("strncmp", rcx=tmp_buf2, rdx=tmp_buf2,
+                                     r8=4)[0], 0)
+        e.uc.mem_write(tmp_buf, struct.pack("<3H", 0x41, 0x03A9, 0))
+        self.assertEqual(e.call_stub("wcslen", rcx=tmp_buf)[0], 2)
+        covered.update(("memchr", "strncmp", "wcslen"))
+
         self.assertEqual(e.call_stub("GetTickCount")[0], (e.k.ticks * 10) & 0xFFFFFFFF)
         self.assertEqual(e.call_stub("GetTickCount64")[0], e.k.ticks * 10)
         self.assertEqual(e.call_stub("GetCurrentProcessId")[0], e.k.process_id)
@@ -1859,6 +1878,42 @@ class MemtestAndStubTests(unittest.TestCase):
         covered.add("ReturnToExit")
 
         self.assertEqual(covered, set(self.off.keys()) - {"StubPageSize"})
+
+    def test_crt_string_stub_edges_and_unsigned_results(self):
+        e = self.env()
+        buffer = 0x40007000
+        e.uc.mem_write(buffer, b"\x80\x01\x7F\x80")
+        self.assertEqual(e.call_stub("memchr", rcx=buffer, rdx=0x80,
+                                     r8=4)[0], buffer)
+        self.assertEqual(e.call_stub("memchr", rcx=buffer + 1, rdx=0x180,
+                                     r8=3)[0], buffer + 3)
+        self.assertEqual(e.call_stub("memchr", rcx=buffer, rdx=0x55,
+                                     r8=4)[0], 0)
+        self.assertEqual(e.call_stub("memchr", rcx=0, rdx=0x55,
+                                     r8=0)[0], 0)
+
+        self.assertEqual(e.call_stub("strncmp", rcx=0, rdx=0, r8=0)[0], 0)
+        left, right = buffer + 0x20, buffer + 0x40
+        e.uc.mem_write(left, b"same\0")
+        e.uc.mem_write(right, b"same\0")
+        self.assertEqual(e.call_stub("strncmp", rcx=left, rdx=right,
+                                     r8=5)[0], 0)
+        e.uc.mem_write(left, b"\x80x\0")
+        e.uc.mem_write(right, b"\x7Fx\0")
+        self.assertEqual(e.call_stub("strncmp", rcx=left, rdx=right,
+                                     r8=1)[0], 1)
+        self.assertEqual(e.call_stub("strncmp", rcx=right, rdx=left,
+                                     r8=1)[0], 0xFFFFFFFF)
+        e.uc.mem_write(left, b"abcd\0")
+        e.uc.mem_write(right, b"abce\0")
+        self.assertEqual(e.call_stub("strncmp", rcx=left, rdx=right,
+                                     r8=4)[0], 0xFFFFFFFF)
+        self.assertEqual(e.call_stub("strncmp", rcx=left, rdx=right,
+                                     r8=3)[0], 0)
+
+        e.uc.mem_write(buffer + 0x60,
+                       struct.pack("<5H", 0x41, 0x03A9, 0xD83D, 0xDE00, 0))
+        self.assertEqual(e.call_stub("wcslen", rcx=buffer + 0x60)[0], 4)
 
     def test_calloc_overflow_zero_and_oom_semantics(self):
         e = self.env()
@@ -2091,6 +2146,18 @@ class MemtestAndStubTests(unittest.TestCase):
                 if number == syscall:
                     calls[name] += 1
         self.assertTrue(all(calls.values()), calls)
+
+    def test_crt_string_suite_pe_fixture_exits_zero(self):
+        pe = _build_crt_string_fixture(self.tmp)
+        self.assertEqual(len(pe), 4096)
+        imports = [name for _, name in _imports(pe)]
+        self.assertEqual(set(imports), {
+            "ExitProcess", "GetStdHandle", "WriteFile",
+            "memchr", "strncmp", "wcslen",
+        })
+        e = self.env(pe)
+        self.assertEqual(e.run_program(), ("exit", 0))
+        self.assertEqual(bytes(e.k.out), b"Win64 CRT string APIs passed.\r\n")
 
     def test_local_event_stub_semantics_and_last_error(self):
         e = self.env()

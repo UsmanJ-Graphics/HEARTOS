@@ -166,7 +166,7 @@ supported-export list below. It supports `ExitProcess`, `GetStdHandle`,
 `SetLastError`, `CloseHandle`, `AddAtomA`, `FindAtomA`, `GetAtomNameA`,
 `TlsAlloc`, `TlsGetValue`, `TlsSetValue`, and CRT primitives `memcpy`,
 `memmove`, `memset`, `memcmp`, `strlen`, `strcmp`, `strcpy`, `malloc`,
-`calloc`, `realloc`, and `free`.
+`calloc`, `realloc`, `free`, `memchr`, `strncmp`, and `wcslen`.
 The bounded CRT `calloc(count, size)` stub rejects zero count/size and
 unsigned multiplication overflow before calling the existing per-process
 user-memory allocator; `malloc` and `calloc` record exact requested byte sizes
@@ -189,6 +189,24 @@ and invalid-pointer rejection; `make test-user-realloc` runs real `process.cpp`
 exact-size tracking and OOM/isolation checks on simulated RAM. This remains a
 narrow compatibility slice: `baap programming.exe` and general desktop Windows
 applications remain blocked by many other unsupported imports and runtime gaps.
+The CRT `memchr`, `strncmp`, and `wcslen` exports are generated Win64 stubs
+resolved only for the supported CRT module family. They compare bytes as
+unsigned values, `strncmp` returns the first differing-byte result and does not
+read either pointer when count is zero, and `wcslen` counts 16-bit Windows
+`WCHAR` code units. They require no kernel syscall; invalid pointers remain
+subject to the existing ring-3 process-fault path and cannot fault the kernel.
+This does not provide a complete CRT, exception handling, thread APIs, or the
+other imports/runtime dependencies required by `baap programming.exe`.
+The separate deterministic `STRTEST.EXE` fixture is exactly 4096 bytes and is
+wired into the launcher's final root slot. It exercises these generated PE
+stubs, including zero-count, first/last/no-match, unsigned-byte ordering,
+equal/differing strings, count-limited comparison, and UTF-16 code-unit length.
+Fixture generation, import binding, root listing, and reproducibility are
+host-tested and do not establish QEMU execution. On Linux, run
+`make BUILD=/tmp/heartos-sync-check run-uefi`, then at the HeartOS shell run
+`hrun STRTEST.EXE` and approve the Valve prompt. Confirm
+`Win64 CRT string APIs passed.` and exit code zero; QEMU execution remains
+pending until both are observed.
 `SetFilePointer` supports
 `FILE_BEGIN`, `FILE_CURRENT`, and `FILE_END` with signed 32-bit displacements
 and a null high-offset pointer. The resulting cursor must fit in 32 bits;

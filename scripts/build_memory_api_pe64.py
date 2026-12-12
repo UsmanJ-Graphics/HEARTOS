@@ -1464,6 +1464,242 @@ def build_critical_section_suite(output_path: pathlib.Path) -> None:
     print(f"Created {output_path} ({len(output)} bytes).")
 
 
+def build_crt_string_suite(output_path: pathlib.Path) -> None:
+    """Build a deterministic PE fixture for three bounded CRT string imports."""
+    output = bytearray(0x1000)
+    pe = 0x80
+    optional = pe + 24
+    section_table = optional + 0xF0
+
+    output[:2] = b"MZ"
+    struct.pack_into("<I", output, 0x3C, pe)
+    struct.pack_into("<I", output, pe, 0x00004550)
+    struct.pack_into("<HHIIIHH", output, pe + 4,
+                     0x8664, 2, 0, 0, 0, 0xF0, 0x0022)
+    struct.pack_into("<H", output, optional, 0x20B)
+    output[optional + 2] = 14
+    struct.pack_into("<I", output, optional + 4, 0x800)
+    struct.pack_into("<I", output, optional + 16, 0x1000)
+    struct.pack_into("<I", output, optional + 20, 0x1000)
+    struct.pack_into("<Q", output, optional + 24, 0x140000000)
+    struct.pack_into("<II", output, optional + 32, 0x1000, 0x200)
+    struct.pack_into("<HH", output, optional + 40, 6, 0)
+    struct.pack_into("<HH", output, optional + 48, 6, 0)
+    struct.pack_into("<I", output, optional + 56, 0x3000)
+    struct.pack_into("<I", output, optional + 60, 0x200)
+    struct.pack_into("<H", output, optional + 68, 3)
+    struct.pack_into("<I", output, optional + 108, 16)
+    struct.pack_into("<II", output, optional + 112 + 8, 0x2000, 60)
+
+    def section(offset: int, name: bytes, virtual_size: int, rva: int,
+                raw_size: int, raw_offset: int, flags: int) -> None:
+        output[offset:offset + len(name)] = name
+        struct.pack_into("<IIII", output, offset + 8,
+                         virtual_size, rva, raw_size, raw_offset)
+        struct.pack_into("<I", output, offset + 36, flags)
+
+    section(section_table, b".text", 0x800, 0x1000, 0x800, 0x200, 0x60000020)
+    section(section_table + 40, b".idata", 0x600, 0x2000, 0x600, 0xA00,
+            0xC0000040)
+
+    code = bytearray()
+    iat_calls = {}
+    rip_references = []
+    failures = []
+
+    def emit(data: bytes) -> int:
+        at = len(code)
+        code.extend(data)
+        return at
+
+    def call_import(name: str) -> None:
+        at = emit(b"\xFF\x15\x00\x00\x00\x00")
+        iat_calls.setdefault(name, []).append(at)
+
+    def lea(reg: str, label: str, addend: int = 0) -> None:
+        opcodes = {
+            "rcx": b"\x48\x8D\x0D",
+            "rdx": b"\x48\x8D\x15",
+            "r8": b"\x4C\x8D\x05",
+        }
+        at = emit(opcodes[reg] + b"\x00\x00\x00\x00")
+        rip_references.append((at, label, addend))
+
+    def fail_jne(code_value: int) -> None:
+        failures.append((emit(b"\x0F\x85\x00\x00\x00\x00"), code_value))
+
+    def compare_eax(value: int, code_value: int) -> None:
+        emit(b"\x3D" + struct.pack("<I", value & 0xFFFFFFFF))
+        fail_jne(code_value)
+
+    # Entry RSP is 8 mod 16; reserve shadow space and align each call site.
+    emit(b"\x48\x83\xEC\x28")
+
+    # memchr: zero count, first and last matches, and no match.
+    emit(b"\x31\xC9\xBA\x80\x00\x00\x00\x45\x31\xC0")
+    call_import("memchr")
+    emit(b"\x48\x85\xC0")
+    failures.append((emit(b"\x0F\x85\x00\x00\x00\x00"), 1))
+
+    lea("rcx", "bytes")
+    emit(b"\xBA\x80\x00\x00\x00\x41\xB8\x04\x00\x00\x00")
+    call_import("memchr")
+    lea("rcx", "bytes")
+    emit(b"\x48\x39\xC8")
+    fail_jne(2)
+
+    lea("rcx", "bytes", 1)
+    emit(b"\xBA\x80\x00\x00\x00\x41\xB8\x03\x00\x00\x00")
+    call_import("memchr")
+    lea("rcx", "bytes", 3)
+    emit(b"\x48\x39\xC8")
+    fail_jne(3)
+
+    lea("rcx", "bytes")
+    emit(b"\xBA\x55\x00\x00\x00\x41\xB8\x04\x00\x00\x00")
+    call_import("memchr")
+    emit(b"\x48\x85\xC0")
+    failures.append((emit(b"\x0F\x85\x00\x00\x00\x00"), 4))
+
+    # strncmp: count zero must not touch NULL, then equal and unsigned cases.
+    emit(b"\x31\xC9\x31\xD2\x45\x31\xC0")
+    call_import("strncmp")
+    compare_eax(0, 5)
+
+    lea("rcx", "equal")
+    lea("rdx", "equal")
+    emit(b"\x41\xB8\x04\x00\x00\x00")
+    call_import("strncmp")
+    compare_eax(0, 6)
+
+    lea("rcx", "high_left")
+    lea("rdx", "high_right")
+    emit(b"\x41\xB8\x01\x00\x00\x00")
+    call_import("strncmp")
+    compare_eax(1, 7)
+
+    lea("rcx", "diff_left")
+    lea("rdx", "diff_right")
+    emit(b"\x41\xB8\x04\x00\x00\x00")
+    call_import("strncmp")
+    compare_eax(0xFFFFFFFF, 8)
+
+    lea("rcx", "diff_left")
+    lea("rdx", "diff_right")
+    emit(b"\x41\xB8\x03\x00\x00\x00")
+    call_import("strncmp")
+    compare_eax(0, 9)
+
+    # WCHAR is a 16-bit Windows code unit; the surrogate pair counts as two.
+    lea("rcx", "wide")
+    call_import("wcslen")
+    compare_eax(4, 10)
+
+    emit(b"\xB9\xF5\xFF\xFF\xFF")
+    call_import("GetStdHandle")
+    emit(b"\x48\x89\xC1")
+    at = emit(b"\x48\x8D\x15\x00\x00\x00\x00")
+    rip_references.append((at, "message", 0))
+    message = b"Win64 CRT string APIs passed.\r\n"
+    emit(b"\x41\xB8" + struct.pack("<I", len(message)))
+    emit(b"\x45\x31\xC9")
+    emit(b"\x48\xC7\x44\x24\x20\x00\x00\x00\x00")
+    call_import("WriteFile")
+    emit(b"\x85\xC0")
+    failures.append((emit(b"\x0F\x84\x00\x00\x00\x00"), 11))
+    emit(b"\x31\xC9")
+    call_import("ExitProcess")
+    emit(b"\x0F\x0B")
+
+    for branch_at, code_value in failures:
+        failure_at = len(code)
+        emit(b"\xB9" + struct.pack("<I", code_value))
+        call_import("ExitProcess")
+        emit(b"\x0F\x0B")
+        struct.pack_into("<i", code, branch_at + 2,
+                         failure_at - (branch_at + 6))
+
+    if len(code) > 0x800:
+        raise SystemExit(f"STRTEST.EXE .text exceeds 0x800 ({len(code)})")
+
+    modules = (
+        ("KERNELBASE.dll",
+         ("ExitProcess", "GetStdHandle", "WriteFile"), 0x2040, 0x2080,
+         0x20C0),
+        ("MSVCRT.dll", ("memchr", "strncmp", "wcslen"), 0x2060, 0x20A0,
+         0x20D0),
+    )
+    name_cursor = 0x20F0
+    name_rvas = {}
+    for _, names, _, _, _ in modules:
+        for name in names:
+            name_rvas[name] = name_cursor
+            name_cursor += 2 + len(name) + 1
+
+    extra_base_rva = (name_cursor + 7) & ~7
+    extra_data = bytearray()
+    data_rvas = {}
+
+    def append_data(label: str, value: bytes, alignment: int = 1) -> None:
+        while (extra_base_rva + len(extra_data)) % alignment:
+            extra_data.append(0)
+        data_rvas[label] = extra_base_rva + len(extra_data)
+        extra_data.extend(value)
+
+    append_data("bytes", b"\x80\x01\x7F\x80")
+    append_data("equal", b"same\0")
+    append_data("high_left", b"\x80x\0")
+    append_data("high_right", b"\x7Fx\0")
+    append_data("diff_left", b"abcd\0")
+    append_data("diff_right", b"abce\0")
+    append_data("wide", struct.pack("<5H", 0x41, 0x03A9, 0xD83D, 0xDE00, 0),
+                2)
+    append_data("message", message + b"\0")
+    if data_rvas["message"] + len(message) + 1 > 0x2600:
+        raise SystemExit("STRTEST.EXE .idata exceeds 0x600")
+
+    for insn, label, addend in rip_references:
+        target = data_rvas[label] + addend
+        struct.pack_into("<i", code, insn + 3,
+                         target - (0x1000 + insn + 7))
+    iat_rvas = {}
+    for _, names, _, iat_rva, _ in modules:
+        for index, name in enumerate(names):
+            iat_rvas[name] = iat_rva + index * 8
+    for name, insns in iat_calls.items():
+        for insn in insns:
+            struct.pack_into("<i", code, insn + 2,
+                             iat_rvas[name] - (0x1000 + insn + 6))
+
+    output[0x200:0x200 + len(code)] = code
+    idata_file = 0xA00
+    for index, (module_name, names, ilt_rva, iat_rva,
+                module_rva) in enumerate(modules):
+        descriptor = idata_file + index * 20
+        struct.pack_into("<IIIII", output, descriptor,
+                         ilt_rva, 0, 0, module_rva, iat_rva)
+        module_bytes = module_name.encode("ascii") + b"\0"
+        module_file = idata_file + module_rva - 0x2000
+        output[module_file:module_file + len(module_bytes)] = module_bytes
+        for item, name in enumerate(names):
+            name_rva = name_rvas[name]
+            struct.pack_into("<Q", output,
+                             idata_file + ilt_rva - 0x2000 + item * 8,
+                             name_rva)
+            struct.pack_into("<Q", output,
+                             idata_file + iat_rva - 0x2000 + item * 8,
+                             name_rva)
+            name_file = idata_file + name_rva - 0x2000
+            output[name_file:name_file + 2] = b"\0\0"
+            output[name_file + 2:name_file + 2 + len(name) + 1] = (
+                name.encode("ascii") + b"\0")
+    output[idata_file + extra_base_rva - 0x2000:
+           idata_file + extra_base_rva - 0x2000 + len(extra_data)] = extra_data
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_bytes(output)
+    print(f"Created {output_path} ({len(output)} bytes).")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", metavar="OUTPUT.EXE")
@@ -1490,6 +1726,9 @@ def main() -> None:
     parser.add_argument("--critical-section-suite", action="store_true",
                         help="build a 4096-byte PE fixture exercising the "
                              "bounded Win64 critical-section subset")
+    parser.add_argument("--crt-string-suite", action="store_true",
+                        help="build a 4096-byte PE fixture exercising memchr, "
+                             "strncmp, and wcslen")
     args = parser.parse_args()
     if args.error_suite:
         build_error_suite(pathlib.Path(args.output))
@@ -1505,6 +1744,9 @@ def main() -> None:
         return
     if args.critical_section_suite:
         build_critical_section_suite(pathlib.Path(args.output))
+        return
+    if args.crt_string_suite:
+        build_crt_string_suite(pathlib.Path(args.output))
         return
     expected_command_line = args.expect_command_line
     if expected_command_line is not None:

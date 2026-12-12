@@ -42,6 +42,7 @@ int main(int argc, char** argv)
         "\"GetModuleHandleA\":%u,\"GetModuleHandleW\":%u,"
         "\"GetModuleFileNameA\":%u,\"GetModuleFileNameW\":%u,"
         "\"GetCommandLineA\":%u,\"GetCommandLineW\":%u,"
+        "\"memchr\":%u,\"strncmp\":%u,\"wcslen\":%u,"
         "\"AddAtomA\":%u,\"FindAtomA\":%u,\"GetAtomNameA\":%u,"
         "\"CreateEventA\":%u,\"SetEvent\":%u,\"ResetEvent\":%u,\"WaitForSingleObject\":%u,"
         "\"WaitForMultipleObjects\":%u,"
@@ -83,6 +84,9 @@ int main(int argc, char** argv)
         (unsigned)GET_MODULE_FILE_NAME_W_OFFSET,
         (unsigned)GET_COMMAND_LINE_A_OFFSET,
         (unsigned)GET_COMMAND_LINE_W_OFFSET,
+        (unsigned)CRT_MEMCHR_OFFSET,
+        (unsigned)CRT_STRNCMP_OFFSET,
+        (unsigned)CRT_WCSLEN_OFFSET,
         (unsigned)ADD_ATOM_A_OFFSET,
         (unsigned)FIND_ATOM_A_OFFSET,
         (unsigned)GET_ATOM_NAME_A_OFFSET,

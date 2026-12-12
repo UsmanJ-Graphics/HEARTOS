@@ -78,6 +78,9 @@ namespace WinAPI
     constexpr uint32_t MODULE_PATH_DATA_OFFSET = 0xC40;
     constexpr uint32_t MODULE_PATH_WIDE_OFFSET = 0xD80;
     constexpr uint32_t GET_FILE_ATTRIBUTES_W_OFFSET = 0xF00;
+    constexpr uint32_t CRT_MEMCHR_OFFSET = 0xA60;
+    constexpr uint32_t CRT_STRNCMP_OFFSET = 0xA98;
+    constexpr uint32_t CRT_WCSLEN_OFFSET = 0xB10;
     constexpr uint32_t CRT_CALLOC_OFFSET = 0xF80;
     constexpr uint32_t CRT_REALLOC_OFFSET = 0xFA0;
     constexpr uint32_t RETURN_TO_EXIT_OFFSET = 0x150;

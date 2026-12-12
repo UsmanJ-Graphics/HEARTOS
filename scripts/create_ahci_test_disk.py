@@ -98,9 +98,9 @@ def make_long_name_entries(name: str, short_name: bytes):
 
 
 def main() -> None:
-    if len(sys.argv) not in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14):
+    if len(sys.argv) not in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15):
         raise SystemExit(
-            f"usage: {sys.argv[0]} OUTPUT.img [HELLO.ELF [PROBE.ELF [CAPABILITY.ELF [HELLO.EXE [MEMTEST.EXE [BADWRITE.ELF [BADPTR.ELF [LOWBASE.EXE [REALLOC.EXE [ATOMTEST.EXE [TLSTEST.EXE [CRITSECT.EXE]]]]]]]]]]]]]"
+            f"usage: {sys.argv[0]} OUTPUT.img [HELLO.ELF [PROBE.ELF [CAPABILITY.ELF [HELLO.EXE [MEMTEST.EXE [BADWRITE.ELF [BADPTR.ELF [LOWBASE.EXE [REALLOC.EXE [ATOMTEST.EXE [TLSTEST.EXE [CRITSECT.EXE [STRTEST.EXE]]]]]]]]]]]]]]]"
         )
 
     image_path = pathlib.Path(sys.argv[1])
@@ -115,7 +115,8 @@ def main() -> None:
     realloc_pe = pathlib.Path(sys.argv[10]).read_bytes() if len(sys.argv) >= 11 else None
     atom_pe = pathlib.Path(sys.argv[11]).read_bytes() if len(sys.argv) >= 12 else None
     tls_pe = pathlib.Path(sys.argv[12]).read_bytes() if len(sys.argv) >= 13 else None
-    critical_section_pe = pathlib.Path(sys.argv[13]).read_bytes() if len(sys.argv) == 14 else None
+    critical_section_pe = pathlib.Path(sys.argv[13]).read_bytes() if len(sys.argv) >= 14 else None
+    crt_string_pe = pathlib.Path(sys.argv[14]).read_bytes() if len(sys.argv) == 15 else None
     for name, elf in (("HELLO.ELF", hello_elf), ("PROBE.ELF", probe_elf),
                       ("CAPABILITY.ELF", capability_elf),
                       ("BADWRITE.ELF", badwrite_elf),
@@ -137,6 +138,9 @@ def main() -> None:
     if critical_section_pe is not None and (
             not critical_section_pe or len(critical_section_pe) > 4096):
         raise SystemExit("CRITSECT.EXE must fit within the 4096-byte VFS file limit")
+    if crt_string_pe is not None and (
+            not crt_string_pe or len(crt_string_pe) > 4096):
+        raise SystemExit("STRTEST.EXE must fit within the 4096-byte VFS file limit")
     hello_pe_cluster_count = (
         (len(hello_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE
         if hello_pe is not None else 0
@@ -176,6 +180,13 @@ def main() -> None:
     critical_section_pe_cluster_count = (
         (len(critical_section_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE
         if critical_section_pe is not None else 0
+    )
+    crt_string_pe_first_cluster = (
+        critical_section_pe_first_cluster + critical_section_pe_cluster_count
+    )
+    crt_string_pe_cluster_count = (
+        (len(crt_string_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE
+        if crt_string_pe is not None else 0
     )
     image_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -298,6 +309,15 @@ def main() -> None:
                 "<I", fat,
                 (critical_section_pe_first_cluster + index) * 4,
                 next_cluster)
+    if crt_string_pe is not None:
+        for index in range(crt_string_pe_cluster_count):
+            next_cluster = (crt_string_pe_first_cluster + index + 1
+                            if index + 1 < crt_string_pe_cluster_count
+                            else 0x0FFFFFFF)
+            struct.pack_into(
+                "<I", fat,
+                (crt_string_pe_first_cluster + index) * 4,
+                next_cluster)
 
     root_directory = bytearray(SECTOR_SIZE)
     root_directory[0:32] = make_directory_entry(
@@ -355,6 +375,11 @@ def main() -> None:
         root_directory[448:480] = make_directory_entry(
             b"CRITSECTEXE", 0x20, critical_section_pe_first_cluster,
             len(critical_section_pe)
+        )
+    if crt_string_pe is not None:
+        root_directory[480:512] = make_directory_entry(
+            b"STRTEST EXE", 0x20, crt_string_pe_first_cluster,
+            len(crt_string_pe)
         )
 
     docs_directory = bytearray(SECTOR_SIZE)
@@ -459,6 +484,10 @@ def main() -> None:
             image.seek((first_data_lba +
                         critical_section_pe_first_cluster - 2) * SECTOR_SIZE)
             image.write(critical_section_pe)
+        if crt_string_pe is not None:
+            image.seek((first_data_lba +
+                        crt_string_pe_first_cluster - 2) * SECTOR_SIZE)
+            image.write(crt_string_pe)
         image.seek((first_data_lba + 3) * SECTOR_SIZE)
         image.write(docs_directory)
         image.seek((first_data_lba + 4) * SECTOR_SIZE)
@@ -500,6 +529,8 @@ def main() -> None:
         suffix += " and TLSTEST.EXE Win64 process-private TLS fixture"
     if critical_section_pe is not None:
         suffix += " and CRITSECT.EXE bounded Win64 critical-section fixture"
+    if crt_string_pe is not None:
+        suffix += " and STRTEST.EXE bounded Win64 CRT string fixture"
     print(f"Created {image_path} with FAT32 read/write fixtures{suffix}.")
 
 

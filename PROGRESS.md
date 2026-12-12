@@ -345,6 +345,21 @@ commands unavailable to the Windows make shell. Rebuild on Linux with
 `make BUILD=/tmp/heartos-sync-check run-uefi`, launch `hrun CRITSECT.EXE`, and
 confirm its success line plus exit code zero; QEMU execution remains pending.
 
+This Phase 17 CRT increment adds only the supported-CRT imports `memchr`,
+`strncmp`, and `wcslen` as generated Win64 stubs, without adding syscalls or
+changing existing stub offsets. The deterministic `STRTEST.EXE` fixture is
+4096 bytes, is wired into the final launcher-disk root slot, and checks
+zero-count/no-read, first/last/no-match byte searches, unsigned-byte ordering,
+equal/differing and count-limited comparisons, and 16-bit UTF-16 code-unit
+length. Host import-resolution, stub-layout/branch-target, PE binding, root
+listing, fixture, and reproducibility tests are distinct from QEMU execution.
+The target application's other missing imports, DLL/runtime dependencies,
+thread APIs, and exception handling remain unsupported; this does not imply
+that it or general Windows applications can run. On Linux, run
+`make BUILD=/tmp/heartos-sync-check run-uefi`, then `hrun STRTEST.EXE` at the
+HeartOS shell and approve the Valve prompt. QEMU remains pending until the
+fixture prints `Win64 CRT string APIs passed.` and exits with code zero.
+
 ## Progress estimate
 
 - **Full HeartOS vision: about 28%.** This is a scope-weighted estimate, not a

@@ -250,6 +250,12 @@ namespace WinAPI
             offset = CRT_REALLOC_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "free"))
             offset = CRT_FREE_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "memchr"))
+            offset = CRT_MEMCHR_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "strncmp"))
+            offset = CRT_STRNCMP_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "wcslen"))
+            offset = CRT_WCSLEN_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetModuleHandleA"))
             offset = GET_MODULE_HANDLE_A_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetModuleHandleW"))
@@ -295,7 +301,10 @@ namespace WinAPI
         const bool crt_export =
             (offset >= CRT_MEMCPY_OFFSET && offset <= CRT_FREE_OFFSET) ||
             offset == CRT_CALLOC_OFFSET ||
-            offset == CRT_REALLOC_OFFSET;
+            offset == CRT_REALLOC_OFFSET ||
+            offset == CRT_MEMCHR_OFFSET ||
+            offset == CRT_STRNCMP_OFFSET ||
+            offset == CRT_WCSLEN_OFFSET;
         if (crt_module != crt_export)
         {
             if (error)
@@ -1127,6 +1136,46 @@ namespace WinAPI
             0x31, 0xC0,                               // .equal: xor eax,eax
             0xC3
         };
+        static const uint8_t crt_memchr[] = {
+            0x4D, 0x85, 0xC0,                         // test count
+            0x74, 0x12,                               // zero count -> NULL
+            0x48, 0x89, 0xC8,                         // rax = ptr
+            0x0F, 0xB6, 0xD2,                         // edx = unsigned value byte
+            0x38, 0x10,                               // cmp byte [rax],dl
+            0x74, 0x0B,                               // found
+            0x48, 0xFF, 0xC0,                         // inc ptr
+            0x49, 0xFF, 0xC8,                         // dec count
+            0x75, 0xF4,                               // loop while count
+            0x31, 0xC0,                               // not found -> NULL
+            0xC3,
+            0xC3                                      // found -> ptr
+        };
+        static const uint8_t crt_strncmp[] = {
+            0x4D, 0x85, 0xC0,                         // test count
+            0x74, 0x1B,                               // zero count -> equal
+            0x0F, 0xB6, 0x01,                         // eax = unsigned [rcx]
+            0x44, 0x0F, 0xB6, 0x12,                   // r10d = unsigned [rdx]
+            0x44, 0x39, 0xD0,                         // cmp eax,r10d
+            0x75, 0x12,                               // different bytes
+            0x85, 0xC0,                               // test left byte
+            0x74, 0x0B,                               // equal NUL terminator
+            0x48, 0xFF, 0xC1,                         // inc left
+            0x48, 0xFF, 0xC2,                         // inc right
+            0x49, 0xFF, 0xC8,                         // dec count
+            0x75, 0xE5,                               // loop while count
+            0x31, 0xC0,                               // equal
+            0xC3,
+            0x44, 0x29, 0xD0,                         // first unsigned-byte difference
+            0xC3
+        };
+        static const uint8_t crt_wcslen[] = {
+            0x31, 0xC0,                               // length = 0
+            0x66, 0x83, 0x3C, 0x41, 0x00,             // cmp word [rcx+rax*2],0
+            0x74, 0x05,                               // terminator
+            0x48, 0xFF, 0xC0,                         // inc code-unit length
+            0xEB, 0xF4,                               // loop
+            0xC3
+        };
         static const uint8_t crt_strcpy[] = {
             0x49, 0x89, 0xC8,                         // r8 = destination (return value)
             0x8A, 0x02,                               // .loop: al = [rdx]
@@ -1589,9 +1638,24 @@ namespace WinAPI
         static_assert(sizeof(crt_strcpy) <= CRT_MALLOC_OFFSET - CRT_STRCPY_OFFSET, "stub overlap");
         static_assert(sizeof(crt_malloc) <= CRT_FREE_OFFSET - CRT_MALLOC_OFFSET, "stub overlap");
         static_assert(sizeof(crt_free) <= GET_MODULE_HANDLE_A_OFFSET - CRT_FREE_OFFSET, "stub overlap");
-        static_assert(sizeof(get_module_handle) <= GET_MODULE_HANDLE_W_OFFSET - GET_MODULE_HANDLE_A_OFFSET, "stub overlap");
-        static_assert(sizeof(get_module_handle) <= GET_MODULE_FILE_NAME_A_OFFSET - GET_MODULE_HANDLE_W_OFFSET, "stub overlap");
-        static_assert(sizeof(get_module_file_name_a) <= GET_MODULE_FILE_NAME_W_OFFSET - GET_MODULE_FILE_NAME_A_OFFSET, "stub overlap");
+        static_assert(sizeof(get_module_handle) <=
+                      CRT_MEMCHR_OFFSET - GET_MODULE_HANDLE_A_OFFSET,
+                      "module-handle/CRT memchr overlap");
+        static_assert(sizeof(crt_memchr) <=
+                      GET_MODULE_HANDLE_W_OFFSET - CRT_MEMCHR_OFFSET,
+                      "memchr/module-handle overlap");
+        static_assert(sizeof(get_module_handle) <=
+                      CRT_STRNCMP_OFFSET - GET_MODULE_HANDLE_W_OFFSET,
+                      "module-handle/CRT strncmp overlap");
+        static_assert(sizeof(crt_strncmp) <=
+                      GET_MODULE_FILE_NAME_A_OFFSET - CRT_STRNCMP_OFFSET,
+                      "strncmp/module-filename overlap");
+        static_assert(sizeof(get_module_file_name_a) <=
+                      CRT_WCSLEN_OFFSET - GET_MODULE_FILE_NAME_A_OFFSET,
+                      "module-filename/CRT wcslen overlap");
+        static_assert(sizeof(crt_wcslen) <=
+                      GET_MODULE_FILE_NAME_W_OFFSET - CRT_WCSLEN_OFFSET,
+                      "wcslen/module-filename overlap");
         static_assert(sizeof(get_module_file_name_w) <= ADD_ATOM_A_OFFSET - GET_MODULE_FILE_NAME_W_OFFSET, "stub overlap");
         static_assert(sizeof(add_atom_a) <= FIND_ATOM_A_OFFSET - ADD_ATOM_A_OFFSET, "stub overlap");
         static_assert(sizeof(find_atom_a) <= GET_ATOM_NAME_A_OFFSET - FIND_ATOM_A_OFFSET, "stub overlap");
@@ -1604,6 +1668,10 @@ namespace WinAPI
         static_assert(sizeof(get_file_attributes_w) <=
                       CRT_CALLOC_OFFSET - GET_FILE_ATTRIBUTES_W_OFFSET,
                       "stub overlap");
+        static_assert(CRT_MEMCHR_OFFSET + sizeof(crt_memchr) <= STUB_PAGE_SIZE &&
+                      CRT_STRNCMP_OFFSET + sizeof(crt_strncmp) <= STUB_PAGE_SIZE &&
+                      CRT_WCSLEN_OFFSET + sizeof(crt_wcslen) <= STUB_PAGE_SIZE,
+                      "CRT string stub outside 4 KiB page");
         static_assert(sizeof(crt_calloc) <=
                       CRT_REALLOC_OFFSET - CRT_CALLOC_OFFSET,
                       "stub overlap");
@@ -1736,6 +1804,9 @@ namespace WinAPI
         copy_code(page, CRT_MEMCMP_OFFSET, crt_memcmp, sizeof(crt_memcmp));
         copy_code(page, CRT_STRLEN_OFFSET, crt_strlen, sizeof(crt_strlen));
         copy_code(page, CRT_STRCMP_OFFSET, crt_strcmp, sizeof(crt_strcmp));
+        copy_code(page, CRT_MEMCHR_OFFSET, crt_memchr, sizeof(crt_memchr));
+        copy_code(page, CRT_STRNCMP_OFFSET, crt_strncmp, sizeof(crt_strncmp));
+        copy_code(page, CRT_WCSLEN_OFFSET, crt_wcslen, sizeof(crt_wcslen));
         copy_code(page, CRT_STRCPY_OFFSET, crt_strcpy, sizeof(crt_strcpy));
         copy_code(page, CRT_MALLOC_OFFSET, crt_malloc, sizeof(crt_malloc));
         copy_code(page, CRT_CALLOC_OFFSET, crt_calloc, sizeof(crt_calloc));

@@ -298,6 +298,51 @@ int main()
         std::fputs("FAIL: resolve MSVCRT realloc import\n", stderr);
         return 1;
     }
+    const struct
+    {
+        const char* name;
+        uint32_t offset;
+    } crt_string_imports[] = {
+        {"memchr", Process::WinAPI::CRT_MEMCHR_OFFSET},
+        {"strncmp", Process::WinAPI::CRT_STRNCMP_OFFSET},
+        {"wcslen", Process::WinAPI::CRT_WCSLEN_OFFSET},
+    };
+    const char* const supported_crt_modules[] = {
+        "MSVCRT.dll", "UCRTBASE.dll", "api-ms-win-crt-string-l1-1-0.dll"
+    };
+    for (const auto& entry : crt_string_imports)
+    {
+        std::memset(import.name, 0, sizeof(import.name));
+        std::strcpy(import.name, entry.name);
+        for (const char* crt_module : supported_crt_modules)
+        {
+            std::memset(module.name, 0, sizeof(module.name));
+            std::strcpy(module.name, crt_module);
+            if (!Process::WinAPI::resolve_import(
+                    module, import, 0x50000000, &address, &error) ||
+                address != 0x50000000 + entry.offset ||
+                error != Process::WinAPI::Error::None)
+            {
+                std::fprintf(stderr,
+                    "FAIL: resolve CRT string import %s from %s\n",
+                    entry.name, crt_module);
+                return 1;
+            }
+        }
+        std::memset(module.name, 0, sizeof(module.name));
+        std::strcpy(module.name, "KERNEL32.dll");
+        if (Process::WinAPI::resolve_import(
+                module, import, 0x50000000, &address, &error) ||
+            error != Process::WinAPI::Error::UnsupportedImport)
+        {
+            std::fprintf(stderr,
+                "FAIL: reject CRT string import %s from KERNEL32\n",
+                entry.name);
+            return 1;
+        }
+    }
+    std::memset(import.name, 0, sizeof(import.name));
+    std::strcpy(import.name, "realloc");
     std::memcpy(module.name, "UCRTBASE.dll", 13);
     if (!Process::WinAPI::resolve_import(module, import, 0x50000000,
                                          &address, &error) ||
@@ -442,6 +487,59 @@ int main()
         0x5F, 0xC3,                         // preserve syscall result
         0x31, 0xC0, 0xC3                    // null: return zero
     };
+    static const uint8_t expected_memchr_stub[] = {
+        0x4D, 0x85, 0xC0, 0x74, 0x12,
+        0x48, 0x89, 0xC8, 0x0F, 0xB6, 0xD2,
+        0x38, 0x10, 0x74, 0x0B, 0x48, 0xFF, 0xC0,
+        0x49, 0xFF, 0xC8, 0x75, 0xF4, 0x31, 0xC0,
+        0xC3, 0xC3
+    };
+    static const uint8_t expected_strncmp_stub[] = {
+        0x4D, 0x85, 0xC0, 0x74, 0x1B,
+        0x0F, 0xB6, 0x01, 0x44, 0x0F, 0xB6, 0x12,
+        0x44, 0x39, 0xD0, 0x75, 0x12, 0x85, 0xC0, 0x74, 0x0B,
+        0x48, 0xFF, 0xC1, 0x48, 0xFF, 0xC2,
+        0x49, 0xFF, 0xC8, 0x75, 0xE5, 0x31, 0xC0, 0xC3,
+        0x44, 0x29, 0xD0, 0xC3
+    };
+    static const uint8_t expected_wcslen_stub[] = {
+        0x31, 0xC0, 0x66, 0x83, 0x3C, 0x41, 0x00,
+        0x74, 0x05, 0x48, 0xFF, 0xC0, 0xEB, 0xF4, 0xC3
+    };
+    if (std::memcmp(page + Process::WinAPI::CRT_MEMCHR_OFFSET,
+                    expected_memchr_stub, sizeof(expected_memchr_stub)) != 0 ||
+        !check_rel8_target(page, Process::WinAPI::CRT_MEMCHR_OFFSET + 3,
+                           0x74, Process::WinAPI::CRT_MEMCHR_OFFSET + 23) ||
+        !check_rel8_target(page, Process::WinAPI::CRT_MEMCHR_OFFSET + 13,
+                           0x74, Process::WinAPI::CRT_MEMCHR_OFFSET + 26) ||
+        !check_rel8_target(page, Process::WinAPI::CRT_MEMCHR_OFFSET + 21,
+                           0x75, Process::WinAPI::CRT_MEMCHR_OFFSET + 11) ||
+        std::memcmp(page + Process::WinAPI::CRT_STRNCMP_OFFSET,
+                    expected_strncmp_stub, sizeof(expected_strncmp_stub)) != 0 ||
+        !check_rel8_target(page, Process::WinAPI::CRT_STRNCMP_OFFSET + 3,
+                           0x74, Process::WinAPI::CRT_STRNCMP_OFFSET + 32) ||
+        !check_rel8_target(page, Process::WinAPI::CRT_STRNCMP_OFFSET + 15,
+                           0x75, Process::WinAPI::CRT_STRNCMP_OFFSET + 35) ||
+        !check_rel8_target(page, Process::WinAPI::CRT_STRNCMP_OFFSET + 19,
+                           0x74, Process::WinAPI::CRT_STRNCMP_OFFSET + 32) ||
+        !check_rel8_target(page, Process::WinAPI::CRT_STRNCMP_OFFSET + 30,
+                           0x75, Process::WinAPI::CRT_STRNCMP_OFFSET + 5) ||
+        std::memcmp(page + Process::WinAPI::CRT_WCSLEN_OFFSET,
+                    expected_wcslen_stub, sizeof(expected_wcslen_stub)) != 0 ||
+        !check_rel8_target(page, Process::WinAPI::CRT_WCSLEN_OFFSET + 7,
+                           0x74, Process::WinAPI::CRT_WCSLEN_OFFSET + 14) ||
+        !check_rel8_target(page, Process::WinAPI::CRT_WCSLEN_OFFSET + 12,
+                           0xEB, Process::WinAPI::CRT_WCSLEN_OFFSET + 2) ||
+        page[Process::WinAPI::CRT_MEMCHR_OFFSET +
+             sizeof(expected_memchr_stub)] != 0 ||
+        page[Process::WinAPI::CRT_STRNCMP_OFFSET +
+             sizeof(expected_strncmp_stub)] != 0 ||
+        page[Process::WinAPI::CRT_WCSLEN_OFFSET +
+             sizeof(expected_wcslen_stub)] != 0)
+    {
+        std::fputs("FAIL: CRT string stub layout or branch targets\n", stderr);
+        return 1;
+    }
     const uint32_t calloc_null =
         Process::WinAPI::CRT_CALLOC_OFFSET + 29;
     static const uint8_t expected_realloc_stub[] = {
@@ -672,6 +770,15 @@ int main()
         // Verify fixed offsets fit below STUB_PAGE_SIZE and never exceed 4 KiB
         // across repeated resolve_import calls (including duplicate symbols).
         if (Process::WinAPI::CRT_REALLOC_OFFSET >=
+                Process::WinAPI::STUB_PAGE_SIZE ||
+            Process::WinAPI::CRT_MEMCHR_OFFSET != 0xA60 ||
+            Process::WinAPI::CRT_STRNCMP_OFFSET != 0xA98 ||
+            Process::WinAPI::CRT_WCSLEN_OFFSET != 0xB10 ||
+            Process::WinAPI::CRT_MEMCHR_OFFSET >=
+                Process::WinAPI::STUB_PAGE_SIZE ||
+            Process::WinAPI::CRT_STRNCMP_OFFSET >=
+                Process::WinAPI::STUB_PAGE_SIZE ||
+            Process::WinAPI::CRT_WCSLEN_OFFSET >=
                 Process::WinAPI::STUB_PAGE_SIZE ||
             Process::WinAPI::EXIT_PROCESS_OFFSET != 0x100)
         {
@@ -915,7 +1022,8 @@ int main()
 
     std::puts("PASS: bounded KERNEL32 console, process, memory, seek, file, "
               "event, multiple-wait, TLS, and critical-section API stubs");
-    std::puts("PASS: CRT calloc/realloc imports, overflow/zero/null/resize branches, and fixed stub bounds");
+    std::puts("PASS: CRT calloc/realloc and memchr/strncmp/wcslen imports, "
+              "stub layout, branches, and bounds");
     std::puts("PASS: exact GetCommandLineA/W content, quoting, and length limits");
     return 0;
 }

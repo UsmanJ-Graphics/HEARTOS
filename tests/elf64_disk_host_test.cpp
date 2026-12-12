@@ -54,7 +54,7 @@ int main(int argc, char** argv)
 
     char root_names[256]{};
     constexpr char expected_root_names[] =
-        "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0REALLOC.EXE\0ATOMTEST.EXE\0TLSTEST.EXE\0CRITSECT.EXE\0";
+        "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0REALLOC.EXE\0ATOMTEST.EXE\0TLSTEST.EXE\0CRITSECT.EXE\0STRTEST.EXE\0";
     const int64_t root_bytes = VFS::list_root(root_names, sizeof(root_names));
     if (root_bytes != static_cast<int64_t>(sizeof(expected_root_names) - 1))
     {
@@ -406,6 +406,53 @@ int main(int argc, char** argv)
             bound_address != expected_address)
         {
             std::cerr << "CRITSECT.EXE import did not bind to its expected Win64 stub\n";
+            return 1;
+        }
+    }
+
+    image_size = 0;
+    if (VFS::load_file("/STRTEST.EXE", image, sizeof(image), &image_size) !=
+            VFS::FileLoadResult::Loaded ||
+        image_size != 4096)
+    {
+        std::cerr << "VFS did not load bounded STRTEST.EXE\n";
+        return 1;
+    }
+    Process::PE64::ImagePlan crt_string_plan{};
+    const char* crt_string_imports[] = {
+        "ExitProcess", "GetStdHandle", "WriteFile",
+        "memchr", "strncmp", "wcslen"
+    };
+    constexpr size_t crt_string_import_count =
+        sizeof(crt_string_imports) / sizeof(crt_string_imports[0]);
+    if (!Process::PE64::inspect(image, image_size, &crt_string_plan) ||
+        crt_string_plan.import_count != crt_string_import_count ||
+        crt_string_plan.import_module_count != 2 ||
+        !Process::PE64::materialize(image, image_size, &crt_string_plan,
+                                    mapped_image, sizeof(mapped_image)) ||
+        !Process::PE64::bind_imports(mapped_image, sizeof(mapped_image),
+                                     &crt_string_plan, 0x140003000ULL))
+    {
+        std::cerr << "STRTEST.EXE imports failed PE validation or binding\n";
+        return 1;
+    }
+    for (size_t index = 0; index < crt_string_import_count; ++index)
+    {
+        const Process::PE64::Import& import =
+            crt_string_plan.imports[index];
+        const size_t expected_module = index < 3 ? 0 : 1;
+        uint64_t expected_address = 0;
+        uint64_t bound_address = 0;
+        memcpy(&bound_address, mapped_image + import.iat_rva,
+               sizeof(bound_address));
+        if (strcmp(import.name, crt_string_imports[index]) != 0 ||
+            import.module_index != expected_module ||
+            !Process::WinAPI::resolve_import(
+                crt_string_plan.import_modules[expected_module], import,
+                0x140003000ULL, &expected_address) ||
+            bound_address != expected_address)
+        {
+            std::cerr << "STRTEST.EXE import did not bind to its expected Win64 stub\n";
             return 1;
         }
     }
