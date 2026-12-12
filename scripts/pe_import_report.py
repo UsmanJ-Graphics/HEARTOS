@@ -236,8 +236,8 @@ def parse_bytes(data: bytes | bytearray | mmap.mmap) -> dict[str, Any]:
     directory = image.directory(IMAGE_DIRECTORY_ENTRY_IMPORT, "import")
     if directory:
         rva, size = directory
-        if size < 20 or size % 20:
-            raise PEFormatError("import directory size is not a whole descriptor table")
+        if size < 20:
+            raise PEFormatError("import directory is too small for a descriptor")
         table = image.rva_slice(rva, size, "import descriptor table")
         groups: dict[str, dict[str, Any]] = {}
         terminated = False

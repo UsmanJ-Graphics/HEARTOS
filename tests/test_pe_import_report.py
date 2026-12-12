@@ -132,6 +132,34 @@ class PEImportReportTests(unittest.TestCase):
         self.assertEqual(report["imports"][0]["imports"],
                          [{"ordinal": 7}, {"ordinal": 65535}])
 
+    def test_import_directory_may_cover_section_with_trailing_partial_bytes(self):
+        data = build_pe([{
+            "dll": "KERNEL32.dll",
+            "imports": [{"name": "ExitProcess"}],
+        }])
+        # The import directory can describe a containing .idata range, rather
+        # than only the 20-byte descriptor array. It still must contain a full
+        # null descriptor before the bounded range ends.
+        struct.pack_into("<I", data, OPTIONAL_OFFSET + 112 + 8 + 4, 41)
+
+        report = parse_bytes(data)
+
+        self.assertEqual(report["imports"][0]["dll"], "KERNEL32.dll")
+        self.assertEqual(report["imports"][0]["imports"][0]["name"],
+                         "ExitProcess")
+
+    def test_import_directory_partial_tail_does_not_replace_required_terminator(self):
+        data = build_pe([{
+            "dll": "KERNEL32.dll",
+            "imports": [{"name": "ExitProcess"}],
+        }])
+        # Only the first (non-null) descriptor fits completely; the partial
+        # bytes cannot count as a null descriptor.
+        struct.pack_into("<I", data, OPTIONAL_OFFSET + 112 + 8 + 4, 39)
+
+        with self.assertRaisesRegex(PEFormatError, "lacks a null terminator"):
+            parse_bytes(data)
+
     def test_no_import_directory_is_empty_and_delay_directory_is_parsed(self):
         report = parse_bytes(build_pe(delay_directory=(0x1080, 32)))
         self.assertEqual(report["imports"], [])
