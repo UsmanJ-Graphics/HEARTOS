@@ -24,6 +24,9 @@ namespace
     constexpr int32_t EBADF_VALUE = -9;
     constexpr int32_t ENOMEM_VALUE = -12;
     constexpr int32_t EINVAL_VALUE = -22;
+    static_assert(Process::MAX_PROCESS_TLS_SLOTS ==
+                      Scheduler::MAX_THREAD_TLS_SLOTS,
+                  "Process TLS indexes must fit each scheduler TCB");
 
     struct ProcessFileDescriptor
     {
@@ -91,6 +94,7 @@ namespace
         UserAllocation user_allocations[MAX_USER_ALLOCATIONS];
         LocalAtom local_atoms[Process::MAX_LOCAL_ATOMS];
         ProcessSyncObject local_events[Process::MAX_PROCESS_EVENTS];
+        uint64_t allocated_tls_indexes;
     };
 
     static char ascii_lower(char ch)
@@ -389,6 +393,7 @@ namespace
         process->user_entry = 0;
         process->user_stack_top = 0;
         process->wait_claimed = false;
+        process->allocated_tls_indexes = 0;
         process->mailbox.reset();
         for (size_t index = 0; index < MAX_USER_ALLOCATIONS; ++index)
             process->user_allocations[index] = {};
@@ -2436,6 +2441,83 @@ namespace Process
     int32_t try_wait_local_event(uint32_t handle)
     {
         return try_wait_synchronization_object(handle);
+    }
+
+    int32_t allocate_local_tls_index()
+    {
+        if (!process_table_initialized)
+            return ESRCH_VALUE;
+        const uint64_t interrupt_flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(
+            Scheduler::current_process_id());
+        if (!process || process->state == State::Exited ||
+            !process->user_mode || !process->untrusted_application)
+        {
+            restore_interrupts(interrupt_flags);
+            return ESRCH_VALUE;
+        }
+        for (uint32_t index = 0; index < MAX_PROCESS_TLS_SLOTS; ++index)
+        {
+            const uint64_t bit = 1ULL << index;
+            if ((process->allocated_tls_indexes & bit) == 0)
+            {
+                process->allocated_tls_indexes |= bit;
+                restore_interrupts(interrupt_flags);
+                return static_cast<int32_t>(index);
+            }
+        }
+        restore_interrupts(interrupt_flags);
+        return ENOMEM_VALUE;
+    }
+
+    int32_t get_local_tls_value(uint32_t index, uint64_t* value)
+    {
+        if (index >= MAX_PROCESS_TLS_SLOTS || !value)
+            return EINVAL_VALUE;
+        if (!process_table_initialized)
+            return ESRCH_VALUE;
+        const uint64_t interrupt_flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(
+            Scheduler::current_process_id());
+        if (!process || process->state == State::Exited ||
+            !process->user_mode || !process->untrusted_application)
+        {
+            restore_interrupts(interrupt_flags);
+            return ESRCH_VALUE;
+        }
+        if ((process->allocated_tls_indexes & (1ULL << index)) == 0)
+        {
+            restore_interrupts(interrupt_flags);
+            return EINVAL_VALUE;
+        }
+        const bool succeeded = Scheduler::current_tls_value(index, value);
+        restore_interrupts(interrupt_flags);
+        return succeeded ? 0 : ESRCH_VALUE;
+    }
+
+    int32_t set_local_tls_value(uint32_t index, uint64_t value)
+    {
+        if (index >= MAX_PROCESS_TLS_SLOTS)
+            return EINVAL_VALUE;
+        if (!process_table_initialized)
+            return ESRCH_VALUE;
+        const uint64_t interrupt_flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(
+            Scheduler::current_process_id());
+        if (!process || process->state == State::Exited ||
+            !process->user_mode || !process->untrusted_application)
+        {
+            restore_interrupts(interrupt_flags);
+            return ESRCH_VALUE;
+        }
+        if ((process->allocated_tls_indexes & (1ULL << index)) == 0)
+        {
+            restore_interrupts(interrupt_flags);
+            return EINVAL_VALUE;
+        }
+        const bool succeeded = Scheduler::set_current_tls_value(index, value);
+        restore_interrupts(interrupt_flags);
+        return succeeded ? 0 : ESRCH_VALUE;
     }
 
     bool self_test()

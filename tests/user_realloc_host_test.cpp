@@ -226,6 +226,14 @@ namespace Cpu
 namespace Scheduler
 {
     uint64_t current_process_id() { return g_current_pid; }
+    uint64_t current_thread_id() { return 1; }
+    bool current_tls_value(uint32_t, uint64_t* value)
+    {
+        if (value) *value = 0;
+        return value != nullptr;
+    }
+    bool set_current_tls_value(uint32_t, uint64_t) { return true; }
+    void clear_current_tls_values() {}
     bool create_kernel_thread(ThreadEntry, void*, uint64_t* tid, bool)
     {
         if (tid) *tid = ++g_next_tid;

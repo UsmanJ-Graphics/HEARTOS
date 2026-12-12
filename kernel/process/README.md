@@ -142,8 +142,9 @@ paging, ring-3 privilege separation, and AHCI hardware reads still require UEFI
 QEMU execution, and larger targets such as `baap programming.exe` or general
 desktop Windows applications remain blocked by unsupported Win32/CRT APIs among
 its 145 imports, missing
-dynamic DLLs, CRT/thread/TLS/SEH gaps, and missing OS subsystems (even though
-145 total imports now fit inside `MAX_IMPORTS = 256`).
+dynamic DLLs, CRT/thread/TLS-runtime/SEH gaps, and missing OS subsystems (even
+though 145 total imports now fit inside `MAX_IMPORTS = 256`); the bounded TLS
+API subset below does not provide static PE TLS or thread creation.
 
 The current shim resolves its supported exports from `KERNEL32.dll`,
 `KERNELBASE.dll`, and `api-ms-win-core-*` API-set contracts (plus minimal
@@ -159,8 +160,10 @@ supported-export list below. It supports `ExitProcess`, `GetStdHandle`,
 `GetTickCount64`, `GetTickCount`, `QueryPerformanceCounter`,
 `QueryPerformanceFrequency`, `GetFileType`, `GetCurrentProcessId`,
 `GetCurrentProcess`, `GetCurrentThreadId`, `Sleep`, `GetFileSize`,
-`SetLastError`, `CloseHandle`, `AddAtomA`, `FindAtomA`, `GetAtomNameA`, and CRT primitives `memcpy`, `memmove`, `memset`,
-`memcmp`, `strlen`, `strcmp`, `strcpy`, `malloc`, `calloc`, `realloc`, and `free`.
+`SetLastError`, `CloseHandle`, `AddAtomA`, `FindAtomA`, `GetAtomNameA`,
+`TlsAlloc`, `TlsGetValue`, `TlsSetValue`, and CRT primitives `memcpy`,
+`memmove`, `memset`, `memcmp`, `strlen`, `strcmp`, `strcpy`, `malloc`,
+`calloc`, `realloc`, and `free`.
 The bounded CRT `calloc(count, size)` stub rejects zero count/size and
 unsigned multiplication overflow before calling the existing per-process
 user-memory allocator; `malloc` and `calloc` record exact requested byte sizes
@@ -252,6 +255,18 @@ running application; it does not allocate a handle or require a syscall.
 `GetCurrentThreadId` returns the scheduler's current thread ID as a Windows
 `DWORD`. Thread IDs are nonzero and remain stable for the lifetime of the
 thread.
+`TlsAlloc`, `TlsGetValue`, and `TlsSetValue` provide 64 bounded indexes per
+untrusted process. Index allocation is process-private; values are stored in
+the current scheduler thread's TCB, start at zero for each new/reused thread,
+and are cleared on thread exit. Indexes are cleared when the process slot is
+reaped. `TlsGetValue` clears the current thread's last-error value on every
+valid read, including a stored null; invalid indexes return null/false with
+`ERROR_INVALID_PARAMETER` (`87`), and allocation exhaustion maps to
+`ERROR_NOT_ENOUGH_MEMORY` (`8`). Values are opaque and are never dereferenced.
+`TlsFree`, PE static-TLS directory processing, TLS callbacks, user-mode thread
+creation, cross-process TLS sharing, and SMP synchronization are not
+implemented. This is per-scheduler-thread storage, not a production-grade
+multithreading runtime.
 `AddAtomA`, `FindAtomA`, and `GetAtomNameA` bridge to syscalls 51-53 (`ADD_ATOM`,
 `FIND_ATOM`, `GET_ATOM_NAME`) backed by each user process's private 32-entry
 local string atom table (`0xC000..0xC01F`, max 255-byte names, cleared on
@@ -301,11 +316,19 @@ as `WaitForSingleObject`; no object-table lock is held while yielding or
 halting. Abandoned-mutex behavior remains unsupported. These APIs cannot
 provide production-grade multithreading without user-mode thread creation and
 cross-process handle sharing.
-`make test-local-atom` exercises the real process synchronization table on
-simulated RAM;
-`make test-winapi-compat` checks import binding, fixed code offsets, syscall
-numbers, and generated branch targets. Neither host test runs the syscall
-dispatcher or proves QEMU behavior.
+The deterministic `TLSTEST.EXE` fixture is a separate 4096-byte PE because
+`ATOMTEST.EXE` already fills the VFS file limit. It imports the three TLS
+exports through generated Win64 stubs and checks allocation, opaque value
+round-trips, successful-null last-error clearing, invalid-index errors, and
+index exhaustion. Host and Unicorn checks do not prove QEMU execution; run
+`hrun TLSTEST.EXE` on the Linux/QEMU test disk to verify it at runtime.
+`make test-local-atom` exercises the real process synchronization table and
+process/thread TLS separation on simulated RAM. `tests/test_memtest_fixture.py`
+executes the generated stubs under Unicorn when that optional dependency is
+available; `make test-winapi-compat`, `make test-elf64-disk`, and
+`make test-reproducible-fixtures` check stub layout, PE import binding, and
+fixture reproducibility. These host checks do not run the syscall dispatcher
+or prove QEMU behavior.
 `Sleep` rounds requested milliseconds up to the next 100 Hz PIT tick and
 sleeps in the kernel until that interval elapses. The timer resolution is
 10 ms; `Sleep(0)` yields to another runnable thread without waiting. The

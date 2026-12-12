@@ -1006,6 +1006,8 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                     "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0REALLOC.EXE\0";
                                 const char expected_atom_names[] =
                                     "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0REALLOC.EXE\0ATOMTEST.EXE\0";
+                                const char expected_tls_names[] =
+                                    "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0REALLOC.EXE\0ATOMTEST.EXE\0TLSTEST.EXE\0";
                                 const int64_t listed_bytes = VFS::list_root(
                                     listed_names, sizeof(listed_names));
                                 const char* const expected_options[] = {
@@ -1019,7 +1021,8 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                     expected_badptr_names,
                                     expected_lowbase_names,
                                     expected_realloc_names,
-                                    expected_atom_names
+                                    expected_atom_names,
+                                    expected_tls_names
                                 };
                                 const size_t expected_lengths[] = {
                                     sizeof(expected_base_names) - 1,
@@ -1032,13 +1035,14 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                     sizeof(expected_badptr_names) - 1,
                                     sizeof(expected_lowbase_names) - 1,
                                     sizeof(expected_realloc_names) - 1,
-                                    sizeof(expected_atom_names) - 1
+                                    sizeof(expected_atom_names) - 1,
+                                    sizeof(expected_tls_names) - 1
                                 };
                                 const char persisted_config_name[] =
                                     "HSHELL.CFG";
                                 bool listing_test_passed = false;
                                 for (size_t option = 0;
-                                     option < 11 && !listing_test_passed;
+                                     option < 12 && !listing_test_passed;
                                      ++option)
                                 {
                                     const size_t expected_length =

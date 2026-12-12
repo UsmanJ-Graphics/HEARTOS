@@ -1057,6 +1057,208 @@ def build_atom_suite(output_path: pathlib.Path) -> None:
     print(f"Created {output_path} ({len(output)} bytes).")
 
 
+def build_tls_suite(output_path: pathlib.Path) -> None:
+    """Build a deterministic 4096-byte PE fixture testing process-private TLS."""
+    output = bytearray(0x1000)
+    pe = 0x80
+    optional = pe + 24
+    section_table = optional + 0xF0
+
+    output[:2] = b"MZ"
+    struct.pack_into("<I", output, 0x3C, pe)
+    struct.pack_into("<I", output, pe, 0x00004550)
+    struct.pack_into("<HHIIIHH", output, pe + 4,
+                     0x8664, 2, 0, 0, 0, 0xF0, 0x0022)
+    struct.pack_into("<H", output, optional, 0x20B)
+    output[optional + 2] = 14
+    struct.pack_into("<I", output, optional + 4, 0x800)
+    struct.pack_into("<I", output, optional + 16, 0x1000)
+    struct.pack_into("<I", output, optional + 20, 0x1000)
+    struct.pack_into("<Q", output, optional + 24, 0x140000000)
+    struct.pack_into("<II", output, optional + 32, 0x1000, 0x200)
+    struct.pack_into("<HH", output, optional + 40, 6, 0)
+    struct.pack_into("<HH", output, optional + 48, 6, 0)
+    struct.pack_into("<I", output, optional + 56, 0x3000)
+    struct.pack_into("<I", output, optional + 60, 0x200)
+    struct.pack_into("<H", output, optional + 68, 3)
+    struct.pack_into("<I", output, optional + 108, 16)
+    struct.pack_into("<II", output, optional + 112 + 8, 0x2000, 40)
+
+    def section(offset: int, name: bytes, virtual_size: int, rva: int,
+                raw_size: int, raw_offset: int, flags: int) -> None:
+        output[offset:offset + len(name)] = name
+        struct.pack_into("<IIII", output, offset + 8,
+                         virtual_size, rva, raw_size, raw_offset)
+        struct.pack_into("<I", output, offset + 36, flags)
+
+    section(section_table, b".text", 0x800, 0x1000, 0x800, 0x200, 0x60000020)
+    section(section_table + 40, b".idata", 0x600, 0x2000, 0x600, 0xA00, 0xC0000040)
+
+    code = bytearray()
+    iat_calls = {}
+    leas = []
+    failures = []
+
+    def emit(data: bytes) -> int:
+        at = len(code)
+        code.extend(data)
+        return at
+
+    def call_import(name: str) -> None:
+        at = emit(b"\xFF\x15\x00\x00\x00\x00")
+        iat_calls.setdefault(name, []).append(at)
+
+    def fail_jcc(opcode: int, code_val: int) -> None:
+        failures.append((emit(bytes((0x0F, opcode, 0, 0, 0, 0))),
+                         code_val))
+
+    def lea_rdx(label: str) -> None:
+        leas.append((emit(b"\x48\x8D\x15\x00\x00\x00\x00"), label))
+
+    emit(b"\x41\x54\x48\x83\xEC\x30")  # preserve r12; reserve Win64 call space
+
+    # Allocate index zero, store/read an opaque noncanonical pointer value.
+    call_import("TlsAlloc")
+    emit(b"\x83\xF8\x00")
+    fail_jcc(0x85, 1)
+    emit(b"\xB9\x00\x00\x00\x00\xBA\x34\x12\x00\x00")
+    call_import("TlsSetValue")
+    emit(b"\x83\xF8\x01")
+    fail_jcc(0x85, 2)
+    emit(b"\xB9\x00\x00\x00\x00")
+    call_import("TlsGetValue")
+    emit(b"\x3D\x34\x12\x00\x00")
+    fail_jcc(0x85, 3)
+    call_import("GetLastError")
+    emit(b"\x85\xC0")
+    fail_jcc(0x85, 4)
+
+    # A successful null-valued read also clears last-error.
+    emit(b"\xB9\x4D\x00\x00\x00")
+    call_import("SetLastError")
+    emit(b"\x31\xD2\x31\xC9")
+    call_import("TlsSetValue")
+    emit(b"\x83\xF8\x01")
+    fail_jcc(0x85, 5)
+    emit(b"\xB9\x00\x00\x00\x00")
+    call_import("TlsGetValue")
+    emit(b"\x85\xC0")
+    fail_jcc(0x85, 6)
+    call_import("GetLastError")
+    emit(b"\x85\xC0")
+    fail_jcc(0x85, 7)
+
+    # Invalid indexes fail with ERROR_INVALID_PARAMETER for both operations.
+    emit(b"\xB9\x40\x00\x00\x00")
+    call_import("TlsGetValue")
+    emit(b"\x85\xC0")
+    fail_jcc(0x85, 8)
+    call_import("GetLastError")
+    emit(b"\x83\xF8\x57")
+    fail_jcc(0x85, 9)
+    emit(b"\xB9\x40\x00\x00\x00\xBA\x34\x12\x00\x00")
+    call_import("TlsSetValue")
+    emit(b"\x85\xC0")
+    fail_jcc(0x85, 10)
+    call_import("GetLastError")
+    emit(b"\x83\xF8\x57")
+    fail_jcc(0x85, 11)
+
+    # The first index is already allocated; allocate all remaining slots.
+    emit(b"\x41\xBC\x3F\x00\x00\x00")  # mov r12d, 63
+    loop_start = len(code)
+    call_import("TlsAlloc")
+    emit(b"\x83\xF8\xFF")
+    fail_jcc(0x84, 12)
+    emit(b"\x41\xFF\xCC")  # dec r12d
+    loop_branch = emit(b"\x75\x00")
+    code[loop_branch + 1] = (loop_start - (loop_branch + 2)) & 0xFF
+    call_import("TlsAlloc")
+    emit(b"\x83\xF8\xFF")
+    fail_jcc(0x85, 13)
+    call_import("GetLastError")
+    emit(b"\x83\xF8\x08")
+    fail_jcc(0x85, 14)
+
+    # Print the success marker and return zero to the PE loader.
+    emit(b"\xB9\xF5\xFF\xFF\xFF")
+    call_import("GetStdHandle")
+    emit(b"\x48\x89\xC1")
+    lea_rdx("message")
+    message = b"Win32 process-private TLS APIs passed.\r\n"
+    emit(b"\x41\xB8" + struct.pack("<I", len(message)))
+    emit(b"\x4C\x8D\x4C\x24\x28")
+    emit(b"\x48\xC7\x44\x24\x20\x00\x00\x00\x00")
+    call_import("WriteFile")
+    emit(b"\x85\xC0")
+    fail_jcc(0x84, 15)
+    emit(b"\x31\xC9")
+    call_import("ExitProcess")
+    emit(b"\x0F\x0B")
+
+    for jcc_at, code_val in failures:
+        stub_at = len(code)
+        emit(b"\xB9" + struct.pack("<I", code_val))
+        call_import("ExitProcess")
+        emit(b"\x0F\x0B")
+        struct.pack_into("<i", code, jcc_at + 2, stub_at - (jcc_at + 6))
+
+    if len(code) > 0x800:
+        raise SystemExit(f"TLSTEST.EXE .text exceeds 0x800 ({len(code)})")
+
+    names = ("ExitProcess", "GetStdHandle", "WriteFile", "GetLastError",
+             "SetLastError", "TlsAlloc", "TlsGetValue", "TlsSetValue")
+    ilt_rva = 0x2040
+    iat_rva = 0x20A0
+    module_rva = 0x2100
+    name_cursor = 0x2120
+    name_rvas = {}
+    iat_rvas = {}
+    for index, name in enumerate(names):
+        iat_rvas[name] = iat_rva + index * 8
+        name_rvas[name] = name_cursor
+        name_cursor += 2 + len(name) + 1
+
+    extra_base_rva = (name_cursor + 7) & ~7
+    message_rva = extra_base_rva
+    extra_data = message + b"\0"
+    if extra_base_rva + len(extra_data) > 0x2600:
+        raise SystemExit("TLSTEST.EXE .idata exceeds 0x600")
+
+    for lea, label in leas:
+        target_rva = message_rva if label == "message" else 0
+        struct.pack_into("<i", code, lea + 3,
+                         target_rva - (0x1000 + lea + 7))
+    for name, insns in iat_calls.items():
+        for insn in insns:
+            struct.pack_into("<i", code, insn + 2,
+                             iat_rvas[name] - (0x1000 + insn + 6))
+
+    output[0x200:0x200 + len(code)] = code
+    idata_file = 0xA00
+    struct.pack_into("<IIIII", output, idata_file,
+                     ilt_rva, 0, 0, module_rva, iat_rva)
+    mod_off = idata_file + module_rva - 0x2000
+    module = b"KERNELBASE.dll\0"
+    output[mod_off:mod_off + len(module)] = module
+    for index, name in enumerate(names):
+        struct.pack_into("<Q", output,
+                         idata_file + ilt_rva - 0x2000 + index * 8,
+                         name_rvas[name])
+        struct.pack_into("<Q", output,
+                         idata_file + iat_rva - 0x2000 + index * 8,
+                         name_rvas[name])
+    for name, name_rva in name_rvas.items():
+        off = idata_file + name_rva - 0x2000
+        struct.pack_into("<H", output, off, 0)
+        output[off + 2:off + 2 + len(name) + 1] = name.encode("ascii") + b"\0"
+    output[idata_file + extra_base_rva - 0x2000:
+           idata_file + extra_base_rva - 0x2000 + len(extra_data)] = extra_data
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_bytes(output)
+    print(f"Created {output_path} ({len(output)} bytes).")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", metavar="OUTPUT.EXE")
@@ -1077,6 +1279,9 @@ def main() -> None:
     parser.add_argument("--atom-suite", action="store_true",
                         help="build a 4096-byte PE fixture exercising local "
                              "atoms, events, mutexes, and semaphores")
+    parser.add_argument("--tls-suite", action="store_true",
+                        help="build a 4096-byte PE fixture exercising bounded "
+                             "process-private TLS APIs")
     args = parser.parse_args()
     if args.error_suite:
         build_error_suite(pathlib.Path(args.output))
@@ -1086,6 +1291,9 @@ def main() -> None:
         return
     if args.atom_suite:
         build_atom_suite(pathlib.Path(args.output))
+        return
+    if args.tls_suite:
+        build_tls_suite(pathlib.Path(args.output))
         return
     expected_command_line = args.expect_command_line
     if expected_command_line is not None:

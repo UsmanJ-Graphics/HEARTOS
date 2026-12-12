@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <array>
 #include <map>
 #include <string>
 #include <vector>
@@ -63,6 +64,9 @@ namespace
     uint64_t g_next_tid = 1;
     uint64_t g_current_tid = 11;
     std::map<uint64_t, uint64_t> g_thread_to_pid;
+    std::map<uint64_t, uint64_t> g_process_to_tid;
+    std::map<uint64_t, std::array<uint64_t,
+        Scheduler::MAX_THREAD_TLS_SLOTS>> g_thread_tls_values;
     HeartOSBootInfo boot{};
 
     struct KernelTables
@@ -150,12 +154,14 @@ namespace
     void switch_to(const UserProc& p)
     {
         g_current_pid = p.pid;
+        g_current_tid = g_process_to_tid[p.pid];
         CHECK(V::activate_address_space(&p.space));
     }
 
     void switch_to_kernel(const KernelTables& kt)
     {
         g_current_pid = 0;
+        g_current_tid = 0;
         V::AddressSpace k{kt.root};
         CHECK(V::activate_address_space(&k));
     }
@@ -194,8 +200,28 @@ namespace Scheduler
     {
         const uint64_t id = ++g_next_tid;
         g_thread_to_pid[id] = process_id;
+        g_process_to_tid[process_id] = id;
+        g_thread_tls_values[id] = {};
         if (tid) *tid = id;
         return true;
+    }
+    bool current_tls_value(uint32_t index, uint64_t* value)
+    {
+        if (index >= MAX_THREAD_TLS_SLOTS || !value)
+            return false;
+        *value = g_thread_tls_values[g_current_tid][index];
+        return true;
+    }
+    bool set_current_tls_value(uint32_t index, uint64_t value)
+    {
+        if (index >= MAX_THREAD_TLS_SLOTS)
+            return false;
+        g_thread_tls_values[g_current_tid][index] = value;
+        return true;
+    }
+    void clear_current_tls_values()
+    {
+        g_thread_tls_values[g_current_tid] = {};
     }
     bool get_thread_state(uint64_t, ThreadState* state, uint64_t* process_id)
     {
@@ -230,6 +256,36 @@ int main()
     UserProc p1 = spawn_user_proc(Process::UserProcessKind::Application);
     UserProc p2 = spawn_user_proc(Process::UserProcessKind::Application);
     switch_to(p1);
+
+    // TLS indexes belong to a process, while values belong to the current
+    // scheduler thread. New thread IDs start with zeroed values.
+    const int32_t tls_index = Process::allocate_local_tls_index();
+    CHECK(tls_index == 0);
+    uint64_t tls_value = UINT64_MAX;
+    CHECK(Process::get_local_tls_value(0, &tls_value) == 0 && tls_value == 0);
+    CHECK(Process::set_local_tls_value(0, 0x1234567887654321ULL) == 0);
+    CHECK(Process::get_local_tls_value(0, &tls_value) == 0 &&
+          tls_value == 0x1234567887654321ULL);
+    const uint64_t p1_thread_id = g_current_tid;
+    g_current_tid = p1_thread_id + 1000;
+    CHECK(Process::get_local_tls_value(0, &tls_value) == 0 && tls_value == 0);
+    CHECK(Process::set_local_tls_value(0, 0xABCDEFULL) == 0);
+    g_current_tid = p1_thread_id;
+    CHECK(Process::get_local_tls_value(0, &tls_value) == 0 &&
+          tls_value == 0x1234567887654321ULL);
+    g_current_tid = p1_thread_id + 1000;
+    Scheduler::clear_current_tls_values();
+    CHECK(Process::get_local_tls_value(0, &tls_value) == 0 && tls_value == 0);
+    g_current_tid = p1_thread_id;
+    CHECK(Process::get_local_tls_value(Process::MAX_PROCESS_TLS_SLOTS,
+                                       &tls_value) == -22);
+    CHECK(Process::get_local_tls_value(0, nullptr) == -22);
+    CHECK(Process::set_local_tls_value(Process::MAX_PROCESS_TLS_SLOTS, 1) ==
+          -22);
+    for (size_t index = 1; index < Process::MAX_PROCESS_TLS_SLOTS; ++index)
+        CHECK(Process::allocate_local_tls_index() ==
+              static_cast<int32_t>(index));
+    CHECK(Process::allocate_local_tls_index() == -12);
 
     // 1. Add, find, and retrieve local atom; verify ASCII case-insensitivity and
     // preservation of first-added casing.
@@ -502,6 +558,9 @@ int main()
     // 7. Per-process isolation: Process 2 cannot see Process 1's atoms/events.
     // at 0xC000 independently.
     switch_to(p2);
+    CHECK(Process::allocate_local_tls_index() == 0);
+    CHECK(Process::get_local_tls_value(0, &tls_value) == 0 && tls_value == 0);
+    CHECK(Process::set_local_tls_value(0, 0xFEDCBAULL) == 0);
     CHECK(Process::find_local_atom("HeartAtom") == -2);
     CHECK(Process::set_local_event(Process::FIRST_EVENT_HANDLE) == -9);
     CHECK(Process::get_local_atom_name(static_cast<uint16_t>(a1), out,
@@ -515,6 +574,12 @@ int main()
     CHECK(p2_event == static_cast<int32_t>(Process::FIRST_EVENT_HANDLE));
     CHECK(Process::set_local_event(static_cast<uint32_t>(p2_event)) == 0);
 
+    switch_to(p1);
+    CHECK(Process::get_local_tls_value(0, &tls_value) == 0 &&
+          tls_value == 0x1234567887654321ULL);
+    switch_to(p2);
+    CHECK(Process::get_local_tls_value(0, &tls_value) == 0 &&
+          tls_value == 0xFEDCBAULL);
     switch_to(p1);
     CHECK(Process::find_local_atom("Proc2Atom") == -2);
     CHECK(Process::find_local_atom("HeartAtom") == a1);
@@ -533,6 +598,7 @@ int main()
 
     UserProc p3 = spawn_user_proc(Process::UserProcessKind::Application);
     switch_to(p3);
+    CHECK(Process::allocate_local_tls_index() == 0);
     CHECK(Process::find_local_atom("HeartAtom") == -2);
     CHECK(Process::find_local_atom("AtomEntry_2") == -2);
     CHECK(Process::get_local_atom_name(static_cast<uint16_t>(a1), out,

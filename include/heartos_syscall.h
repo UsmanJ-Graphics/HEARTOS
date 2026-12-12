@@ -79,6 +79,10 @@
 #define HEARTOS_SYSCALL_RELEASE_SEMAPHORE 61
 /* WAIT_MULTIPLE_OBJECTS(count, HANDLE-array, wait-all, timeout-ms). */
 #define HEARTOS_SYSCALL_WAIT_MULTIPLE_OBJECTS 62
+/* Bounded process-private Win64 TLS index allocation and current-thread values. */
+#define HEARTOS_SYSCALL_TLS_ALLOC 63
+#define HEARTOS_SYSCALL_TLS_GET_VALUE 64
+#define HEARTOS_SYSCALL_TLS_SET_VALUE 65
 /* SEEK_FILE_EX extended mode marker in R8; safely reads offset at RSI and
    optionally writes the resulting int64_t position at RBX. */
 #define HEARTOS_SYSCALL_SEEK_FILE_EX_POINTER_MODE 0x53465058u

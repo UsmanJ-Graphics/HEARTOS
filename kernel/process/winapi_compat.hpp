@@ -74,6 +74,9 @@ namespace WinAPI
     constexpr uint32_t CRT_CALLOC_OFFSET = 0xF80;
     constexpr uint32_t CRT_REALLOC_OFFSET = 0xFA0;
     constexpr uint32_t RETURN_TO_EXIT_OFFSET = 0x150;
+    constexpr uint32_t TLS_ALLOC_OFFSET = 0x128;
+    constexpr uint32_t TLS_GET_VALUE_OFFSET = 0x137;
+    constexpr uint32_t TLS_SET_VALUE_OFFSET = 0x141;
 
     enum class Error : uint8_t
     {

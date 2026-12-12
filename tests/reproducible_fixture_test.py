@@ -21,6 +21,7 @@ FIXTURE_SCRIPTS = (
     ("build_lowbase_pe64.py", "LOWBASE.EXE", ()),
     ("build_memory_api_pe64.py", "REALLOC.EXE", ("--realloc-suite",)),
     ("build_memory_api_pe64.py", "ATOMTEST.EXE", ("--atom-suite",)),
+    ("build_memory_api_pe64.py", "TLSTEST.EXE", ("--tls-suite",)),
 )
 
 
@@ -45,6 +46,7 @@ def build_fixture_set(directory):
         "LOWBASE.EXE": directory / "LOWBASE.EXE",
         "REALLOC.EXE": directory / "REALLOC.EXE",
         "ATOMTEST.EXE": directory / "ATOMTEST.EXE",
+        "TLSTEST.EXE": directory / "TLSTEST.EXE",
     }
     for script, name, extra_args in FIXTURE_SCRIPTS:
         subprocess.run(
@@ -71,6 +73,7 @@ def build_fixture_set(directory):
             str(outputs["LOWBASE.EXE"]),
             str(outputs["REALLOC.EXE"]),
             str(outputs["ATOMTEST.EXE"]),
+            str(outputs["TLSTEST.EXE"]),
         ],
         cwd=ROOT,
         check=True,
@@ -112,6 +115,48 @@ def memory_fixture_import_calls(path: pathlib.Path):
     return len(calls) >= 40
 
 
+def tls_fixture_import_contract(path: pathlib.Path):
+    image = path.read_bytes()
+    if len(image) > 4096 or b"Win32 process-private TLS APIs passed.\r\n" not in image:
+        return False
+    pe_off = struct.unpack_from("<I", image, 0x3C)[0]
+    optional = pe_off + 24
+    import_rva = struct.unpack_from("<I", image, optional + 112 + 8)[0]
+    names = set()
+    expected_targets = set()
+    descriptor = 0
+    while True:
+        desc_off = 0xA00 + import_rva - 0x2000 + descriptor * 20
+        ilt, _, _, _, iat = struct.unpack_from("<IIIII", image, desc_off)
+        if not any((ilt, iat)):
+            break
+        index = 0
+        while True:
+            thunk = struct.unpack_from(
+                "<Q", image, 0xA00 + ilt - 0x2000 + index * 8)[0]
+            if not thunk:
+                break
+            name_off = 0xA00 + thunk - 0x2000 + 2
+            names.add(image[name_off:image.index(b"\0", name_off)].decode())
+            expected_targets.add(iat + index * 8)
+            index += 1
+        descriptor += 1
+    text = image[0x200:0xA00]
+    call_targets = []
+    for offset in range(len(text) - 5):
+        if text[offset:offset + 2] != b"\xFF\x15":
+            continue
+        displacement = struct.unpack_from("<i", text, offset + 2)[0]
+        target = 0x1000 + offset + 6 + displacement
+        if target not in expected_targets:
+            return False
+        call_targets.append(target)
+    return names == {
+        "ExitProcess", "GetStdHandle", "WriteFile", "GetLastError",
+        "SetLastError", "TlsAlloc", "TlsGetValue", "TlsSetValue",
+    } and len(call_targets) >= 20
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="heartos-repro-") as temporary:
         root = pathlib.Path(temporary)
@@ -120,6 +165,9 @@ def main() -> int:
 
         if not memory_fixture_import_calls(first["MEMTEST.EXE"]):
             print("FAIL: MEMTEST.EXE has an unpatched or unexpected import call")
+            return 1
+        if not tls_fixture_import_contract(first["TLSTEST.EXE"]):
+            print("FAIL: TLSTEST.EXE imports or calls are incomplete")
             return 1
 
         for name in first:

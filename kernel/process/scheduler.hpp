@@ -7,6 +7,7 @@ namespace Scheduler
 {
     constexpr size_t MAX_READY_THREADS = 32;
     constexpr size_t MAX_KERNEL_THREADS = MAX_READY_THREADS - 1;
+    constexpr size_t MAX_THREAD_TLS_SLOTS = 64;
 
     enum class ThreadState : uint8_t
     {
@@ -57,6 +58,7 @@ namespace Scheduler
         uint64_t id;
         uint64_t process_id;
         uint32_t last_error;
+        uint64_t tls_values[MAX_THREAD_TLS_SLOTS];
         ThreadState state;
         WaitKind wait_kind;
         int32_t exit_code;
@@ -101,6 +103,9 @@ namespace Scheduler
     uint64_t current_thread_id();
     uint32_t current_last_error();
     void set_current_last_error(uint32_t error);
+    bool current_tls_value(uint32_t index, uint64_t* value);
+    bool set_current_tls_value(uint32_t index, uint64_t value);
+    void clear_current_tls_values();
     /* True only while the bootstrap scheduler context is waiting in HLT. */
     bool is_idle();
     bool get_thread_state(uint64_t thread_id, ThreadState* state,

@@ -213,6 +213,19 @@ stub to `WAIT_FAILED` with last-error set. Zero, finite, and `INFINITE` waits
 use the same 100 Hz PIT timeout behavior as `WAIT_SINGLE_OBJECT`. Duplicate
 handles fail with `EINVAL`; abandoned mutexes, user-mode thread creation, and
 cross-process handle sharing remain unsupported.
+`TLS_ALLOC` (63) allocates the next free index in the current untrusted
+process's 64-slot TLS bitmap and returns the index, or `-ENOMEM` when full.
+`TLS_GET_VALUE` (64) takes an index in `RDI` and returns the opaque 64-bit
+value for the current scheduler thread; a new thread starts with zero values.
+Every valid read sets thread-local last-error to zero, including a stored null.
+An unallocated/out-of-range index returns null and sets error 87.
+`TLS_SET_VALUE` (65) takes the index and opaque value in `RDI`/`RSI`, does not
+dereference that value, and returns one on success or zero with error 87 for an
+invalid index. The index bitmap is process-private and reclaimed at process
+teardown; values are kept in and cleared with each scheduler TCB. The
+interrupt-disabled metadata protection is single-CPU only. `TlsFree`, PE
+static-TLS directories/callbacks, user-mode thread creation, cross-process
+sharing, and SMP safety are not provided.
 `GET_PATH_KIND` (number `41`) takes a bounded NUL-terminated absolute VFS path
 in `RDI` and returns `1` for an existing file or `2` for an existing
 directory. Missing or invalid paths return a negative errno-style result.

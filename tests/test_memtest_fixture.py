@@ -70,10 +70,12 @@ SYS_CREATE_EVENT, SYS_SET_EVENT, SYS_RESET_EVENT, SYS_WAIT_EVENT = 54, 55, 56, 5
 SYS_CREATE_MUTEX, SYS_RELEASE_MUTEX = 58, 59
 SYS_CREATE_SEMAPHORE, SYS_RELEASE_SEMAPHORE = 60, 61
 SYS_WAIT_MULTIPLE_OBJECTS = 62
+SYS_TLS_ALLOC, SYS_TLS_GET_VALUE, SYS_TLS_SET_VALUE = 63, 64, 65
 MAX_LOCAL_ATOMS = 32
 MAX_LOCAL_ATOM_NAME_LENGTH = 255
 FIRST_LOCAL_ATOM = 0xC000
 MAX_LOCAL_OBJECTS = 16
+MAX_TLS_SLOTS = 64
 MAX_FILE_IO_LENGTH = 256
 HELLO_TXT = b"HeartOS disk-backed FAT32 read works.\r\n" * 16
 
@@ -96,6 +98,8 @@ class GuestKernel:
         self.atoms = []                 # ordered list of up to MAX_LOCAL_ATOMS names
         self.events = {}                # bounded per-process local event handles
         self.next_event = 0x100
+        self.allocated_tls = set()
+        self.tls_values = {}             # thread ID -> index -> opaque value
 
     def _cstr_bounded(self, addr, limit):
         if not addr:
@@ -228,6 +232,28 @@ class GuestKernel:
         elif rax == SYS_SET_LAST_ERROR:
             self.last_error = a1 & 0xFFFFFFFF
             ret = 0
+        elif rax == SYS_TLS_ALLOC:
+            index = next((candidate for candidate in range(MAX_TLS_SLOTS)
+                          if candidate not in self.allocated_tls), None)
+            if index is None:
+                ret = neg(-12)
+            else:
+                self.allocated_tls.add(index)
+                ret = index
+        elif rax == SYS_TLS_GET_VALUE:
+            if a1 >= MAX_TLS_SLOTS or a1 not in self.allocated_tls:
+                self.last_error = 87
+                ret = 0
+            else:
+                self.last_error = 0
+                ret = self.tls_values.get(self.thread_id, {}).get(a1, 0)
+        elif rax == SYS_TLS_SET_VALUE:
+            if a1 >= MAX_TLS_SLOTS or a1 not in self.allocated_tls:
+                self.last_error = 87
+                ret = 0
+            else:
+                self.tls_values.setdefault(self.thread_id, {})[a1] = a2
+                ret = 1
         elif rax == SYS_QUERY_PERFORMANCE:
             if a2 > 1:
                 ret = neg(EINVAL)
@@ -686,6 +712,9 @@ class Env:
         by_name["ReleaseMutex"] = "ReleaseMutex"
         by_name["CreateSemaphoreA"] = "CreateSemaphoreA"
         by_name["ReleaseSemaphore"] = "ReleaseSemaphore"
+        by_name["TlsAlloc"] = "TlsAlloc"
+        by_name["TlsGetValue"] = "TlsGetValue"
+        by_name["TlsSetValue"] = "TlsSetValue"
         by_name["CloseHandle"] = "CloseHandle"
         for iat_rva, name in _imports(pe):
             uc.mem_write(IMAGE_BASE + iat_rva, struct.pack("<Q", STUB_PAGE + offsets[by_name[name]]))
@@ -1691,6 +1720,14 @@ class MemtestAndStubTests(unittest.TestCase):
                         "CreateMutexA", "ReleaseMutex", "CreateSemaphoreA",
                         "ReleaseSemaphore"))
 
+        tls_index = e.call_stub("TlsAlloc")[0]
+        self.assertEqual(tls_index, 0)
+        self.assertEqual(e.call_stub("TlsSetValue", rcx=tls_index,
+                                     rdx=0x1234567887654321)[0], 1)
+        self.assertEqual(e.call_stub("TlsGetValue", rcx=tls_index)[0],
+                         0x1234567887654321)
+        covered.update(("TlsAlloc", "TlsGetValue", "TlsSetValue"))
+
         # Verify ExitProcess forwards 32-bit exit code even with dirty upper RAX.
         e_exit = Env(self.pe, self.stubs, self.off, command_line_page=self.command_line_page)
         e_exit.call_stub("ExitProcess", rcx=0xDEAD00000000004D)
@@ -1890,6 +1927,34 @@ class MemtestAndStubTests(unittest.TestCase):
         self.assertEqual(syscall_calls[SYS_WAIT_MULTIPLE_OBJECTS][0][0], 1)
         self.assertNotEqual(syscall_calls[SYS_WAIT_MULTIPLE_OBJECTS][0][1], 0)
 
+    def test_tls_suite_pe_fixture_exits_zero(self):
+        out = self.tmp / "TLSTEST.EXE"
+        subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "build_memory_api_pe64.py"),
+             str(out), "--tls-suite"],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+        pe = out.read_bytes()
+        self.assertEqual(len(pe), 4096)
+        imports = [name for _, name in _imports(pe)]
+        for name in ("TlsAlloc", "TlsGetValue", "TlsSetValue"):
+            self.assertIn(name, imports)
+        e = self.env(pe)
+        self.assertEqual(e.run_program(), ("exit", 0))
+        self.assertEqual(
+            bytes(e.k.out),
+            b"Win32 process-private TLS APIs passed.\r\n")
+        self.assertEqual(len([
+            args for number, args in e.k.syscalls if number == SYS_TLS_ALLOC]),
+            MAX_TLS_SLOTS + 1)
+        self.assertTrue(any(number == SYS_TLS_GET_VALUE and
+                            args[0] == MAX_TLS_SLOTS
+                            for number, args in e.k.syscalls))
+        self.assertTrue(any(number == SYS_TLS_SET_VALUE and
+                            args[:2] == (MAX_TLS_SLOTS, 0x1234)
+                            for number, args in e.k.syscalls))
+
     def test_local_event_stub_semantics_and_last_error(self):
         e = self.env()
         e.call_stub("SetLastError", rcx=0xCAFE0001)
@@ -1953,6 +2018,50 @@ class MemtestAndStubTests(unittest.TestCase):
         self.assertEqual(e.call_stub("ReleaseSemaphore",
                                      rcx=sem, rdx=3, r8=0)[0], 0)
         self.assertEqual(e.k.last_error, 87)
+
+    def test_tls_stub_semantics_thread_values_and_errors(self):
+        e = self.env()
+        index = e.call_stub("TlsAlloc")[0]
+        self.assertEqual(index, 0)
+
+        e.call_stub("SetLastError", rcx=123)
+        self.assertEqual(e.call_stub("TlsGetValue", rcx=index)[0], 0)
+        self.assertEqual(e.k.last_error, 0)
+        e.call_stub("SetLastError", rcx=55)
+        self.assertEqual(e.call_stub("TlsSetValue", rcx=index, rdx=0)[0], 1)
+        self.assertEqual(e.k.last_error, 55)
+        self.assertEqual(e.call_stub("TlsGetValue", rcx=index)[0], 0)
+        self.assertEqual(e.k.last_error, 0)
+
+        value = 0xFEDCBA9876543210
+        self.assertEqual(e.call_stub("TlsSetValue", rcx=index,
+                                     rdx=value)[0], 1)
+        self.assertEqual(e.call_stub("TlsGetValue", rcx=index)[0], value)
+        self.assertEqual(e.k.last_error, 0)
+
+        e.k.thread_id = 12
+        self.assertEqual(e.call_stub("TlsGetValue", rcx=index)[0], 0)
+        self.assertEqual(e.k.last_error, 0)
+        self.assertEqual(e.call_stub("TlsSetValue", rcx=index,
+                                     rdx=0x1234)[0], 1)
+        e.k.thread_id = 11
+        self.assertEqual(e.call_stub("TlsGetValue", rcx=index)[0], value)
+
+        self.assertEqual(e.call_stub("TlsGetValue",
+                                     rcx=MAX_TLS_SLOTS)[0], 0)
+        self.assertEqual(e.k.last_error, 87)
+        self.assertEqual(e.call_stub("TlsSetValue", rcx=MAX_TLS_SLOTS,
+                                     rdx=0xDEADBEEF)[0], 0)
+        self.assertEqual(e.k.last_error, 87)
+
+        other_process = self.env()
+        self.assertEqual(other_process.call_stub("TlsAlloc")[0], 0)
+        self.assertEqual(other_process.call_stub("TlsGetValue", rcx=0)[0], 0)
+
+        for expected in range(1, MAX_TLS_SLOTS):
+            self.assertEqual(e.call_stub("TlsAlloc")[0], expected)
+        self.assertEqual(e.call_stub("TlsAlloc")[0], 0xFFFFFFFF)
+        self.assertEqual(e.k.last_error, 8)
 
     def test_wait_multiple_objects_semantics_and_last_error(self):
         e = self.env()

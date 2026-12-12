@@ -251,9 +251,10 @@ coalescing, `1 GiB` leaf split/coalesce, `>8 MiB` low-hole fallback, and
 OOM/I/O-error reclamation on simulated RAM (single-CPU scope; IRQ-save
 spinlocks do not establish SMP safety without AP startup and TLB shootdown).
 Real QEMU execution is still required on a Linux/QEMU host, and `baap
-programming.exe` / general Windows applications remain blocked (`145` imports
-above the `64`-import limit, missing DLL loading, and unsupported
-CRT/threads/TLS/SEH/runtime features). The CRT shim now resolves bounded
+programming.exe` / general Windows applications remain blocked despite its 145
+imports fitting the 256-import parser limit: DLL loading and unsupported
+exports, CRT, thread creation, static-TLS/SEH, and other runtime features are
+still missing. The CRT shim now resolves bounded
 `calloc` calls (with checked multiplication, null-on-zero/overflow behavior,
 and demand-zeroed per-process pages) and bounded per-process `realloc` calls.
 `ProcessControlBlock::user_allocations` now records each block's exact requested
@@ -308,6 +309,22 @@ creation/wakeups are not implemented. The target application's other missing
 imports and runtime features remain unsupported. This small synchronization
 subset does not imply that baap programming.exe or general Windows applications
 can run. QEMU boot and ring-3 synchronization execution remain pending.
+
+The next Phase 17 increment implements only `TlsAlloc`, `TlsGetValue`, and
+`TlsSetValue`, using syscall IDs 63–65, a 64-index process-private allocation
+bitmap, and values in each scheduler TCB. Valid `TlsGetValue` calls clear
+thread-local last-error, including for stored null values; invalid indexes
+report error 87 and allocation exhaustion reports error 8 through the Win64
+stub. Thread values are zeroed for new/reused TCBs and cleared at thread exit;
+process index bits are cleared during process teardown. The separate
+deterministic `TLSTEST.EXE` is 4096 bytes and is wired into the launcher disk;
+host/Unicorn coverage checks the generated imports, stubs, index/value
+semantics, and failures. `TlsFree`, PE static-TLS directory/callback support,
+user-mode thread creation, cross-process sharing, and SMP safety remain
+unsupported. This does not make `baap programming.exe` runnable; its other
+unsupported imports and runtime dependencies remain. Host tests and fixture
+generation are not QEMU execution; running `hrun TLSTEST.EXE` in Linux/QEMU and
+observing its success line plus exit code zero remains pending.
 
 ## Progress estimate
 

@@ -769,8 +769,68 @@ int main()
         }
     }
 
+    // TLS stubs occupy only previously unused space before the exit trampoline.
+    {
+        Process::PE64::ImportModule kbase{};
+        std::strcpy(kbase.name, "KERNELBASE.dll");
+        const struct TlsCase { const char* name; uint32_t offset; } cases[] = {
+            {"TlsAlloc", Process::WinAPI::TLS_ALLOC_OFFSET},
+            {"TlsGetValue", Process::WinAPI::TLS_GET_VALUE_OFFSET},
+            {"TlsSetValue", Process::WinAPI::TLS_SET_VALUE_OFFSET},
+        };
+        for (const TlsCase& c : cases)
+        {
+            Process::PE64::Import imp{};
+            std::strcpy(imp.name, c.name);
+            uint64_t addr = 0;
+            if (!Process::WinAPI::resolve_import(kbase, imp, 0x50000000ULL,
+                                                 &addr) ||
+                addr != 0x50000000ULL + c.offset)
+            {
+                std::fprintf(stderr, "FAIL: resolve TLS API %s\n", c.name);
+                return 1;
+            }
+        }
+        if (Process::WinAPI::GET_STD_HANDLE_OFFSET +
+                6 > Process::WinAPI::TLS_ALLOC_OFFSET ||
+            Process::WinAPI::TLS_ALLOC_OFFSET + 15 !=
+                Process::WinAPI::TLS_GET_VALUE_OFFSET ||
+            Process::WinAPI::TLS_GET_VALUE_OFFSET + 10 !=
+                Process::WinAPI::TLS_SET_VALUE_OFFSET ||
+            Process::WinAPI::TLS_SET_VALUE_OFFSET + 15 !=
+                Process::WinAPI::RETURN_TO_EXIT_OFFSET ||
+            page[Process::WinAPI::TLS_ALLOC_OFFSET + 1] != 0x3F ||
+            page[Process::WinAPI::TLS_ALLOC_OFFSET + 3] != 0xCD ||
+            page[Process::WinAPI::TLS_ALLOC_OFFSET + 4] != 0x80 ||
+            !check_rel8_target(page, Process::WinAPI::TLS_ALLOC_OFFSET + 7,
+                               0x78,
+                               Process::WinAPI::TLS_ALLOC_OFFSET + 10) ||
+            !check_rel32_target(
+                page, Process::WinAPI::TLS_ALLOC_OFFSET + 10, 5, 0xE9,
+                tail_err_ret_dword_m1) ||
+            page[Process::WinAPI::TLS_GET_VALUE_OFFSET] != 0x57 ||
+            page[Process::WinAPI::TLS_GET_VALUE_OFFSET + 3] != 0x6A ||
+            page[Process::WinAPI::TLS_GET_VALUE_OFFSET + 4] != 0x40 ||
+            page[Process::WinAPI::TLS_GET_VALUE_OFFSET + 6] != 0xCD ||
+            page[Process::WinAPI::TLS_GET_VALUE_OFFSET + 7] != 0x80 ||
+            page[Process::WinAPI::TLS_GET_VALUE_OFFSET + 8] != 0x5F ||
+            page[Process::WinAPI::TLS_SET_VALUE_OFFSET] != 0x57 ||
+            page[Process::WinAPI::TLS_SET_VALUE_OFFSET + 1] != 0x56 ||
+            page[Process::WinAPI::TLS_SET_VALUE_OFFSET + 7] != 0x6A ||
+            page[Process::WinAPI::TLS_SET_VALUE_OFFSET + 8] != 0x41 ||
+            page[Process::WinAPI::TLS_SET_VALUE_OFFSET + 10] != 0xCD ||
+            page[Process::WinAPI::TLS_SET_VALUE_OFFSET + 11] != 0x80 ||
+            page[Process::WinAPI::TLS_SET_VALUE_OFFSET + 12] != 0x5E ||
+            page[Process::WinAPI::TLS_SET_VALUE_OFFSET + 13] != 0x5F)
+        {
+            std::fputs("FAIL: TLS stub layout, ABI bytes, or branch target\n",
+                       stderr);
+            return 1;
+        }
+    }
+
     std::puts("PASS: bounded KERNEL32 console, process, memory, seek, file, "
-              "event, and multiple-wait API stubs");
+              "event, multiple-wait, and TLS API stubs");
     std::puts("PASS: CRT calloc/realloc imports, overflow/zero/null/resize branches, and fixed stub bounds");
     std::puts("PASS: exact GetCommandLineA/W content, quoting, and length limits");
     return 0;

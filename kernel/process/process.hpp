@@ -20,6 +20,7 @@ namespace Process
     constexpr size_t MAX_LOCAL_ATOM_NAME_LENGTH = 255;
     constexpr uint16_t FIRST_LOCAL_ATOM = 0xC000;
     constexpr size_t MAX_PROCESS_EVENTS = 16;
+    constexpr size_t MAX_PROCESS_TLS_SLOTS = 64;
     constexpr uint32_t FIRST_EVENT_HANDLE = 0x100;
     constexpr int32_t EVENT_WAIT_OBJECT_0 = 0;
     constexpr int32_t EVENT_WAIT_TIMEOUT = 258;
@@ -105,6 +106,11 @@ namespace Process
     int32_t try_wait_synchronization_object(uint32_t handle);
     int32_t try_wait_synchronization_objects(const uint32_t* handles,
                                              size_t count, bool wait_all);
+    /* Bounded process-private TLS indexes with values stored per scheduler
+       thread. Indexes are reclaimed when the owning process is cleared. */
+    int32_t allocate_local_tls_index();
+    int32_t get_local_tls_value(uint32_t index, uint64_t* value);
+    int32_t set_local_tls_value(uint32_t index, uint64_t value);
     uint64_t current_id();
     void record_current_cpu_tick();
     uint64_t current_cpu_ticks();

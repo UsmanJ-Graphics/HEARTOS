@@ -62,6 +62,7 @@ namespace
     constexpr uint64_t EFAULT_VALUE = static_cast<uint64_t>(-14);
     constexpr uint64_t EBADF_VALUE = static_cast<uint64_t>(-9);
     constexpr uint64_t EINVAL_VALUE = static_cast<uint64_t>(-22);
+    constexpr int32_t EINVAL_RESULT_VALUE = -22;
     constexpr uint64_t EAGAIN_VALUE = static_cast<uint64_t>(-11);
     constexpr uint64_t ENOEXEC_VALUE = static_cast<uint64_t>(-8);
     constexpr size_t MAX_PROGRAM_ARGUMENT_TEXT = 256;
@@ -271,6 +272,60 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
     {
         Scheduler::set_current_last_error(static_cast<uint32_t>(argument1));
         number = 0;
+        return 0;
+    }
+
+    if (number == Syscall::TLS_ALLOC)
+    {
+        number = static_cast<uint64_t>(Process::allocate_local_tls_index());
+        return 0;
+    }
+
+    if (number == Syscall::TLS_GET_VALUE)
+    {
+        if (argument1 > UINT32_MAX)
+        {
+            Scheduler::set_current_last_error(87);
+            number = 0;
+            return 0;
+        }
+        uint64_t value = 0;
+        const int32_t result = Process::get_local_tls_value(
+            static_cast<uint32_t>(argument1), &value);
+        if (result == 0)
+        {
+            Scheduler::set_current_last_error(0);
+            number = value;
+        }
+        else
+        {
+            Scheduler::set_current_last_error(
+                result == EINVAL_RESULT_VALUE ? 87 : 31);
+            number = 0;
+        }
+        return 0;
+    }
+
+    if (number == Syscall::TLS_SET_VALUE)
+    {
+        if (argument1 > UINT32_MAX)
+        {
+            Scheduler::set_current_last_error(87);
+            number = 0;
+            return 0;
+        }
+        const int32_t result = Process::set_local_tls_value(
+            static_cast<uint32_t>(argument1), argument2);
+        if (result == 0)
+        {
+            number = 1;
+        }
+        else
+        {
+            Scheduler::set_current_last_error(
+                result == EINVAL_RESULT_VALUE ? 87 : 31);
+            number = 0;
+        }
         return 0;
     }
 

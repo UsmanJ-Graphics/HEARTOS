@@ -98,9 +98,9 @@ def make_long_name_entries(name: str, short_name: bytes):
 
 
 def main() -> None:
-    if len(sys.argv) not in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12):
+    if len(sys.argv) not in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13):
         raise SystemExit(
-            f"usage: {sys.argv[0]} OUTPUT.img [HELLO.ELF [PROBE.ELF [CAPABILITY.ELF [HELLO.EXE [MEMTEST.EXE [BADWRITE.ELF [BADPTR.ELF [LOWBASE.EXE [REALLOC.EXE [ATOMTEST.EXE]]]]]]]]]]"
+            f"usage: {sys.argv[0]} OUTPUT.img [HELLO.ELF [PROBE.ELF [CAPABILITY.ELF [HELLO.EXE [MEMTEST.EXE [BADWRITE.ELF [BADPTR.ELF [LOWBASE.EXE [REALLOC.EXE [ATOMTEST.EXE [TLSTEST.EXE]]]]]]]]]]]]"
         )
 
     image_path = pathlib.Path(sys.argv[1])
@@ -113,7 +113,8 @@ def main() -> None:
     badptr_elf = pathlib.Path(sys.argv[8]).read_bytes() if len(sys.argv) >= 9 else None
     lowbase_pe = pathlib.Path(sys.argv[9]).read_bytes() if len(sys.argv) >= 10 else None
     realloc_pe = pathlib.Path(sys.argv[10]).read_bytes() if len(sys.argv) >= 11 else None
-    atom_pe = pathlib.Path(sys.argv[11]).read_bytes() if len(sys.argv) == 12 else None
+    atom_pe = pathlib.Path(sys.argv[11]).read_bytes() if len(sys.argv) >= 12 else None
+    tls_pe = pathlib.Path(sys.argv[12]).read_bytes() if len(sys.argv) == 13 else None
     for name, elf in (("HELLO.ELF", hello_elf), ("PROBE.ELF", probe_elf),
                       ("CAPABILITY.ELF", capability_elf),
                       ("BADWRITE.ELF", badwrite_elf),
@@ -130,6 +131,8 @@ def main() -> None:
         raise SystemExit("REALLOC.EXE must fit within the 4096-byte VFS file limit")
     if atom_pe is not None and (not atom_pe or len(atom_pe) > 4096):
         raise SystemExit("ATOMTEST.EXE must fit within the 4096-byte VFS file limit")
+    if tls_pe is not None and (not tls_pe or len(tls_pe) > 4096):
+        raise SystemExit("TLSTEST.EXE must fit within the 4096-byte VFS file limit")
     hello_pe_cluster_count = (
         (len(hello_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE
         if hello_pe is not None else 0
@@ -157,6 +160,11 @@ def main() -> None:
     atom_pe_cluster_count = (
         (len(atom_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE
         if atom_pe is not None else 0
+    )
+    tls_pe_first_cluster = atom_pe_first_cluster + atom_pe_cluster_count
+    tls_pe_cluster_count = (
+        (len(tls_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE
+        if tls_pe is not None else 0
     )
     image_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -265,6 +273,11 @@ def main() -> None:
             next_cluster = (atom_pe_first_cluster + index + 1
                             if index + 1 < atom_pe_cluster_count else 0x0FFFFFFF)
             struct.pack_into("<I", fat, (atom_pe_first_cluster + index) * 4, next_cluster)
+    if tls_pe is not None:
+        for index in range(tls_pe_cluster_count):
+            next_cluster = (tls_pe_first_cluster + index + 1
+                            if index + 1 < tls_pe_cluster_count else 0x0FFFFFFF)
+            struct.pack_into("<I", fat, (tls_pe_first_cluster + index) * 4, next_cluster)
 
     root_directory = bytearray(SECTOR_SIZE)
     root_directory[0:32] = make_directory_entry(
@@ -313,6 +326,10 @@ def main() -> None:
     if atom_pe is not None:
         root_directory[384:416] = make_directory_entry(
             b"ATOMTESTEXE", 0x20, atom_pe_first_cluster, len(atom_pe)
+        )
+    if tls_pe is not None:
+        root_directory[416:448] = make_directory_entry(
+            b"TLSTEST EXE", 0x20, tls_pe_first_cluster, len(tls_pe)
         )
 
     docs_directory = bytearray(SECTOR_SIZE)
@@ -410,6 +427,9 @@ def main() -> None:
         if atom_pe is not None:
             image.seek((first_data_lba + atom_pe_first_cluster - 2) * SECTOR_SIZE)
             image.write(atom_pe)
+        if tls_pe is not None:
+            image.seek((first_data_lba + tls_pe_first_cluster - 2) * SECTOR_SIZE)
+            image.write(tls_pe)
         image.seek((first_data_lba + 3) * SECTOR_SIZE)
         image.write(docs_directory)
         image.seek((first_data_lba + 4) * SECTOR_SIZE)
@@ -447,6 +467,8 @@ def main() -> None:
             " and ATOMTEST.EXE Win64 local atom/event/mutex/semaphore/"
             "multiple-wait fixture"
         )
+    if tls_pe is not None:
+        suffix += " and TLSTEST.EXE Win64 process-private TLS fixture"
     print(f"Created {image_path} with FAT32 read/write fixtures{suffix}.")
 
 

@@ -102,6 +102,9 @@ namespace
         thread->id = 0;
         thread->process_id = 0;
         thread->last_error = 0;
+        for (size_t index = 0; index < Scheduler::MAX_THREAD_TLS_SLOTS;
+             ++index)
+            thread->tls_values[index] = 0;
         thread->state = Scheduler::ThreadState::Unused;
         thread->wait_kind = Scheduler::WaitKind::None;
         thread->exit_code = 0;
@@ -1298,6 +1301,37 @@ namespace Scheduler
             current_thread->last_error = error;
     }
 
+    bool current_tls_value(uint32_t index, uint64_t* value)
+    {
+        if (index >= MAX_THREAD_TLS_SLOTS || !value || !current_thread)
+            return false;
+        const uint64_t saved_flags = save_and_disable_interrupts();
+        *value = current_thread->tls_values[index];
+        restore_interrupts(saved_flags);
+        return true;
+    }
+
+    bool set_current_tls_value(uint32_t index, uint64_t value)
+    {
+        if (index >= MAX_THREAD_TLS_SLOTS || !current_thread)
+            return false;
+        const uint64_t saved_flags = save_and_disable_interrupts();
+        current_thread->tls_values[index] = value;
+        restore_interrupts(saved_flags);
+        return true;
+    }
+
+    void clear_current_tls_values()
+    {
+        const uint64_t saved_flags = save_and_disable_interrupts();
+        if (current_thread)
+        {
+            for (size_t index = 0; index < MAX_THREAD_TLS_SLOTS; ++index)
+                current_thread->tls_values[index] = 0;
+        }
+        restore_interrupts(saved_flags);
+    }
+
     bool is_idle()
     {
         return idle_halt_active;
@@ -1654,6 +1688,7 @@ namespace Scheduler
                 __asm__ __volatile__("cli; hlt");
         }
 
+        clear_current_tls_values();
         finished->exit_code = exit_code;
         finished->state = ThreadState::Exited;
 

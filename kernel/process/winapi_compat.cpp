@@ -182,6 +182,12 @@ namespace WinAPI
             offset = CREATE_SEMAPHORE_A_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "ReleaseSemaphore"))
             offset = RELEASE_SEMAPHORE_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "TlsAlloc"))
+            offset = TLS_ALLOC_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "TlsGetValue"))
+            offset = TLS_GET_VALUE_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "TlsSetValue"))
+            offset = TLS_SET_VALUE_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "SetFilePointerEx"))
             offset = SET_FILE_POINTER_EX_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetFileSizeEx"))
@@ -310,6 +316,30 @@ namespace WinAPI
         static const uint8_t get_std_handle[] = {
             0xB8, 0x01, 0x00, 0x00, 0x00,             // mov eax, 1
             0xC3                                      // ret
+        };
+        static const uint8_t tls_alloc[] = {
+            0x6A, 0x3F, 0x58,                         // push TLS_ALLOC; pop rax
+            0xCD, 0x80,                               // int 0x80
+            0x85, 0xC0,                               // test eax, eax
+            0x78, 0x01,                               // js .failure
+            0xC3,                                     // ret (index)
+            0xE9, 0x00, 0x00, 0x00, 0x00              // .failure -> error mapper
+        };
+        constexpr uint32_t TLS_ALLOC_ERRNO_JMP_OFFSET = 10;
+        static const uint8_t tls_get_value[] = {
+            0x57,                                     // preserve rdi
+            0x89, 0xCF,                               // mov edi, ecx
+            0x6A, 0x40, 0x58,                         // push TLS_GET_VALUE; pop rax
+            0xCD, 0x80,                               // int 0x80
+            0x5F, 0xC3                                // pop rdi; ret (opaque value)
+        };
+        static const uint8_t tls_set_value[] = {
+            0x57, 0x56,                               // preserve rdi, rsi
+            0x89, 0xCF,                               // mov edi, ecx
+            0x48, 0x89, 0xD6,                         // mov rsi, rdx
+            0x6A, 0x41, 0x58,                         // push TLS_SET_VALUE; pop rax
+            0xCD, 0x80,                               // int 0x80
+            0x5E, 0x5F, 0xC3                          // pop rsi; pop rdi; ret
         };
         /* WriteFile/WriteConsoleA -> HeartOS WRITE(buffer, byteCount). */
         static const uint8_t write_console[] = {
@@ -1304,7 +1334,17 @@ namespace WinAPI
         static_assert(sizeof(exit_process) <=
                       GET_STD_HANDLE_OFFSET - EXIT_PROCESS_OFFSET, "stub overlap");
         static_assert(sizeof(get_std_handle) <=
-                      RETURN_TO_EXIT_OFFSET - GET_STD_HANDLE_OFFSET, "stub overlap");
+                      TLS_ALLOC_OFFSET - GET_STD_HANDLE_OFFSET,
+                      "stub overlap");
+        static_assert(sizeof(tls_alloc) <=
+                      TLS_GET_VALUE_OFFSET - TLS_ALLOC_OFFSET,
+                      "TlsAlloc stub overlap");
+        static_assert(sizeof(tls_get_value) <=
+                      TLS_SET_VALUE_OFFSET - TLS_GET_VALUE_OFFSET,
+                      "TlsGetValue stub overlap");
+        static_assert(sizeof(tls_set_value) <=
+                      RETURN_TO_EXIT_OFFSET - TLS_SET_VALUE_OFFSET,
+                      "TlsSetValue stub overlap");
         static_assert(sizeof(return_to_exit) <=
                       GET_LAST_ERROR_OFFSET - RETURN_TO_EXIT_OFFSET, "stub overlap");
         static_assert(sizeof(get_last_error) <=
@@ -1455,6 +1495,11 @@ namespace WinAPI
                   sizeof(exit_process));
         copy_code(page, GET_STD_HANDLE_OFFSET, get_std_handle,
                   sizeof(get_std_handle));
+        copy_code(page, TLS_ALLOC_OFFSET, tls_alloc, sizeof(tls_alloc));
+        copy_code(page, TLS_GET_VALUE_OFFSET, tls_get_value,
+                  sizeof(tls_get_value));
+        copy_code(page, TLS_SET_VALUE_OFFSET, tls_set_value,
+                  sizeof(tls_set_value));
         copy_code(page, WRITE_FILE_OFFSET, write_console,
                   sizeof(write_console));
         copy_code(page, GET_LAST_ERROR_OFFSET, get_last_error,
@@ -1711,6 +1756,10 @@ namespace WinAPI
                                 GET_ATOM_NAME_A_OFFSET +
                                     GET_ATOM_NAME_A_ERRNO_JMP_OFFSET,
                                 5, TAIL_ERR_RET0_OFFSET) ||
+            !patch_rel32_branch(page,
+                                TLS_ALLOC_OFFSET +
+                                    TLS_ALLOC_ERRNO_JMP_OFFSET,
+                                5, TAIL_ERR_RET_DWORD_M1_OFFSET) ||
             !patch_rel32_branch(page,
                                 RETURN_TO_EXIT_OFFSET +
                                     RETURN_TO_EXIT_JMP_OFFSET,
