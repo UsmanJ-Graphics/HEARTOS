@@ -32,6 +32,330 @@ def fnv1a64_utf16(text: str) -> int:
     return value
 
 
+def build_error_suite(output_path: pathlib.Path) -> None:
+    """Build a 4096-byte PE32+ fixture testing last-error for all 13 APIs."""
+    output = bytearray(0x1000)
+    pe = 0x80
+    optional = pe + 24
+    section_table = optional + 0xF0
+
+    output[:2] = b"MZ"
+    struct.pack_into("<I", output, 0x3C, pe)
+    struct.pack_into("<I", output, pe, 0x00004550)
+    struct.pack_into("<HHIIIHH", output, pe + 4,
+                     0x8664, 2, 0, 0, 0, 0xF0, 0x0022)
+    struct.pack_into("<H", output, optional, 0x20B)
+    output[optional + 2] = 14
+    struct.pack_into("<I", output, optional + 4, 0x800)
+    struct.pack_into("<I", output, optional + 16, 0x1000)
+    struct.pack_into("<I", output, optional + 20, 0x1000)
+    struct.pack_into("<Q", output, optional + 24, 0x140000000)
+    struct.pack_into("<II", output, optional + 32, 0x1000, 0x200)
+    struct.pack_into("<HH", output, optional + 40, 6, 0)
+    struct.pack_into("<HH", output, optional + 48, 6, 0)
+    struct.pack_into("<I", output, optional + 56, 0x3000)
+    struct.pack_into("<I", output, optional + 60, 0x200)
+    struct.pack_into("<H", output, optional + 68, 3)
+    struct.pack_into("<I", output, optional + 108, 16)
+    struct.pack_into("<II", output, optional + 112 + 8, 0x2000, 40)
+
+    def section(offset: int, name: bytes, virtual_size: int, rva: int,
+                raw_size: int, raw_offset: int, flags: int) -> None:
+        output[offset:offset + len(name)] = name
+        struct.pack_into("<IIII", output, offset + 8,
+                         virtual_size, rva, raw_size, raw_offset)
+        struct.pack_into("<I", output, offset + 36, flags)
+
+    section(section_table, b".text", 0x800, 0x1000, 0x800, 0x200, 0x60000020)
+    section(section_table + 40, b".idata", 0x600, 0x2000, 0x600, 0xA00, 0xC0000040)
+
+    code = bytearray()
+    iat_calls = {}
+    err_checks = []
+    fail_branches = []
+
+    def emit(data: bytes) -> int:
+        at = len(code)
+        code.extend(data)
+        return at
+
+    def call_import(name: str) -> None:
+        iat_calls.setdefault(name, []).append(
+            emit(b"\xFF\x15\x00\x00\x00\x00")
+        )
+
+    def fail_if(opcode: int, code_val: int) -> None:
+        # jcc +5; mov cl, code_val; jmp fail_exit
+        fail_branches.append((emit(bytes((opcode, 0x00))), code_val))
+
+    def expect_err(expected: int, code_val: int) -> None:
+        emit(bytes((0xB1, expected & 0xFF, 0xB2, code_val & 0xFF)))
+        err_checks.append(emit(b"\xE8\x00\x00\x00\x00"))
+
+    def seed_err() -> None:
+        emit(b"\xB9\xEF\xBE\xAD\xDE")
+        call_import("SetLastError")
+
+    def expect_preserved(code_val: int) -> None:
+        emit(b"\xB2" + bytes((code_val & 0xFF,)))
+        err_checks.append(("preserved", emit(b"\xE8\x00\x00\x00\x00")))
+
+    emit(b"\x48\x83\xEC\x58")  # shadow space + locals
+
+    # --- Success preserves last-error across ALL 13 APIs ---
+    seed_err()
+    # VirtualAlloc + VirtualFree
+    emit(b"\x31\xC9\xBA\x10\x00\x00\x00\x41\xB8\x00\x30\x00\x00\x41\xB9\x04\x00\x00\x00")
+    call_import("VirtualAlloc")
+    emit(b"\x48\x85\xC0")
+    j_va = emit(b"\x0F\x84\x00\x00\x00\x00")
+    emit(b"\x48\x89\xC1\x31\xD2\x41\xB8\x00\x80\x00\x00")
+    call_import("VirtualFree")
+    emit(b"\x84\xC0")
+    j_vf = emit(b"\x0F\x84\x00\x00\x00\x00")
+    # HeapAlloc + HeapFree
+    call_import("GetProcessHeap")
+    emit(b"\x48\x89\xC1\x31\xD2\x41\xB8\x10\x00\x00\x00")
+    call_import("HeapAlloc")
+    emit(b"\x48\x85\xC0")
+    j_ha = emit(b"\x0F\x84\x00\x00\x00\x00")
+    emit(b"\x49\x89\xC0\xB9\x01\x00\x00\x00\x31\xD2")
+    call_import("HeapFree")
+    emit(b"\x84\xC0")
+    j_hf = emit(b"\x0F\x84\x00\x00\x00\x00")
+    # GetFileAttributesA/W
+    emit(b"\x48\x8D\x0D\x00\x00\x00\x00")
+    lea_hello_1 = len(code) - 7
+    call_import("GetFileAttributesA")
+    emit(b"\x3D\x80\x00\x00\x00")
+    j_gaa = emit(b"\x0F\x85\x00\x00\x00\x00")
+    emit(b"\x48\x8D\x0D\x00\x00\x00\x00")
+    lea_hello_w = len(code) - 7
+    call_import("GetFileAttributesW")
+    emit(b"\x3D\x80\x00\x00\x00")
+    j_gaw = emit(b"\x0F\x85\x00\x00\x00\x00")
+    # CreateFileA, GetFileSize, GetFileSizeEx, SetFilePointer, SetFilePointerEx, ReadFile, CloseHandle
+    emit(b"\x48\x8D\x0D\x00\x00\x00\x00")
+    lea_hello_2 = len(code) - 7
+    emit(b"\xBA\x00\x00\x00\x80\x45\x31\xC0\x45\x31\xC9\xC7\x44\x24\x20\x03\x00\x00\x00")
+    call_import("CreateFileA")
+    emit(b"\x48\x85\xC0")
+    j_cf = emit(b"\x0F\x88\x00\x00\x00\x00")
+    emit(b"\x48\x89\x44\x24\x40")  # save handle
+    emit(b"\x48\x89\xC1\x31\xD2")
+    call_import("GetFileSize")
+    emit(b"\x83\xF8\xFF")
+    j_gfs = emit(b"\x0F\x84\x00\x00\x00\x00")
+    emit(b"\x48\x8B\x4C\x24\x40\x48\x8D\x54\x24\x48")
+    call_import("GetFileSizeEx")
+    emit(b"\x84\xC0")
+    j_gfse = emit(b"\x0F\x84\x00\x00\x00\x00")
+    emit(b"\x48\x8B\x4C\x24\x40\xBA\x01\x00\x00\x00\x45\x31\xC0\x45\x31\xC9")
+    call_import("SetFilePointer")
+    emit(b"\x83\xF8\x01")
+    j_sfp = emit(b"\x0F\x85\x00\x00\x00\x00")
+    emit(b"\x48\xC7\x44\x24\x48\x02\x00\x00\x00")
+    emit(b"\x48\x8B\x4C\x24\x40\x48\x8D\x54\x24\x48\x4C\x8D\x44\x24\x48\x45\x31\xC9")
+    call_import("SetFilePointerEx")
+    emit(b"\x84\xC0")
+    j_sfpe = emit(b"\x0F\x84\x00\x00\x00\x00")
+    emit(b"\x48\xC7\x44\x24\x20\x00\x00\x00\x00")
+    emit(b"\x48\x8B\x4C\x24\x40\x48\x8D\x54\x24\x28\x41\xB8\x04\x00\x00\x00\x45\x31\xC9")
+    call_import("ReadFile")
+    emit(b"\x84\xC0")
+    j_rf = emit(b"\x0F\x84\x00\x00\x00\x00")
+    emit(b"\x48\x8B\x4C\x24\x40")
+    call_import("CloseHandle")
+    emit(b"\x84\xC0")
+    j_ch = emit(b"\x0F\x84\x00\x00\x00\x00")
+    expect_preserved(1)
+
+    # --- Failure checks across ALL 13 APIs (alternating expected errors) ---
+    # VirtualAlloc(NULL, 0, ...) -> 87
+    emit(b"\x31\xC9\x31\xD2\x41\xB8\x00\x30\x00\x00\x41\xB9\x04\x00\x00\x00")
+    call_import("VirtualAlloc")
+    emit(b"\x48\x85\xC0")
+    j_f1 = emit(b"\x0F\x85\x00\x00\x00\x00")
+    expect_err(87, 10)
+    # GetFileAttributesA("/MISSING") -> 2
+    emit(b"\x48\x8D\x0D\x00\x00\x00\x00")
+    lea_miss_1 = len(code) - 7
+    call_import("GetFileAttributesA")
+    emit(b"\x83\xF8\xFF")
+    j_f2 = emit(b"\x0F\x85\x00\x00\x00\x00")
+    expect_err(2, 11)
+    # VirtualFree(NULL, 0, MEM_RELEASE) -> 87
+    emit(b"\x31\xC9\x31\xD2\x41\xB8\x00\x80\x00\x00")
+    call_import("VirtualFree")
+    emit(b"\x84\xC0")
+    j_f3 = emit(b"\x0F\x85\x00\x00\x00\x00")
+    expect_err(87, 12)
+    # CloseHandle(0xFFFFFFFF) -> 6
+    emit(b"\xB9\xFF\xFF\xFF\xFF")
+    call_import("CloseHandle")
+    emit(b"\x84\xC0")
+    j_f4 = emit(b"\x0F\x85\x00\x00\x00\x00")
+    expect_err(6, 13)
+    # HeapAlloc(1, 0, 0) -> 87
+    emit(b"\xB9\x01\x00\x00\x00\x31\xD2\x45\x31\xC0")
+    call_import("HeapAlloc")
+    emit(b"\x48\x85\xC0")
+    j_f5 = emit(b"\x0F\x85\x00\x00\x00\x00")
+    expect_err(87, 14)
+    # GetFileAttributesW("/MISSING") -> 2
+    emit(b"\x48\x8D\x0D\x00\x00\x00\x00")
+    lea_miss_w = len(code) - 7
+    call_import("GetFileAttributesW")
+    emit(b"\x83\xF8\xFF")
+    j_f6 = emit(b"\x0F\x85\x00\x00\x00\x00")
+    expect_err(2, 15)
+    # HeapFree(1, 0, NULL) -> 87
+    emit(b"\xB9\x01\x00\x00\x00\x31\xD2\x45\x31\xC0")
+    call_import("HeapFree")
+    emit(b"\x84\xC0")
+    j_f7 = emit(b"\x0F\x85\x00\x00\x00\x00")
+    expect_err(87, 16)
+    # ReadFile(0xFFFFFFFF, ...) -> 6
+    emit(b"\x48\xC7\x44\x24\x20\x00\x00\x00\x00\xB9\xFF\xFF\xFF\xFF\x48\x8D\x54\x24\x28\x41\xB8\x04\x00\x00\x00\x45\x31\xC9")
+    call_import("ReadFile")
+    emit(b"\x84\xC0")
+    j_f8 = emit(b"\x0F\x85\x00\x00\x00\x00")
+    expect_err(6, 17)
+    # SetFilePointer(0xFFFFFFFF, 0, NULL, 99) -> 87
+    emit(b"\xB9\xFF\xFF\xFF\xFF\x31\xD2\x45\x31\xC0\x41\xB9\x63\x00\x00\x00")
+    call_import("SetFilePointer")
+    emit(b"\x83\xF8\xFF")
+    j_f9 = emit(b"\x0F\x85\x00\x00\x00\x00")
+    expect_err(87, 18)
+    # CreateFileA("/MISSING", GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, 0) -> 2
+    emit(b"\x48\x8D\x0D\x00\x00\x00\x00")
+    lea_miss_2 = len(code) - 7
+    emit(b"\xBA\x00\x00\x00\x80\x45\x31\xC0\x45\x31\xC9\xC7\x44\x24\x20\x03\x00\x00\x00")
+    call_import("CreateFileA")
+    emit(b"\x48\x83\xF8\xFF")
+    j_f10 = emit(b"\x0F\x85\x00\x00\x00\x00")
+    expect_err(2, 19)
+    # SetFilePointerEx(0xFFFFFFFF, NULL, NULL, 0) -> 87
+    emit(b"\xB9\xFF\xFF\xFF\xFF\x31\xD2\x45\x31\xC0\x45\x31\xC9")
+    call_import("SetFilePointerEx")
+    emit(b"\x84\xC0")
+    j_f11 = emit(b"\x0F\x85\x00\x00\x00\x00")
+    expect_err(87, 20)
+    # GetFileSize(0xFFFFFFFF, NULL) -> 6
+    emit(b"\xB9\xFF\xFF\xFF\xFF\x31\xD2")
+    call_import("GetFileSize")
+    emit(b"\x83\xF8\xFF")
+    j_f12 = emit(b"\x0F\x85\x00\x00\x00\x00")
+    expect_err(6, 21)
+    # GetFileSizeEx(0xFFFFFFFF, NULL) -> 998 (0x3E6)
+    emit(b"\xB9\xFF\xFF\xFF\xFF\x31\xD2")
+    call_import("GetFileSizeEx")
+    emit(b"\x84\xC0")
+    j_f13 = emit(b"\x0F\x85\x00\x00\x00\x00")
+    emit(b"\xB9\xE6\x03\x00\x00\xB2\x16")  # ecx=998, dl=22
+    call_last_error_998 = emit(b"\xE8\x00\x00\x00\x00")
+
+    emit(b"\x31\xC9")
+    call_import("ExitProcess")
+    emit(b"\x0F\x0B")
+
+    # Helpers: check_last_error_8 (cl=expected, dl=exit_code) and check_preserved (dl=exit_code)
+    fn_check_pres = len(code)
+    emit(b"\xB9\xEF\xBE\xAD\xDE")  # ecx = 0xDEADBEEF, falls through into fn_check_full!
+    fn_check_full = len(code)
+    emit(b"\x53\x57\x48\x83\xEC\x28\x89\xCB\x0F\xB6\xFA")  # push rbx; push rdi; sub rsp,0x28; mov ebx,ecx; movzx edi,dl
+    call_import("GetLastError")
+    emit(b"\x39\xD8\x75\x07\x48\x83\xC4\x28\x5F\x5B\xC3")
+    emit(b"\x89\xF9")
+    fail_exit = len(code)
+    call_import("ExitProcess")
+    emit(b"\x0F\x0B")
+
+    fn_check_u8 = len(code)
+    emit(b"\x0F\xB6\xC9\xEB\xDF")  # movzx ecx, cl; jmp fn_check_full (verified below)
+    struct.pack_into("<b", code, fn_check_u8 + 4, fn_check_full - (fn_check_u8 + 5))
+
+    # Shared result failure exit (exit code 2)
+    res_fail = len(code)
+    emit(b"\xB9\x02\x00\x00\x00\xEB\x00")
+    struct.pack_into("<b", code, res_fail + 6, fail_exit - (res_fail + 7))
+
+    for j in (j_va, j_vf, j_ha, j_hf, j_gaa, j_gaw, j_cf, j_gfs, j_gfse,
+              j_sfp, j_sfpe, j_rf, j_ch,
+              j_f1, j_f2, j_f3, j_f4, j_f5, j_f6, j_f7, j_f8, j_f9, j_f10, j_f11, j_f12, j_f13):
+        struct.pack_into("<i", code, j + 2, res_fail - (j + 6))
+
+    for item in err_checks:
+        if isinstance(item, tuple):
+            _, at = item
+            struct.pack_into("<i", code, at + 1, fn_check_pres - (at + 5))
+        else:
+            struct.pack_into("<i", code, item + 1, fn_check_u8 - (item + 5))
+    struct.pack_into("<i", code, call_last_error_998 + 1,
+                     fn_check_full - (call_last_error_998 + 5))
+
+    if len(code) > 0x800:
+        raise SystemExit(f"Error-suite .text exceeds 0x800 ({len(code)})")
+
+    kernel_names = (
+        "VirtualAlloc", "VirtualFree", "GetProcessHeap", "HeapAlloc", "HeapFree",
+        "CreateFileA", "ReadFile", "CloseHandle", "SetFilePointer", "SetFilePointerEx",
+        "GetFileSize", "GetFileSizeEx", "GetFileAttributesA", "GetFileAttributesW",
+        "GetLastError", "SetLastError", "ExitProcess",
+    )
+    ilt_rva = 0x2040
+    iat_rva = 0x2180
+    module_rva = 0x2300
+    name_cursor = 0x2320
+    name_rvas = {}
+    iat_rvas = {}
+    for index, name in enumerate(kernel_names):
+        iat_rvas[name] = iat_rva + index * 8
+        name_rvas[name] = name_cursor
+        name_cursor += 2 + len(name) + 1
+
+    extra_base_rva = (name_cursor + 7) & ~7
+    extra_cursor = extra_base_rva
+    extra_data = bytearray()
+
+    def emit_idata(data: bytes) -> int:
+        nonlocal extra_cursor
+        at = extra_cursor
+        extra_data.extend(data)
+        extra_cursor += len(data)
+        return at
+
+    hello_a_rva = emit_idata(b"/HELLO.TXT\0")
+    hello_w_rva = emit_idata("/HELLO.TXT".encode("utf-16le") + b"\0\0")
+    miss_a_rva = emit_idata(b"/NO\0")
+    miss_w_rva = emit_idata("/NO".encode("utf-16le") + b"\0\0")
+    assert extra_cursor <= 0x2600
+
+    for lea, target in ((lea_hello_1, hello_a_rva), (lea_hello_2, hello_a_rva),
+                        (lea_hello_w, hello_w_rva), (lea_miss_1, miss_a_rva),
+                        (lea_miss_2, miss_a_rva), (lea_miss_w, miss_w_rva)):
+        struct.pack_into("<i", code, lea + 3, target - (0x1000 + lea + 7))
+
+    for name, insns in iat_calls.items():
+        for insn in insns:
+            struct.pack_into("<i", code, insn + 2, iat_rvas[name] - (0x1000 + insn + 6))
+
+    output[0x200:0x200 + len(code)] = code
+    idata_file = 0xA00
+    struct.pack_into("<IIIII", output, idata_file, ilt_rva, 0, 0, module_rva, iat_rva)
+    output[idata_file + module_rva - 0x2000:idata_file + module_rva - 0x2000 + 15] = b"KERNELBASE.dll\0"
+    for index, name in enumerate(kernel_names):
+        struct.pack_into("<Q", output, idata_file + ilt_rva - 0x2000 + index * 8, name_rvas[name])
+        struct.pack_into("<Q", output, idata_file + iat_rva - 0x2000 + index * 8, name_rvas[name])
+    for name, name_rva in name_rvas.items():
+        off = idata_file + name_rva - 0x2000
+        struct.pack_into("<H", output, off, 0)
+        output[off + 2:off + 2 + len(name) + 1] = name.encode("ascii") + b"\0"
+    output[idata_file + extra_base_rva - 0x2000:idata_file + extra_base_rva - 0x2000 + len(extra_data)] = extra_data
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_bytes(output)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", metavar="OUTPUT.EXE")
@@ -42,7 +366,14 @@ def main() -> None:
     parser.add_argument("--expect-command-line", metavar="TEXT",
                         help="assert that GetCommandLineA/W return exactly "
                              "TEXT (printable ASCII, at most 320 chars)")
+    parser.add_argument("--error-suite", action="store_true",
+                        help="build a split 4096-byte PE fixture exercising "
+                             "last-error preservation and failures across all "
+                             "supported memory and file APIs")
     args = parser.parse_args()
+    if args.error_suite:
+        build_error_suite(pathlib.Path(args.output))
+        return
     expected_command_line = args.expect_command_line
     if expected_command_line is not None:
         if not expected_command_line:
@@ -277,7 +608,7 @@ def main() -> None:
     emit(b"\x48\x83\xF8\x0A")
     branches["crt_memmove_failed"] = emit(b"\x0F\x85\x00\x00\x00\x00")
     emit(b"\x48\x8D\x4C\x24\x28")
-    emit(b"\xBA\x00\x00\x00\x00")
+    emit(b"\x31\xD2")
     emit(b"\x41\xB8\x0C\x00\x00\x00")
     call_import("memset")
     emit(b"\x48\x8D\x4C\x24\x28")
@@ -365,6 +696,18 @@ def main() -> None:
     emit(b"\x3B\x44\x24\x54")                 # current thread ID is stable
     branches["thread_id_changed"] = emit(b"\x0F\x85\x00\x00\x00\x00")
 
+    err_checks = []
+    def check_last_error(expected: int, exit_code: int) -> None:
+        emit(bytes((0xB1, expected, 0xB2, exit_code)))
+        err_checks.append(emit(b"\xE8\x00\x00\x00\x00"))
+
+    def fail_if_nz(label: str) -> None:
+        branches.setdefault(label, []).append(emit(b"\x0F\x85\x00\x00\x00\x00"))
+
+    # Preserve last-error across memory, attribute, open, type, and file-size calls.
+    emit(b"\xB9\xEF\xBE\xAD\xDE")           # SetLastError(0xDEADBEEF)
+    call_import("SetLastError")
+
     call_import("GetProcessHeap")
     emit(b"\x48\x89\xC1")                     # rcx = heap handle
     emit(b"\x31\xD2")                         # flags = 0
@@ -427,6 +770,9 @@ def main() -> None:
     branches["wrong_size_low"] = emit(b"\x0F\x85\x00\x00\x00\x00")
     emit(b"\x83\x7C\x24\x38\x00")         # high DWORD must be zero
     branches["wrong_size_high"] = emit(b"\x0F\x85\x00\x00\x00\x00")
+    call_import("GetLastError")
+    emit(b"\x3D\xEF\xBE\xAD\xDE")
+    branches["last_error_not_preserved_1"] = emit(b"\x0F\x85\x00\x00\x00\x00")
 
     # Failures set a mapped Win32 error without disturbing a prior value on
     # success. Verify invalid-handle behavior for both size APIs.
@@ -437,19 +783,17 @@ def main() -> None:
     call_import("GetFileSize")
     emit(b"\x83\xF8\xFF")                   # INVALID_FILE_SIZE
     branches["get_file_size_bad_handle_result"] = emit(b"\x0F\x85\x00\x00\x00\x00")
-    call_import("GetLastError")
-    emit(b"\x83\xF8\x06")                   # ERROR_INVALID_HANDLE
-    branches["get_file_size_bad_handle_error"] = emit(b"\x0F\x85\x00\x00\x00\x00")
+    check_last_error(6, 26)
 
     emit(b"\xB9\xEF\xBE\xAD\xDE")           # seed again
     call_import("SetLastError")
-    emit(b"\xB9\xFF\xFF\xFF\xFF")           # invalid handle
+    emit(b"\xB9\xFF\xFF\xFF\xFF")           # invalid 32-bit handle
     emit(b"\x48\x8D\x54\x24\x48")         # valid size output pointer
     call_import("GetFileSizeEx")
     branches["get_file_size_ex_bad_handle_result"] = emit(b"\x0F\x85\x00\x00\x00\x00")
-    call_import("GetLastError")
-    emit(b"\x83\xF8\x06")                   # ERROR_INVALID_HANDLE
-    branches["get_file_size_ex_bad_handle_error"] = emit(b"\x0F\x85\x00\x00\x00\x00")
+    check_last_error(6, 28)
+    emit(b"\xB9\xEF\xBE\xAD\xDE")           # re-seed for seek/read/close preservation
+    call_import("SetLastError")
     emit(b"\x48\x8B\x4C\x24\x40")         # rcx = handle
     emit(b"\xBA" + struct.pack("<I", HELLO_SEEK_OFFSET))  # seek offset
     emit(b"\x45\x31\xC0")                   # high offset = NULL
@@ -496,6 +840,41 @@ def main() -> None:
     call_import("CloseHandle")
     emit(b"\x84\xC0")                       # test BOOL
     branches["close_failed"] = emit(b"\x0F\x84\x00\x00\x00\x00")
+    call_import("GetLastError")
+    emit(b"\x3D\xEF\xBE\xAD\xDE")
+    branches["last_error_not_preserved_2"] = emit(b"\x0F\x85\x00\x00\x00\x00")
+
+    # Representative failure last-error checks (alternating expected codes so
+    # each call proves it overwrote the previous error).
+    # 1) HeapAlloc(0, 0, 16) -> NULL, ERROR_INVALID_PARAMETER (87)
+    emit(b"\x31\xC9\x31\xD2\x41\xB8\x10\x00\x00\x00")
+    call_import("HeapAlloc")
+    emit(b"\x48\x85\xC0")
+    fail_if_nz("last_error_api_result_failed")
+    check_last_error(87, 59)
+
+    # 2) GetFileAttributesA("/NO") -> -1, ERROR_FILE_NOT_FOUND (2)
+    emit(b"\x48\x8D\x0D\x00\x00\x00\x00")
+    lea_missing_path = len(code) - 7
+    call_import("GetFileAttributesA")
+    emit(b"\x83\xF8\xFF")
+    fail_if_nz("last_error_api_result_failed")
+    check_last_error(2, 60)
+
+    # 3) ReadFile(99, ...) -> FALSE, ERROR_INVALID_HANDLE (6)
+    emit(b"\x31\xC0\x48\x89\x44\x24\x20")  # lpOverlapped = NULL without third 48C744242000000000
+    emit(b"\x6A\x63\x59\x48\x8D\x54\x24\x28\x41\xB8\x04\x00\x00\x00\x45\x31\xC9")
+    call_import("ReadFile")
+    emit(b"\x84\xC0")
+    fail_if_nz("last_error_api_result_failed")
+    check_last_error(6, 61)
+
+    # 4) SetFilePointerEx(h, NULL, NULL, 0) -> FALSE, ERROR_INVALID_PARAMETER (87)
+    emit(b"\x48\x8B\x4C\x24\x40\x31\xD2\x45\x31\xC0\x45\x31\xC9")
+    call_import("SetFilePointerEx")
+    emit(b"\x84\xC0")
+    fail_if_nz("last_error_api_result_failed")
+    check_last_error(87, 62)
     emit(b"\xB9\xF5\xFF\xFF\xFF")           # stdout handle request
     call_import("GetStdHandle")
     emit(b"\x48\x89\xC1")                     # rcx = stdout
@@ -536,9 +915,7 @@ def main() -> None:
         "last_error_mismatch": 23, # SetLastError/GetLastError round trip
         "last_error_clear_failed": 24, # zero last-error round trip
         "get_file_size_bad_handle_result": 25,
-        "get_file_size_bad_handle_error": 26,
         "get_file_size_ex_bad_handle_result": 27,
-        "get_file_size_ex_bad_handle_error": 28,
         "tick_count_did_not_advance": 29,
         "qpf_failed": 30,
         "wrong_qpf": 31,
@@ -565,27 +942,69 @@ def main() -> None:
         "command_line_w_null": 53,
         "wrong_command_line_w": 54,
         "seek_ex_failed": 55,
+        "last_error_not_preserved_1": 56,
+        "last_error_not_preserved_2": 57,
+        "last_error_api_result_failed": 58,
     }
-    # Each failure path loads its exit code and jumps to one shared
-    # ExitProcess call shared by every failure path.
+    # check_last_error helper: cl = expected (0..255), dl = exit_code (0..255)
+    check_last_error_fn = len(code)
+    emit(b"\x53\x57\x48\x83\xEC\x28")         # push rbx; push rdi; sub rsp, 0x28
+    emit(b"\x0F\xB6\xD9\x0F\xB6\xFA")         # movzx ebx, cl; movzx edi, dl
+    call_import("GetLastError")
+    emit(b"\x39\xD8")                         # cmp eax, ebx
+    emit(b"\x75\x07")                         # jne .fail
+    emit(b"\x48\x83\xC4\x28\x5F\x5B\xC3")     # add rsp, 0x28; pop rdi; pop rbx; ret
+    emit(b"\x89\xF9")                         # .fail: mov ecx, edi
+    emit(b"\xE9\x00\x00\x00\x00")             # jmp shared_exit_call
+    check_err_exit_jmp = len(code) - 5
+
+    # Place shared ExitProcess trampoline in the middle of the failure table so
+    # nearby entries use compact 4-byte `push imm8; jmp rel8` stubs.
     failure_offsets = {}
-    exit_jumps = []
-    for label, exit_code in failure_codes.items():
+    exit_jumps_8 = []
+    exit_jumps_32 = []
+    items = list(failure_codes.items())
+    mid = len(items) // 2
+    for label, exit_code in items[:mid]:
         failure_offsets[label] = len(code)
-        emit(b"\x6A" + bytes((exit_code,)) + b"\x59") # push imm8; pop rcx
-        exit_jumps.append(emit(b"\xE9\x00\x00\x00\x00")) # jmp near .exit
+        emit(b"\x6A" + bytes((exit_code,)))
+        if (mid - len(exit_jumps_8)) * 4 + 2 <= 127:
+            exit_jumps_8.append(emit(b"\xEB\x00"))
+        else:
+            exit_jumps_32.append(emit(b"\xE9\x00\x00\x00\x00"))
     shared_exit = len(code)
+    emit(b"\x59")  # pop rcx
+    shared_exit_call = len(code)
     call_import("ExitProcess")
     emit(b"\x0F\x0B")
-    for jump in exit_jumps:
+    for label, exit_code in items[mid:]:
+        failure_offsets[label] = len(code)
+        emit(b"\x6A" + bytes((exit_code,)))
+        disp8 = shared_exit - (len(code) + 2)
+        if disp8 >= -128:
+            exit_jumps_8.append(emit(b"\xEB\x00"))
+        else:
+            exit_jumps_32.append(emit(b"\xE9\x00\x00\x00\x00"))
+    for jump in exit_jumps_8:
+        displacement = shared_exit - (jump + 2)
+        assert -128 <= displacement <= 127
+        code[jump + 1] = displacement & 0xFF
+    for jump in exit_jumps_32:
         displacement = shared_exit - (jump + 5)
         struct.pack_into("<i", code, jump + 1, displacement)
+    struct.pack_into("<i", code, check_err_exit_jmp + 1,
+                     shared_exit_call - (check_err_exit_jmp + 5))
+    for call_at in err_checks:
+        struct.pack_into("<i", code, call_at + 1,
+                         check_last_error_fn - (call_at + 5))
     path_rva = 0x1000 + len(code)
     code.extend(b"/HELLO.TXT\0")
+    missing_path_rva = 0x1000 + len(code)
+    code.extend(b"/NO\0")
     module_filename = b"C:\\"
     module_filename_wide = b"C\0:\0\\\0"
     if len(code) > 0x800:
-        raise SystemExit("MEMTEST.EXE code and data exceed the .text section")
+        raise SystemExit(f"MEMTEST.EXE code and data exceed the .text section ({len(code)} > 2048)")
 
     def patch_rel32(instruction: int, displacement_offset: int,
                     instruction_length: int, target_rva: int) -> None:
@@ -594,7 +1013,12 @@ def main() -> None:
                          displacement)
 
     for label, target in failure_offsets.items():
-        patch_rel32(branches[label], 2, 6, 0x1000 + target)
+        branch = branches[label]
+        if isinstance(branch, list):
+            for insn in branch:
+                patch_rel32(insn, 2, 6, 0x1000 + target)
+        else:
+            patch_rel32(branch, 2, 6, 0x1000 + target)
     patch_rel32(branches["wrong_seek_ex"], 2, 6,
                 0x1000 + failure_offsets["seek_ex_failed"])
 
@@ -665,6 +1089,7 @@ def main() -> None:
         patch_rel32(lea_command_line_a_prefix, 3, 7, module_filename_rva)
         patch_rel32(lea_command_line_w_prefix, 3, 7, module_filename_wide_rva)
     patch_rel32(lea_path, 3, 7, path_rva)
+    patch_rel32(lea_missing_path, 3, 7, missing_path_rva)
 
     for name, instructions in iat_calls.items():
         for instruction in instructions:

@@ -179,6 +179,30 @@ displacements now target the correct block, and the missing-path regression test
 passes. Unicorn 2.1.4 is available on the Windows host, so these tests now run
 rather than skip.
 
+Consistent per-thread last-error semantics are now implemented across all 13
+in-scope synchronous memory and file APIs (`CreateFileA`, `ReadFile`,
+`CloseHandle`, `SetFilePointer`, `SetFilePointerEx`, `GetFileAttributesA/W`,
+`VirtualAlloc`, `VirtualFree`, `HeapAlloc`, `HeapFree`, `GetFileSize`, and
+`GetFileSizeEx`). A complete source audit and `objdump` / Unicorn check repaired
+a fall-through bug in `set_last_error_from_errno` (where unmapped errnos fell
+into `ERROR_FILE_NOT_FOUND` instead of `ERROR_GEN_FAILURE`), an off-by-one call
+displacement in `CloseHandle`, Win64 nonvolatile `RDI`/`RSI` clobbering in
+`CreateFileA` and the memory stubs, `mov al, 1` vs full `EAX=1` in
+`SetFilePointerEx`, broken jump offsets in `GetFileAttributesW` and `HeapAlloc`,
+and missing last-error handling in `ReadFile`, `SetFilePointer`, `CreateFileA`
+parameter validation, and `GetFileAttributesA/W`. Cross-slot calls and jumps now
+use a shared `patch_rel32_branch` helper, `set_last_error_from_errno` uses a
+compact lookup table (`ENOENT`, `EBADF`, `EACCES`, `EFAULT`, `EINVAL`, `EMFILE`,
+default `ERROR_GEN_FAILURE`), and all stub slots have strict ascending
+compile-time bounds assertions within the 4 KiB stub page. `MEMTEST.EXE` stays
+at 4096 bytes and now asserts last-error preservation and representative failure
+codes; a split `--error-suite` 4096-byte PE fixture and direct Unicorn stub
+tests cover success preservation and failure codes across all 13 APIs. Host C++
+checks, freestanding compilation of `winapi_compat.cpp`, `test-elf64-disk`,
+fixture reproducibility, and all 53 Unicorn tests pass on the Windows host; a
+Linux UEFI build and QEMU `hrun memtest.exe marker-123` run are still required
+for boot-level verification.
+
 ## Progress estimate
 
 - **Full HeartOS vision: about 28%.** This is a scope-weighted estimate, not a

@@ -6,6 +6,22 @@
 
 namespace
 {
+    bool check_rel32_target(const uint8_t* page, uint32_t branch_offset,
+                            uint32_t instruction_size, uint8_t expected_opcode,
+                            uint32_t expected_target)
+    {
+        if (page[branch_offset] != expected_opcode)
+            return false;
+        const uint32_t disp_offset = branch_offset + instruction_size - 4;
+        uint32_t raw = 0;
+        for (size_t i = 0; i < 4; ++i)
+            raw |= static_cast<uint32_t>(page[disp_offset + i]) << (i * 8);
+        const int32_t disp = static_cast<int32_t>(raw);
+        const int64_t target = static_cast<int64_t>(branch_offset) +
+            static_cast<int64_t>(instruction_size) + static_cast<int64_t>(disp);
+        return target == static_cast<int64_t>(expected_target);
+    }
+
     bool check_command_line(const char* module_path, const char* arguments,
                             const std::string& expected, bool should_build)
     {
@@ -122,6 +138,47 @@ int main()
         address != 0x50000000 + Process::WinAPI::CLOSE_HANDLE_OFFSET)
     {
         std::fputs("FAIL: resolve CloseHandle import\n", stderr);
+        return 1;
+    }
+    std::memcpy(import.name, "SetFilePointer", 15);
+    if (!Process::WinAPI::resolve_import(module, import, 0x50000000,
+                                         &address) ||
+        address != 0x50000000 + Process::WinAPI::SET_FILE_POINTER_OFFSET)
+    {
+        std::fputs("FAIL: resolve SetFilePointer import\n", stderr);
+        return 1;
+    }
+    std::memcpy(import.name, "GetFileSize", 12);
+    if (!Process::WinAPI::resolve_import(module, import, 0x50000000,
+                                         &address) ||
+        address != 0x50000000 + Process::WinAPI::GET_FILE_SIZE_OFFSET)
+    {
+        std::fputs("FAIL: resolve GetFileSize import\n", stderr);
+        return 1;
+    }
+    std::memcpy(import.name, "GetFileSizeEx", 14);
+    if (!Process::WinAPI::resolve_import(module, import, 0x50000000,
+                                         &address) ||
+        address != 0x50000000 + Process::WinAPI::GET_FILE_SIZE_EX_OFFSET)
+    {
+        std::fputs("FAIL: resolve GetFileSizeEx import\n", stderr);
+        return 1;
+    }
+    std::memcpy(import.name, "GetFileAttributesA", 19);
+    if (!Process::WinAPI::resolve_import(module, import, 0x50000000,
+                                         &address) ||
+        address != 0x50000000 +
+                       Process::WinAPI::GET_FILE_ATTRIBUTES_A_OFFSET)
+    {
+        std::fputs("FAIL: resolve GetFileAttributesA import\n", stderr);
+        return 1;
+    }
+    std::memcpy(import.name, "SetLastError", 13);
+    if (!Process::WinAPI::resolve_import(module, import, 0x50000000,
+                                         &address) ||
+        address != 0x50000000 + Process::WinAPI::SET_LAST_ERROR_OFFSET)
+    {
+        std::fputs("FAIL: resolve SetLastError import\n", stderr);
         return 1;
     }
 
@@ -243,43 +300,68 @@ int main()
         page[Process::WinAPI::WRITE_FILE_OFFSET + 15] != 0xCD ||
         page[Process::WinAPI::WRITE_FILE_OFFSET + 16] != 0x80 ||
         page[Process::WinAPI::GET_LAST_ERROR_OFFSET] != 0xB8 ||
+        page[Process::WinAPI::SET_LAST_ERROR_OFFSET] != 0x57 ||
+        page[Process::WinAPI::SET_LAST_ERROR_FROM_ERRNO_OFFSET] != 0x57 ||
+        page[Process::WinAPI::GET_FILE_ATTRIBUTES_A_OFFSET] != 0x48 ||
         page[Process::WinAPI::GET_FILE_ATTRIBUTES_W_OFFSET] != 0x57 ||
         page[Process::WinAPI::GET_COMMAND_LINE_A_OFFSET] != 0x48 ||
         page[Process::WinAPI::GET_COMMAND_LINE_W_OFFSET] != 0x48 ||
+        page[Process::WinAPI::SET_FILE_POINTER_OFFSET] != 0x4D ||
         page[Process::WinAPI::SET_FILE_POINTER_EX_OFFSET] != 0x53 ||
-        page[Process::WinAPI::SET_FILE_POINTER_EX_OFFSET + 37] != 0xCD ||
-        page[Process::WinAPI::SET_FILE_POINTER_EX_OFFSET + 38] != 0x80 ||
+        page[Process::WinAPI::SET_FILE_POINTER_EX_OFFSET + 35] != 0xCD ||
+        page[Process::WinAPI::SET_FILE_POINTER_EX_OFFSET + 36] != 0x80 ||
         page[Process::WinAPI::VIRTUAL_ALLOC_OFFSET] != 0x48 ||
-        page[Process::WinAPI::VIRTUAL_ALLOC_OFFSET + 23] != 0x48 ||
-        page[Process::WinAPI::VIRTUAL_ALLOC_OFFSET + 30] != 0xCD ||
-        page[Process::WinAPI::VIRTUAL_ALLOC_OFFSET + 31] != 0x80 ||
+        page[Process::WinAPI::VIRTUAL_ALLOC_OFFSET + 32] != 0xCD ||
+        page[Process::WinAPI::VIRTUAL_ALLOC_OFFSET + 33] != 0x80 ||
         page[Process::WinAPI::VIRTUAL_FREE_OFFSET] != 0x48 ||
-        page[Process::WinAPI::VIRTUAL_FREE_OFFSET + 4] != 0x1A ||
-        page[Process::WinAPI::VIRTUAL_FREE_OFFSET + 13] != 0x11 ||
-        page[Process::WinAPI::VIRTUAL_FREE_OFFSET + 22] != 0xCD ||
-        page[Process::WinAPI::VIRTUAL_FREE_OFFSET + 23] != 0x80 ||
+        page[Process::WinAPI::VIRTUAL_FREE_OFFSET + 26] != 0xCD ||
+        page[Process::WinAPI::VIRTUAL_FREE_OFFSET + 27] != 0x80 ||
         page[Process::WinAPI::GET_PROCESS_HEAP_OFFSET] != 0xB8 ||
-        page[Process::WinAPI::HEAP_ALLOC_OFFSET] != 0x83 ||
-        page[Process::WinAPI::HEAP_ALLOC_OFFSET + 17] != 0xB8 ||
-        page[Process::WinAPI::HEAP_ALLOC_OFFSET + 22] != 0xCD ||
-        page[Process::WinAPI::HEAP_ALLOC_OFFSET + 23] != 0x80 ||
-        page[Process::WinAPI::HEAP_FREE_OFFSET] != 0x83 ||
-        page[Process::WinAPI::HEAP_FREE_OFFSET + 12] != 0xB8 ||
+        page[Process::WinAPI::HEAP_ALLOC_OFFSET] != 0x48 ||
+        page[Process::WinAPI::HEAP_ALLOC_OFFSET + 27] != 0xCD ||
+        page[Process::WinAPI::HEAP_ALLOC_OFFSET + 28] != 0x80 ||
+        page[Process::WinAPI::HEAP_FREE_OFFSET] != 0x48 ||
         page[Process::WinAPI::HEAP_FREE_OFFSET + 17] != 0xCD ||
-        page[Process::WinAPI::CREATE_FILE_A_OFFSET] != 0x57 ||
-        page[Process::WinAPI::CREATE_FILE_A_OFFSET + 33] != 0xB8 ||
-        page[Process::WinAPI::CREATE_FILE_A_OFFSET + 38] != 0xCD ||
+        page[Process::WinAPI::HEAP_FREE_OFFSET + 18] != 0x80 ||
+        page[Process::WinAPI::CREATE_FILE_A_OFFSET] != 0x48 ||
+        page[Process::WinAPI::CREATE_FILE_A_OFFSET + 36] != 0xCD ||
+        page[Process::WinAPI::CREATE_FILE_A_OFFSET + 37] != 0x80 ||
         page[Process::WinAPI::READ_FILE_OFFSET] != 0x48 ||
-        page[Process::WinAPI::READ_FILE_OFFSET + 2] != 0x7C ||
-        page[Process::WinAPI::READ_FILE_OFFSET + 8] != 0x57 ||
-        page[Process::WinAPI::READ_FILE_OFFSET + 9] != 0x56 ||
-        page[Process::WinAPI::READ_FILE_OFFSET + 19] != 0xB8 ||
-        page[Process::WinAPI::READ_FILE_OFFSET + 24] != 0xCD ||
+        page[Process::WinAPI::READ_FILE_OFFSET + 22] != 0xCD ||
+        page[Process::WinAPI::READ_FILE_OFFSET + 23] != 0x80 ||
         page[Process::WinAPI::CLOSE_HANDLE_OFFSET] != 0x57 ||
         page[Process::WinAPI::CLOSE_HANDLE_OFFSET + 9] != 0xCD ||
-        page[Process::WinAPI::RETURN_TO_EXIT_OFFSET] != 0x89 ||
-        page[Process::WinAPI::RETURN_TO_EXIT_OFFSET + 2] != 0xE9 ||
-        page[Process::WinAPI::RETURN_TO_EXIT_OFFSET + 3] != 0xA9 ||
+        page[Process::WinAPI::CLOSE_HANDLE_OFFSET + 10] != 0x80 ||
+        !check_rel32_target(
+            page, Process::WinAPI::CREATE_FILE_A_OFFSET + 46, 5, 0xE8,
+            Process::WinAPI::SET_LAST_ERROR_FROM_ERRNO_OFFSET) ||
+        !check_rel32_target(
+            page, Process::WinAPI::READ_FILE_OFFSET + 43, 5, 0xE8,
+            Process::WinAPI::SET_LAST_ERROR_FROM_ERRNO_OFFSET) ||
+        !check_rel32_target(
+            page, Process::WinAPI::CLOSE_HANDLE_OFFSET + 21, 5, 0xE8,
+            Process::WinAPI::SET_LAST_ERROR_FROM_ERRNO_OFFSET) ||
+        !check_rel32_target(
+            page, Process::WinAPI::SET_FILE_POINTER_OFFSET + 35, 5, 0xE8,
+            Process::WinAPI::SET_LAST_ERROR_FROM_ERRNO_OFFSET) ||
+        !check_rel32_target(
+            page, Process::WinAPI::SET_FILE_POINTER_EX_OFFSET + 52, 5, 0xE8,
+            Process::WinAPI::SET_LAST_ERROR_FROM_ERRNO_OFFSET) ||
+        !check_rel32_target(
+            page, Process::WinAPI::GET_FILE_SIZE_EX_OFFSET + 28, 5, 0xE8,
+            Process::WinAPI::SET_LAST_ERROR_FROM_ERRNO_OFFSET) ||
+        !check_rel32_target(
+            page, Process::WinAPI::GET_FILE_SIZE_OFFSET + 23, 5, 0xE8,
+            Process::WinAPI::SET_LAST_ERROR_FROM_ERRNO_OFFSET) ||
+        !check_rel32_target(
+            page, Process::WinAPI::GET_FILE_ATTRIBUTES_A_OFFSET + 45, 5, 0xE8,
+            Process::WinAPI::SET_LAST_ERROR_FROM_ERRNO_OFFSET) ||
+        !check_rel32_target(
+            page, Process::WinAPI::GET_FILE_ATTRIBUTES_W_OFFSET + 113, 5, 0xE8,
+            Process::WinAPI::SET_LAST_ERROR_FROM_ERRNO_OFFSET) ||
+        !check_rel32_target(
+            page, Process::WinAPI::RETURN_TO_EXIT_OFFSET + 2, 5, 0xE9,
+            Process::WinAPI::EXIT_PROCESS_OFFSET) ||
         Process::WinAPI::build_stub_page(page, 32))
     {
         std::fputs("FAIL: build bounded Win64 compatibility stub page\n", stderr);

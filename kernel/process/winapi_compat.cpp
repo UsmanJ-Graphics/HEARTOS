@@ -75,6 +75,28 @@ namespace
                 static_cast<uint8_t>(encoded >> (index * 8));
         return true;
     }
+
+    bool patch_rel32_branch(uint8_t* page, uint32_t branch_offset,
+                            uint32_t instruction_size,
+                            uint32_t target_offset)
+    {
+        if (!page || instruction_size < 5 ||
+            branch_offset > Process::WinAPI::STUB_PAGE_SIZE - instruction_size ||
+            target_offset >= Process::WinAPI::STUB_PAGE_SIZE)
+            return false;
+        const int64_t displacement = static_cast<int64_t>(target_offset) -
+            (static_cast<int64_t>(branch_offset) +
+             static_cast<int64_t>(instruction_size));
+        if (displacement > INT32_MAX || displacement < INT32_MIN)
+            return false;
+        const uint32_t encoded = static_cast<uint32_t>(
+            static_cast<int32_t>(displacement));
+        const uint32_t disp_offset = branch_offset + instruction_size - 4;
+        for (size_t index = 0; index < sizeof(encoded); ++index)
+            page[disp_offset + index] =
+                static_cast<uint8_t>(encoded >> (index * 8));
+        return true;
+    }
 }
 
 namespace Process
@@ -287,175 +309,273 @@ namespace WinAPI
             0xCD, 0x80,                               // int 0x80
             0x5F, 0xC3                                // pop rdi; ret
         };
-        /* VirtualAlloc(NULL, size, MEM_RESERVE|MEM_COMMIT, PAGE_READWRITE). */
+        /* VirtualAlloc(NULL, size, MEM_RESERVE|MEM_COMMIT, PAGE_READWRITE).
+           Param failure (non-null base, zero size, unsupported flags/protect)
+           -> ERROR_INVALID_PARAMETER (87); allocation failure (rax == 0)
+           -> ERROR_NOT_ENOUGH_MEMORY (8); success returns base in RAX and
+           preserves the prior last-error. */
         static const uint8_t virtual_alloc[] = {
             0x48, 0x85, 0xC9,                         // test rcx,rcx
-            0x75, 0x1C,                               // jne .failure
-            0x41, 0x81, 0xF8, 0x00, 0x30, 0x00, 0x00,// cmp r8d,0x3000
-            0x75, 0x13,                               // jne .failure
-            0x41, 0x83, 0xF9, 0x04,                   // cmp r9d,4
-            0x75, 0x0D,                               // jne .failure
-            0x48, 0x89, 0xD7,                         // mov rdi,rdx
-            0x48, 0xC7, 0xC0, 0x25, 0x00, 0x00, 0x00,// mov rax,ALLOC
-            0xCD, 0x80,                               // int 0x80
-            0xC3,                                     // ret
-            0x31, 0xC0, 0xC3                         // .failure
-        };
-        /* VirtualFree(base, 0, MEM_RELEASE). */
-        static const uint8_t virtual_free[] = {
+            0x75, 0x29,                               // jne .param_fail
             0x48, 0x85, 0xD2,                         // test rdx,rdx
-            0x75, 0x1A,                               // jne .failure
-            0x41, 0x81, 0xF8, 0x00, 0x80, 0x00, 0x00,// cmp r8d,0x8000
-            0x75, 0x11,                               // jne .failure
-            0x48, 0x89, 0xCF,                         // mov rdi,rcx
-            0xB8, 0x26, 0x00, 0x00, 0x00,             // mov eax,FREE
+            0x74, 0x24,                               // jz .param_fail
+            0x41, 0x81, 0xF8, 0x00, 0x30, 0x00, 0x00,// cmp r8d,0x3000
+            0x75, 0x1B,                               // jne .param_fail
+            0x41, 0x83, 0xF9, 0x04,                   // cmp r9d,4
+            0x75, 0x15,                               // jne .param_fail
+            0x57,                                     // preserve Win64 rdi
+            0x48, 0x89, 0xD7,                         // mov rdi,rdx
+            0x6A, 0x25, 0x58,                         // push ALLOC; pop rax
             0xCD, 0x80,                               // int 0x80
+            0x5F,                                     // pop rdi
             0x48, 0x85, 0xC0,                         // test rax,rax
-            0x0F, 0x95, 0xC0,                         // setne al
+            0x75, 0x05,                               // jnz .success
+            0x6A, 0x08, 0x59,                         // push 8; pop rcx (ERROR_NOT_ENOUGH_MEMORY)
+            0xEB, 0x04,                               // jmp .seterr
+            0xC3,                                     // .success: ret (RAX = base)
+            0x6A, 0x57, 0x59,                         // .param_fail: push 87; pop rcx (ERROR_INVALID_PARAMETER)
+            0x57,                                     // .seterr: preserve rdi
+            0x89, 0xCF,                               // mov edi,ecx
+            0x6A, 0x30, 0x58,                         // push SET_LAST_ERROR; pop rax
+            0xCD, 0x80,                               // int 0x80
+            0x5F,                                     // pop rdi
+            0x31, 0xC0,                               // xor eax,eax (NULL)
+            0xC3                                      // ret
+        };
+        /* VirtualFree(base, 0, MEM_RELEASE).
+           Invalid parameters or failed USER_MEMORY_FREE (rax == 0) set
+           ERROR_INVALID_PARAMETER (87) and return FALSE; success returns
+           TRUE and preserves last-error. */
+        static const uint8_t virtual_free[] = {
+            0x48, 0x85, 0xC9,                         // test rcx,rcx
+            0x74, 0x21,                               // jz .fail
+            0x48, 0x85, 0xD2,                         // test rdx,rdx
+            0x75, 0x1C,                               // jne .fail
+            0x41, 0x81, 0xF8, 0x00, 0x80, 0x00, 0x00,// cmp r8d,0x8000
+            0x75, 0x13,                               // jne .fail
+            0x57,                                     // preserve Win64 rdi
+            0x48, 0x89, 0xCF,                         // mov rdi,rcx
+            0x6A, 0x26, 0x58,                         // push FREE; pop rax
+            0xCD, 0x80,                               // int 0x80
+            0x5F,                                     // pop rdi
+            0x48, 0x85, 0xC0,                         // test rax,rax
+            0x74, 0x04,                               // jz .fail
+            0x6A, 0x01, 0x58,                         // push 1; pop rax (TRUE)
             0xC3,                                     // ret
-            0x31, 0xC0, 0xC3                         // .failure
+            0x57,                                     // .fail: preserve rdi
+            0x6A, 0x57, 0x5F,                         // push 87; pop rdi (ERROR_INVALID_PARAMETER)
+            0x6A, 0x30, 0x58,                         // push SET_LAST_ERROR; pop rax
+            0xCD, 0x80,                               // int 0x80
+            0x5F,                                     // pop rdi
+            0x31, 0xC0,                               // xor eax,eax (FALSE)
+            0xC3                                      // ret
         };
         /* A single process-private heap handle; all returned pages are zeroed. */
         static const uint8_t get_process_heap[] = {
             0xB8, 0x01, 0x00, 0x00, 0x00,             // mov eax,1
             0xC3                                      // ret
         };
-        /* HeapAlloc(handle=1, flags=0|HEAP_ZERO_MEMORY, size). */
+        /* HeapAlloc(handle=1, flags=0|HEAP_ZERO_MEMORY, size).
+           Param failure -> ERROR_INVALID_PARAMETER (87); allocation failure
+           (rax == 0) -> ERROR_NOT_ENOUGH_MEMORY (8); success preserves
+           last-error. */
         static const uint8_t heap_alloc[] = {
-            0x83, 0xF9, 0x01,                         // cmp ecx,1
-            0x75, 0x14,                               // jne .failure
+            0x48, 0x83, 0xF9, 0x01,                   // cmp rcx,1
+            0x75, 0x23,                               // jne .param_fail
             0x85, 0xD2,                               // test edx,edx
-            0x74, 0x05,                               // jz .allocate
+            0x74, 0x05,                               // jz .check_size
             0x83, 0xFA, 0x08,                         // cmp edx,8
-            0x75, 0x0B,                               // jne .failure
-            0x4C, 0x89, 0xC7,                         // .allocate: mov rdi,r8
-            0xB8, 0x25, 0x00, 0x00, 0x00,             // mov eax,ALLOC
-            0xCD, 0x80,                               // int 0x80
-            0xC3,                                     // ret
-            0x31, 0xC0, 0xC3                         // .failure
-        };
-        /* HeapFree(handle=1, flags=0, allocation). */
-        static const uint8_t heap_free[] = {
-            0x83, 0xF9, 0x01,                         // cmp ecx,1
-            0x75, 0x0F,                               // jne .failure
-            0x85, 0xD2,                               // test edx,edx
-            0x75, 0x0B,                               // jne .failure
+            0x75, 0x1A,                               // jne .param_fail
+            0x4D, 0x85, 0xC0,                         // .check_size: test r8,r8
+            0x74, 0x15,                               // jz .param_fail
+            0x57,                                     // preserve Win64 rdi
             0x4C, 0x89, 0xC7,                         // mov rdi,r8
-            0xB8, 0x26, 0x00, 0x00, 0x00,             // mov eax,FREE
+            0x6A, 0x25, 0x58,                         // push ALLOC; pop rax
             0xCD, 0x80,                               // int 0x80
-            0xC3,                                     // ret
-            0x31, 0xC0, 0xC3                         // .failure
+            0x5F,                                     // pop rdi
+            0x48, 0x85, 0xC0,                         // test rax,rax
+            0x75, 0x05,                               // jnz .success
+            0x6A, 0x08, 0x59,                         // push 8; pop rcx (ERROR_NOT_ENOUGH_MEMORY)
+            0xEB, 0x04,                               // jmp .seterr
+            0xC3,                                     // .success: ret (RAX = base)
+            0x6A, 0x57, 0x59,                         // .param_fail: push 87; pop rcx (ERROR_INVALID_PARAMETER)
+            0x57,                                     // .seterr: preserve rdi
+            0x89, 0xCF,                               // mov edi,ecx
+            0x6A, 0x30, 0x58,                         // push SET_LAST_ERROR; pop rax
+            0xCD, 0x80,                               // int 0x80
+            0x5F,                                     // pop rdi
+            0x31, 0xC0,                               // xor eax,eax (NULL)
+            0xC3                                      // ret
         };
-        /* CreateFileA: existing files with GENERIC_READ only. */
+        /* HeapFree(handle=1, flags=0, allocation).
+           Invalid handle/flags or failed USER_MEMORY_FREE (including NULL
+           or unowned pointer) set ERROR_INVALID_PARAMETER (87) and return
+           FALSE; success returns TRUE and preserves last-error. */
+        static const uint8_t heap_free[] = {
+            0x48, 0x83, 0xF9, 0x01,                   // cmp rcx,1
+            0x75, 0x17,                               // jne .fail
+            0x85, 0xD2,                               // test edx,edx
+            0x75, 0x13,                               // jne .fail
+            0x57,                                     // preserve Win64 rdi
+            0x4C, 0x89, 0xC7,                         // mov rdi,r8
+            0x6A, 0x26, 0x58,                         // push FREE; pop rax
+            0xCD, 0x80,                               // int 0x80
+            0x5F,                                     // pop rdi
+            0x48, 0x85, 0xC0,                         // test rax,rax
+            0x74, 0x04,                               // jz .fail
+            0x6A, 0x01, 0x58,                         // push 1; pop rax (TRUE)
+            0xC3,                                     // ret
+            0x57,                                     // .fail: preserve rdi
+            0x6A, 0x57, 0x5F,                         // push 87; pop rdi (ERROR_INVALID_PARAMETER)
+            0x6A, 0x30, 0x58,                         // push SET_LAST_ERROR; pop rax
+            0xCD, 0x80,                               // int 0x80
+            0x5F,                                     // pop rdi
+            0x31, 0xC0,                               // xor eax,eax (FALSE)
+            0xC3                                      // ret
+        };
+        /* CreateFileA: existing files with GENERIC_READ only.
+           Null path or unsupported access/security/disposition sets
+           ERROR_INVALID_PARAMETER (87); a real VFS/kernel failure (errno in
+           RAX) is translated through set_last_error_from_errno. Returns
+           INVALID_HANDLE_VALUE on any failure and preserves last-error on
+           success. */
         static const uint8_t create_file_a[] = {
+            0x48, 0x85, 0xC9,                         // test rcx,rcx
+            0x74, 0x36,                               // jz .param_fail
+            0x81, 0xFA, 0x00, 0x00, 0x00, 0x80,       // cmp edx,GENERIC_READ
+            0x75, 0x2E,                               // jne .param_fail
+            0x4D, 0x85, 0xC9,                         // test r9,r9 (security attrs)
+            0x75, 0x29,                               // jne .param_fail
+            0x83, 0x7C, 0x24, 0x28, 0x03,             // cmp dword [rsp+0x28],OPEN_EXISTING
+            0x75, 0x22,                               // jne .param_fail
             0x57,                                     // preserve Win64 nonvolatile rdi
             0x56,                                     // preserve Win64 nonvolatile rsi
-            0x81, 0xFA, 0x00, 0x00, 0x00, 0x80,     // cmp edx,GENERIC_READ
-            0x75, 0x26,                               // jne .failure
-            0x4D, 0x85, 0xC9,                         // test r9,r9 (security attrs)
-            0x75, 0x21,                               // jne .failure
-            0x81, 0x7C, 0x24, 0x38, 0x03, 0, 0, 0, // cmp [rsp+38],OPEN_EXISTING
-            0x75, 0x17,                               // jne .failure
             0x48, 0x89, 0xCF,                         // mov rdi,rcx
-            0xBE, 0x01, 0, 0, 0,                     // mov esi,READ
-            0xB8, 0x07, 0, 0, 0,                     // mov eax,OPEN_FILE
+            0x6A, 0x01, 0x5E,                         // push READ; pop rsi
+            0x6A, 0x07, 0x58,                         // push OPEN_FILE; pop rax
             0xCD, 0x80,                               // int 0x80
+            0x5E,                                     // pop rsi
+            0x5F,                                     // pop rdi
             0x48, 0x85, 0xC0,                         // test rax,rax
-            0x78, 0x03,                               // js .failure
-            0x5E, 0x5F,                               // pop rsi; pop rdi
+            0x78, 0x01,                               // js .syscall_fail
+            0xC3,                                     // ret (RAX = handle)
+            0xE8, 0x00, 0x00, 0x00, 0x00,             // .syscall_fail: call errno mapper (patched)
+            0x48, 0xC7, 0xC0, 0xFF, 0xFF, 0xFF, 0xFF, // mov rax,-1 (INVALID_HANDLE_VALUE)
             0xC3,                                     // ret
-            0x5E, 0x5F,                               // .failure: restore rsi/rdi
-            0x48, 0xC7, 0xC0, 0xFF, 0xFF, 0xFF, 0xFF,// .failure: -1
-            0xC3
+            0x6A, 0xEA, 0x58,                         // .param_fail: push -EINVAL; pop rax
+            0xEB, 0xEE                                // jmp .syscall_fail
         };
-        /* ReadFile(handle,buffer,size,bytesRead,NULL) -> READ_FILE syscall. */
+        constexpr uint32_t CREATE_FILE_A_ERRNO_CALL_OFFSET = 46;
+        /* ReadFile(handle,buffer,size,bytesRead,NULL) -> READ_FILE syscall.
+           Non-null OVERLAPPED sets ERROR_INVALID_PARAMETER (87); kernel
+           errno is translated through set_last_error_from_errno. Success writes
+           *bytesRead (if non-null) and preserves last-error. */
         static const uint8_t read_file[] = {
-            0x48, 0x83, 0x7C, 0x24, 0x28, 0x00,   // reject OVERLAPPED before pushes
-            0x75, 0x2C,                               // jne .overlapped
+            0x48, 0x83, 0x7C, 0x24, 0x28, 0x00,       // cmp qword [rsp+0x28],0
+            0x75, 0x2B,                               // jne .param_fail
             0x57,                                     // preserve Win64 nonvolatile rdi
             0x56,                                     // preserve Win64 nonvolatile rsi
             0x48, 0x89, 0xCF,                         // mov rdi,rcx (handle)
             0x48, 0x89, 0xD6,                         // mov rsi,rdx (buffer)
-            0x4C, 0x89, 0xC2,                         // mov rdx,r8 (length)
-            0xB8, 0x08, 0, 0, 0,                     // mov eax,READ_FILE
+            0x44, 0x89, 0xC2,                         // mov edx,r8d (DWORD length)
+            0x6A, 0x08, 0x58,                         // push READ_FILE; pop rax
             0xCD, 0x80,                               // int 0x80
+            0x5E,                                     // pop rsi
+            0x5F,                                     // pop rdi
             0x48, 0x85, 0xC0,                         // test rax,rax
-            0x78, 0x10,                               // js .failure
+            0x78, 0x0C,                               // js .syscall_fail
             0x4D, 0x85, 0xC9,                         // test r9,r9
             0x74, 0x03,                               // jz .no_count
             0x41, 0x89, 0x01,                         // mov [r9],eax
-            0xB8, 0x01, 0, 0, 0,                     // .no_count: TRUE
-            0x5E, 0x5F, 0xC3,                         // pop rsi; pop rdi; ret
-            0x31, 0xC0,                               // .syscall_failure: FALSE
-            0x5E, 0x5F, 0xC3,
-            0x31, 0xC0,
-            0xC3                                        // .overlapped: FALSE
+            0x6A, 0x01, 0x58,                         // .no_count: push TRUE; pop rax
+            0xC3,                                     // ret
+            0xE8, 0x00, 0x00, 0x00, 0x00,             // .syscall_fail: call errno mapper (patched)
+            0x31, 0xC0,                               // xor eax,eax (FALSE)
+            0xC3,                                     // ret
+            0x6A, 0xEA, 0x58,                         // .param_fail: push -EINVAL; pop rax
+            0xEB, 0xF3                                // jmp .syscall_fail
         };
-        /* CloseHandle(handle) -> process-private CLOSE_FILE descriptor. */
+        constexpr uint32_t READ_FILE_ERRNO_CALL_OFFSET = 43;
+        /* CloseHandle(handle) -> process-private CLOSE_FILE descriptor.
+           Success returns TRUE and preserves last-error; failure (errno in
+           RAX) is translated through set_last_error_from_errno and returns
+           FALSE. */
         static const uint8_t close_handle[] = {
             0x57,                                     // preserve Win64 nonvolatile rdi
             0x48, 0x89, 0xCF,                         // mov rdi,rcx
-            0xB8, 0x0B, 0, 0, 0,                     // mov eax,CLOSE_FILE
+            0xB8, 0x0B, 0x00, 0x00, 0x00,             // mov eax,CLOSE_FILE
             0xCD, 0x80,                               // int 0x80
-            0x48, 0x85, 0xC0,                         // test rax,rax
-            0x0F, 0x94, 0xC0,                         // sete al
-            0x0F, 0xB6, 0xC0,                         // movzx eax,al
             0x5F,                                     // pop rdi
-            0xC3
+            0x48, 0x85, 0xC0,                         // test rax,rax
+            0x78, 0x04,                               // js .fail
+            0x6A, 0x01, 0x58,                         // push 1; pop rax (TRUE)
+            0xC3,                                     // ret
+            0xE8, 0x00, 0x00, 0x00, 0x00,             // .fail: call errno mapper (patched)
+            0x31, 0xC0,                               // xor eax,eax (FALSE)
+            0xC3                                      // ret
         };
-        /* SetFilePointer(handle, low, NULL, origin): bounded 32-bit seek. */
+        constexpr uint32_t CLOSE_HANDLE_ERRNO_CALL_OFFSET = 21;
+        /* SetFilePointer(handle, low, NULL, origin): bounded 32-bit seek.
+           Non-null high pointer or unsupported origin sets
+           ERROR_INVALID_PARAMETER (87); syscall errno is translated through
+           set_last_error_from_errno. Returns INVALID_SET_FILE_POINTER (-1) on
+           failure and preserves last-error on success. */
         static const uint8_t set_file_pointer[] = {
             0x4D, 0x85, 0xC0,                         // test r8,r8 (high pointer)
-            0x75, 0x36,                               // jne .invalid
+            0x75, 0x29,                               // jne .param_fail
             0x41, 0x83, 0xF9, 0x02,                   // cmp r9d,FILE_END
-            0x77, 0x30,                               // ja .invalid
-            0x53,                                     // preserve rbx
-            0x57,                                     // preserve rdi
-            0x56,                                     // preserve rsi
-            0x44, 0x89, 0xCB,                         // mov ebx,r9d (origin)
+            0x77, 0x23,                               // ja .param_fail
+            0x57,                                     // preserve Win64 nonvolatile rdi
+            0x56,                                     // preserve Win64 nonvolatile rsi
             0x48, 0x89, 0xCF,                         // mov rdi,rcx (handle)
             0x48, 0x63, 0xF2,                         // movsxd rsi,edx (signed displacement)
-            0x44, 0x89, 0xCA,                         // mov edx,r9d (origin syscall arg)
-            0xB8, 0x28, 0, 0, 0,                     // mov eax,SEEK_FILE_EX (40)
+            0x44, 0x89, 0xCA,                         // mov edx,r9d (origin syscall arg; r8==0)
+            0x6A, 0x28, 0x58,                         // push SEEK_FILE_EX; pop rax
             0xCD, 0x80,                               // int 0x80
+            0x5E,                                     // pop rsi
+            0x5F,                                     // pop rdi
             0x48, 0x85, 0xC0,                         // test rax,rax
-            0x78, 0x0C,                               // js .seek_failed
-            0x85, 0xDB,                               // test ebx,ebx
-            0x75, 0x04,                               // jne .use_kernel_position
-            0x89, 0xF0,                               // mov eax,esi (FILE_BEGIN result)
-            0xEB, 0x00,                               // jmp .success
-            0x5E, 0x5F, 0x5B, 0xC3,                   // .use_kernel_position / .success
-            0xB8, 0xFF, 0xFF, 0xFF, 0xFF,           // .seek_failed: INVALID_SET_FILE_POINTER
-            0x5E, 0x5F, 0x5B, 0xC3,
-            0xB8, 0xFF, 0xFF, 0xFF, 0xFF,           // .invalid: INVALID_SET_FILE_POINTER
-            0xC3
+            0x78, 0x01,                               // js .syscall_fail
+            0xC3,                                     // ret (EAX = new position, upper 32 zeroed)
+            0xE8, 0x00, 0x00, 0x00, 0x00,             // .syscall_fail: call errno mapper (patched)
+            0xB8, 0xFF, 0xFF, 0xFF, 0xFF,             // mov eax,INVALID_SET_FILE_POINTER
+            0xC3,                                     // ret
+            0x6A, 0xEA, 0x58,                         // .param_fail: push -EINVAL; pop rax
+            0xEB, 0xF0                                // jmp .syscall_fail
         };
+        constexpr uint32_t SET_FILE_POINTER_ERRNO_CALL_OFFSET = 35;
         /* SetFilePointerEx(handle, LARGE_INTEGER*, optional result, origin).
-           Kernel copy helpers validate both pointers before reading/writing. */
+           Kernel copy helpers validate both pointers before reading/writing.
+           A null displacement pointer or unsupported origin sets
+           ERROR_INVALID_PARAMETER (87); a real VFS/pointer failure (errno in
+           RAX) is translated through set_last_error_from_errno and returns
+           FALSE. Success returns TRUE (1) and preserves last-error. */
         static const uint8_t set_file_pointer_ex[] = {
-            0x53,                                     // preserve rbx
-            0x57,                                     // preserve rdi
-            0x56,                                     // preserve rsi
+            0x53,                                     // preserve Win64 nonvolatile rbx
+            0x57,                                     // preserve Win64 nonvolatile rdi
+            0x56,                                     // preserve Win64 nonvolatile rsi
             0x48, 0x85, 0xD2,                         // test rdx,rdx
-            0x74, 0x31,                               // jz .invalid
+            0x74, 0x29,                               // jz .param_fail
             0x41, 0x83, 0xF9, 0x02,                   // cmp r9d,FILE_END
-            0x77, 0x2B,                               // ja .invalid
+            0x77, 0x23,                               // ja .param_fail
             0x48, 0x89, 0xCF,                         // mov rdi,rcx (handle)
             0x48, 0x89, 0xD6,                         // mov rsi,rdx (offset ptr)
             0x44, 0x89, 0xCA,                         // mov edx,r9d (origin)
             0x4C, 0x89, 0xC3,                         // mov rbx,r8 (optional output)
-            0x41, 0xB8, 0x58, 0x50, 0x46, 0x53,     // mov r8d,SEEK mode tag
-            0xB8, 0x28, 0, 0, 0,                     // mov eax,SEEK_FILE_EX
+            0x41, 0xB8, 0x58, 0x50, 0x46, 0x53,       // mov r8d,SEEK mode tag
+            0x6A, 0x28, 0x58,                         // push SEEK_FILE_EX; pop rax
             0xCD, 0x80,                               // int 0x80
             0x48, 0x85, 0xC0,                         // test rax,rax
-            0x78, 0x07,                               // js .failure
-            0xB8, 0x01, 0, 0, 0,                     // mov eax,TRUE
-            0xEB, 0x02,                               // jmp .return
-            0x31, 0xC0,                               // .failure: xor eax,eax
-            0x5E, 0x5F, 0x5B, 0xC3,                   // .return
-            0x31, 0xC0,                               // .invalid
-            0x5E, 0x5F, 0x5B, 0xC3
+            0x78, 0x0A,                               // js .syscall_fail
+            0x6A, 0x01, 0x58,                         // push 1; pop rax (TRUE)
+            0x5E, 0x5F, 0x5B, 0xC3,                   // pop rsi; pop rdi; pop rbx; ret
+            0x6A, 0xEA, 0x58,                         // .param_fail: push -EINVAL; pop rax
+            0xE8, 0x00, 0x00, 0x00, 0x00,             // .syscall_fail: call errno mapper (patched)
+            0x5E, 0x5F, 0x5B,                         // pop rsi; pop rdi; pop rbx
+            0x31, 0xC0,                               // xor eax,eax (FALSE)
+            0xC3                                      // ret
         };
+        constexpr uint32_t SET_FILE_POINTER_EX_ERRNO_CALL_OFFSET = 52;
         /* GetFileSizeEx(handle, lpFileSize) -> GET_FILE_SIZE(fd, lpFileSize).
            The kernel validates lpFileSize and stores the 64-bit size with
            copy_to_user, so a bad pointer yields FALSE instead of a fault and
@@ -465,58 +585,93 @@ namespace WinAPI
             0x56,                                     // preserve Win64 nonvolatile rsi
             0x48, 0x89, 0xCF,                         // mov rdi,rcx (handle)
             0x48, 0x89, 0xD6,                         // mov rsi,rdx (PLARGE_INTEGER)
-            0xB8, 0x27, 0, 0, 0,                     // mov eax,GET_FILE_SIZE (39)
+            0xB8, 0x27, 0x00, 0x00, 0x00,             // mov eax,GET_FILE_SIZE (39)
             0xCD, 0x80,                               // int 0x80
             0x48, 0x85, 0xC0,                         // test rax,rax
             0x75, 0x08,                               // jnz .failure
-            0xB8, 0x01, 0, 0, 0,                     // mov eax,TRUE
+            0xB8, 0x01, 0x00, 0x00, 0x00,             // mov eax,TRUE
             0x5E, 0x5F, 0xC3,                         // pop rsi; pop rdi; ret
-            0xE8, 0x5F, 0x02, 0, 0,                  // .failure: call errno mapper
+            0xE8, 0x00, 0x00, 0x00, 0x00,             // .failure: call errno mapper (patched)
             0x31, 0xC0,                               // FALSE
             0x5E, 0x5F, 0xC3                          // pop rsi; pop rdi; ret
         };
-        static_assert(sizeof(get_file_size_ex) == 38,
-                      "GetFileSizeEx failure helper displacement changed");
+        constexpr uint32_t GET_FILE_SIZE_EX_ERRNO_CALL_OFFSET = 28;
 
-        /* GetFileAttributesA(path) returns NORMAL, DIRECTORY, or INVALID. */
+        /* GetFileAttributesA(path) returns NORMAL, DIRECTORY, or INVALID.
+           NULL path sets ERROR_INVALID_PARAMETER (87); kernel errno (e.g.
+           ENOENT/EFAULT/EINVAL) is translated through set_last_error_from_errno.
+           Success preserves last-error. */
         static const uint8_t get_file_attributes_a[] = {
+            0x48, 0x85, 0xC9,                         // test rcx,rcx
+            0x74, 0x33,                               // jz .param_fail
             0x57,                                     // preserve Win64 nonvolatile rdi
             0x48, 0x89, 0xCF,                         // mov rdi,rcx (path)
-            0xB8, 0x29, 0, 0, 0,                     // mov eax,GET_PATH_KIND (41)
+            0x6A, 0x29, 0x58,                         // push GET_PATH_KIND; pop rax
             0xCD, 0x80,                               // int 0x80
+            0x5F,                                     // pop rdi
             0x48, 0x85, 0xC0,                         // test rax,rax
-            0x78, 0x18,                               // js .invalid
+            0x78, 0x19,                               // js .syscall_fail
             0x83, 0xF8, 0x01,                         // cmp eax,FILE
-            0x74, 0x0C,                               // je .file
+            0x74, 0x0B,                               // je .file
             0x83, 0xF8, 0x02,                         // cmp eax,DIRECTORY
-            0x75, 0x0E,                               // jne .invalid
-            0xB8, 0x10, 0, 0, 0,                     // FILE_ATTRIBUTE_DIRECTORY
-            0x5F, 0xC3,                               // pop rdi; ret
-            0xB8, 0x80, 0, 0, 0,                     // .file: FILE_ATTRIBUTE_NORMAL
-            0x5F, 0xC3,                               // pop rdi; ret
-            0xB8, 0xFF, 0xFF, 0xFF, 0xFF,           // .invalid: INVALID_FILE_ATTRIBUTES
-            0x5F, 0xC3
+            0x75, 0x09,                               // jne .unexpected
+            0xB8, 0x10, 0x00, 0x00, 0x00,             // FILE_ATTRIBUTE_DIRECTORY
+            0xC3,                                     // ret
+            0xB8, 0x80, 0x00, 0x00, 0x00,             // .file: FILE_ATTRIBUTE_NORMAL
+            0xC3,                                     // ret
+            0x6A, 0xFF, 0x58,                         // .unexpected: push -1; pop rax
+            0xE8, 0x00, 0x00, 0x00, 0x00,             // .syscall_fail: call errno mapper (patched)
+            0xB8, 0xFF, 0xFF, 0xFF, 0xFF,             // mov eax,INVALID_FILE_ATTRIBUTES
+            0xC3,                                     // ret
+            0x6A, 0xEA, 0x58,                         // .param_fail: push -EINVAL; pop rax
+            0xEB, 0xF0                                // jmp .syscall_fail
         };
-        /* GetFileAttributesW converts bounded ASCII UTF-16 paths on the stack. */
+        constexpr uint32_t GET_FILE_ATTRIBUTES_A_ERRNO_CALL_OFFSET = 45;
+        /* GetFileAttributesW converts bounded ASCII UTF-16 paths on the stack.
+           NULL, non-ASCII, or overlong paths set ERROR_INVALID_PARAMETER (87);
+           a VFS/kernel failure (errno in RAX) is translated through
+           set_last_error_from_errno and returns INVALID_FILE_ATTRIBUTES.
+           Success preserves last-error. */
         static const uint8_t get_file_attributes_w[] = {
-            0x57, 0x56, 0x48, 0x81, 0xEC, 0x20, 0x01, 0, 0,
-            0x48, 0x89, 0xCE, 0x48, 0x8D, 0x7C, 0x24, 0x20,
-            0x45, 0x31, 0xD2, 0x48, 0x85, 0xC9, 0x0F, 0x84, 0x54, 0, 0, 0,
-            0x42, 0x0F, 0xB7, 0x04, 0x56, 0x66, 0x85, 0xC0,
-            0x0F, 0x84, 0x1F, 0, 0, 0,
-            0x83, 0xF8, 0x7F, 0x0F, 0x87, 0x3D, 0, 0, 0,
-            0x41, 0x81, 0xFA, 0xFF, 0, 0, 0, 0x0F, 0x83, 0x30, 0, 0, 0,
-            0x42, 0x88, 0x04, 0x17, 0x41, 0xFF, 0xC2, 0xEB, 0xD3,
-            0x42, 0xC6, 0x04, 0x17, 0,
-            0xB8, 0x29, 0, 0, 0, 0xCD, 0x80, 0x48, 0x85, 0xC0,
-            0x0F, 0x88, 0x12, 0, 0, 0,
-            0x83, 0xF8, 1, 0x0F, 0x84, 0x1D, 0, 0, 0,
-            0x83, 0xF8, 2, 0x0F, 0x84, 0x0A, 0, 0, 0,
-            0xB8, 0xFF, 0xFF, 0xFF, 0xFF, 0xE9, 0x0F, 0, 0, 0,
-            0xB8, 0x10, 0, 0, 0, 0xE9, 0x05, 0, 0, 0,
-            0xB8, 0x80, 0, 0, 0,
-            0x48, 0x81, 0xC4, 0x20, 0x01, 0, 0, 0x5E, 0x5F, 0xC3
+            0x57, 0x56,                               // push rdi; push rsi
+            0x48, 0x81, 0xEC, 0x20, 0x01, 0x00, 0x00, // sub rsp, 0x120
+            0x48, 0x89, 0xCE,                         // mov rsi, rcx
+            0x48, 0x8D, 0x7C, 0x24, 0x20,             // lea rdi, [rsp+0x20]
+            0x45, 0x31, 0xD2,                         // xor r10d, r10d
+            0x48, 0x85, 0xC9,                         // test rcx, rcx
+            0x74, 0x50,                               // jz .param_fail
+            0x42, 0x0F, 0xB7, 0x04, 0x56,             // .loop: movzx eax, word [rsi+r10*2]
+            0x66, 0x85, 0xC0,                         // test ax, ax
+            0x74, 0x17,                               // jz .done_copy
+            0x83, 0xF8, 0x7F,                         // cmp eax, 0x7F
+            0x77, 0x41,                               // ja .param_fail
+            0x41, 0x81, 0xFA, 0xFF, 0x00, 0x00, 0x00, // cmp r10d, 255
+            0x73, 0x38,                               // jae .param_fail
+            0x42, 0x88, 0x04, 0x17,                   // mov [rdi+r10], al
+            0x41, 0xFF, 0xC2,                         // inc r10d
+            0xEB, 0xDF,                               // jmp .loop
+            0x42, 0xC6, 0x04, 0x17, 0x00,             // .done_copy: mov byte [rdi+r10], 0
+            0x6A, 0x29, 0x58,                         // push GET_PATH_KIND; pop rax
+            0xCD, 0x80,                               // int 0x80
+            0x48, 0x85, 0xC0,                         // test rax, rax
+            0x78, 0x28,                               // js .syscall_fail
+            0x83, 0xF8, 0x01,                         // cmp eax, 1
+            0x74, 0x0C,                               // je .file
+            0x83, 0xF8, 0x02,                         // cmp eax, 2
+            0x75, 0x1B,                               // jne .unexpected
+            0xB8, 0x10, 0x00, 0x00, 0x00,             // mov eax, FILE_ATTRIBUTE_DIRECTORY
+            0xEB, 0x05,                               // jmp .epilogue
+            0xB8, 0x80, 0x00, 0x00, 0x00,             // .file: mov eax, FILE_ATTRIBUTE_NORMAL
+            0x48, 0x81, 0xC4, 0x20, 0x01, 0x00, 0x00, // .epilogue: add rsp, 0x120
+            0x5E, 0x5F, 0xC3,                         // pop rsi; pop rdi; ret
+            0x6A, 0xEA, 0x58,                         // .param_fail: push -EINVAL; pop rax
+            0xEB, 0x03,                               // jmp .syscall_fail
+            0x6A, 0xFF, 0x58,                         // .unexpected: push -1; pop rax
+            0xE8, 0x00, 0x00, 0x00, 0x00,             // .syscall_fail: call errno mapper (patched)
+            0xB8, 0xFF, 0xFF, 0xFF, 0xFF,             // mov eax, INVALID_FILE_ATTRIBUTES
+            0xEB, 0xE2                                // jmp .epilogue
         };
+        constexpr uint32_t GET_FILE_ATTRIBUTES_W_ERRNO_CALL_OFFSET = 113;
         static const uint8_t get_command_line_a[] = {
             0x48, 0x8D, 0x05, 0x39, 0, 0, 0, 0xC3
         };
@@ -776,46 +931,57 @@ namespace WinAPI
             0x56,                                     // preserve Win64 nonvolatile rsi
             0x48, 0x89, 0xCF,                         // mov rdi,rcx (handle)
             0x48, 0x89, 0xD6,                         // mov rsi,rdx (optional high pointer)
-            0xB8, 0x2E, 0, 0, 0,                     // mov eax,GET_FILE_SIZE_LOW (46)
+            0xB8, 0x2E, 0x00, 0x00, 0x00,             // mov eax,GET_FILE_SIZE_LOW (46)
             0xCD, 0x80,                               // int 0x80
             0x48, 0x85, 0xC0,                         // test rax,rax
             0x78, 0x03,                               // js .failure
             0x5E, 0x5F, 0xC3,                         // pop rsi; pop rdi; ret
-            0xE8, 0x64, 0, 0, 0,                     // .failure: call errno mapper
-            0xB8, 0xFF, 0xFF, 0xFF, 0xFF,           // .failure: INVALID_FILE_SIZE
+            0xE8, 0x00, 0x00, 0x00, 0x00,             // .failure: call errno mapper (patched)
+            0xB8, 0xFF, 0xFF, 0xFF, 0xFF,             // INVALID_FILE_SIZE
             0x5E, 0x5F, 0xC3                          // pop rsi; pop rdi; ret
         };
+        constexpr uint32_t GET_FILE_SIZE_ERRNO_CALL_OFFSET = 23;
 
-        /* Convert file-size syscall errno values and store the Win32 error in
-           the current thread's last-error slot. */
+        /* Convert syscall errno values in RAX and store the Win32 error in the
+           current thread's last-error slot. Handles ENOENT (-2), EBADF (-9),
+           EACCES (-13), EFAULT (-14), EINVAL (-22), and EMFILE (-24); any
+           other errno maps to ERROR_GEN_FAILURE (31). Preserves RDI; clobbers
+           only Win64 volatile RAX/RCX/RDX. */
         static const uint8_t set_last_error_from_errno[] = {
             0x57,                                     // preserve rdi
-            0xB9, 0x1F, 0, 0, 0,                     // default ERROR_GEN_FAILURE (31)
-            0x48, 0x83, 0xF8, 0xF7,                   // cmp rax,-EBADF (-9)
-            0x74, 0x0E,                               // je .invalid_handle
-            0x48, 0x83, 0xF8, 0xF2,                   // cmp rax,-EFAULT (-14)
-            0x74, 0x0F,                               // je .no_access
-            0x48, 0x83, 0xF8, 0xEA,                   // cmp rax,-EINVAL (-22)
-            0x74, 0x10,                               // je .invalid_parameter
-            0xEB, 0x13,                               // jmp .set_error
-            0xB9, 0x06, 0, 0, 0,                     // ERROR_INVALID_HANDLE
-            0xEB, 0x0C,                               // jmp .set_error
-            0xB9, 0xE6, 0x03, 0, 0,                  // ERROR_NOACCESS (998)
-            0xEB, 0x05,                               // jmp .set_error
-            0xB9, 0x57, 0, 0, 0,                     // ERROR_INVALID_PARAMETER (87)
-            0x89, 0xCF,                               // mov edi,ecx
-            0xB8, 0x30, 0, 0, 0,                     // mov eax,SET_LAST_ERROR (48)
+            0x6A, 0x1F, 0x5F,                         // push 31; pop rdi (default ERROR_GEN_FAILURE)
+            0x48, 0x8D, 0x0D, 0x1E, 0x00, 0x00, 0x00, // lea rcx, [rip + .table]
+            0x48, 0x0F, 0xBE, 0x11,                   // .loop: movsx rdx, byte [rcx]
+            0x85, 0xD2,                               // test edx, edx
+            0x74, 0x0F,                               // jz .set_error
+            0x48, 0x39, 0xD0,                         // cmp rax, rdx
+            0x74, 0x06,                               // je .found
+            0x48, 0x83, 0xC1, 0x03,                   // add rcx, 3
+            0xEB, 0xED,                               // jmp .loop
+            0x0F, 0xB7, 0x79, 0x01,                   // .found: movzx edi, word [rcx+1]
+            0x6A, 0x30, 0x58,                         // .set_error: push SET_LAST_ERROR (48); pop rax
             0xCD, 0x80,                               // int 0x80
-            0x5F, 0xC3                                // pop rdi; ret
+            0x5F,                                     // pop rdi
+            0xC3,                                     // ret
+            // .table (offset 41 = 0x29; RIP after lea at 11 = 11 + 0x1E = 41):
+            0xFE, 0x02, 0x00,                         // -2  (ENOENT) -> 2   (ERROR_FILE_NOT_FOUND)
+            0xF7, 0x06, 0x00,                         // -9  (EBADF)  -> 6   (ERROR_INVALID_HANDLE)
+            0xF3, 0x05, 0x00,                         // -13 (EACCES) -> 5   (ERROR_ACCESS_DENIED)
+            0xF2, 0xE6, 0x03,                         // -14 (EFAULT) -> 998 (ERROR_NOACCESS)
+            0xEA, 0x57, 0x00,                         // -22 (EINVAL) -> 87  (ERROR_INVALID_PARAMETER)
+            0xE8, 0x04, 0x00,                         // -24 (EMFILE) -> 4   (ERROR_TOO_MANY_OPEN_FILES)
+            0x00                                      // terminator
         };
 
         /* PE entrypoint return trampoline forwards EAX to ExitProcess. */
         static const uint8_t return_to_exit[] = {
             0x89, 0xC1,                               // mov ecx, eax
-            0xE9, 0xA9, 0xFF, 0xFF, 0xFF              // jmp ExitProcess
+            0xE9, 0x00, 0x00, 0x00, 0x00              // jmp ExitProcess (patched)
         };
+        constexpr uint32_t RETURN_TO_EXIT_JMP_OFFSET = 2;
 
-        /* Every stub must end before the next slot begins (ascending order). */
+        /* Every stub and static data block must fit before the next slot
+           begins (strict ascending order across the 4 KiB stub page). */
         static_assert(sizeof(exit_process) <=
                       GET_STD_HANDLE_OFFSET - EXIT_PROCESS_OFFSET, "stub overlap");
         static_assert(sizeof(get_std_handle) <=
@@ -845,25 +1011,11 @@ namespace WinAPI
         static_assert(sizeof(set_file_pointer) <=
                       GET_FILE_SIZE_EX_OFFSET - SET_FILE_POINTER_OFFSET,
                       "stub overlap");
-        static_assert(sizeof(set_file_pointer_ex) <=
-                      GET_FILE_SIZE_EX_OFFSET - SET_FILE_POINTER_EX_OFFSET,
-                      "stub overlap");
-        static_assert(sizeof(get_file_size_ex) <=
-                      STUB_PAGE_SIZE - GET_FILE_SIZE_EX_OFFSET, "stub overlap");
         static_assert(sizeof(get_file_size_ex) <=
                       GET_FILE_ATTRIBUTES_A_OFFSET - GET_FILE_SIZE_EX_OFFSET,
                       "stub overlap");
         static_assert(sizeof(get_file_attributes_a) <=
-                      STUB_PAGE_SIZE - GET_FILE_ATTRIBUTES_A_OFFSET,
-                      "stub overlap");
-        static_assert(sizeof(get_file_attributes_w) <=
-                      STUB_PAGE_SIZE - GET_FILE_ATTRIBUTES_W_OFFSET,
-                      "stub overlap");
-        static_assert(sizeof(get_file_attributes_a) <=
                       GET_TICK_COUNT64_OFFSET - GET_FILE_ATTRIBUTES_A_OFFSET,
-                      "stub overlap");
-        static_assert(sizeof(get_tick_count64) <=
-                      STUB_PAGE_SIZE - GET_TICK_COUNT64_OFFSET,
                       "stub overlap");
         static_assert(sizeof(get_tick_count64) <=
                       GET_FILE_TYPE_OFFSET - GET_TICK_COUNT64_OFFSET,
@@ -880,7 +1032,8 @@ namespace WinAPI
         static_assert(sizeof(get_current_thread_id) <=
                       SLEEP_OFFSET - GET_CURRENT_THREAD_ID_OFFSET,
                       "stub overlap");
-        static_assert(sizeof(sleep) <= STUB_PAGE_SIZE - SLEEP_OFFSET,
+        static_assert(sizeof(sleep) <=
+                      GET_FILE_SIZE_OFFSET - SLEEP_OFFSET,
                       "stub overlap");
         static_assert(sizeof(get_file_size) <=
                       SET_LAST_ERROR_OFFSET - GET_FILE_SIZE_OFFSET,
@@ -913,13 +1066,19 @@ namespace WinAPI
         static_assert(sizeof(crt_strcmp) <= CRT_STRCPY_OFFSET - CRT_STRCMP_OFFSET, "stub overlap");
         static_assert(sizeof(crt_strcpy) <= CRT_MALLOC_OFFSET - CRT_STRCPY_OFFSET, "stub overlap");
         static_assert(sizeof(crt_malloc) <= CRT_FREE_OFFSET - CRT_MALLOC_OFFSET, "stub overlap");
-        static_assert(sizeof(crt_free) <= STUB_PAGE_SIZE - CRT_FREE_OFFSET, "stub overlap");
+        static_assert(sizeof(crt_free) <= GET_MODULE_HANDLE_A_OFFSET - CRT_FREE_OFFSET, "stub overlap");
         static_assert(sizeof(get_module_handle) <= GET_MODULE_HANDLE_W_OFFSET - GET_MODULE_HANDLE_A_OFFSET, "stub overlap");
-        static_assert(sizeof(get_module_handle) <= STUB_PAGE_SIZE - GET_MODULE_HANDLE_W_OFFSET, "stub overlap");
+        static_assert(sizeof(get_module_handle) <= GET_MODULE_FILE_NAME_A_OFFSET - GET_MODULE_HANDLE_W_OFFSET, "stub overlap");
         static_assert(sizeof(get_module_file_name_a) <= GET_MODULE_FILE_NAME_W_OFFSET - GET_MODULE_FILE_NAME_A_OFFSET, "stub overlap");
-        static_assert(sizeof(get_module_file_name_w) <= MODULE_PATH_DATA_OFFSET - GET_MODULE_FILE_NAME_W_OFFSET, "stub overlap");
+        static_assert(sizeof(get_module_file_name_w) <= GET_COMMAND_LINE_A_OFFSET - GET_MODULE_FILE_NAME_W_OFFSET, "stub overlap");
         static_assert(sizeof(get_command_line_a) <= GET_COMMAND_LINE_W_OFFSET - GET_COMMAND_LINE_A_OFFSET, "stub overlap");
         static_assert(sizeof(get_command_line_w) <= MODULE_PATH_DATA_OFFSET - GET_COMMAND_LINE_W_OFFSET, "stub overlap");
+        static_assert(MODULE_PATH_DATA_OFFSET < MODULE_PATH_WIDE_OFFSET &&
+                      MODULE_PATH_WIDE_OFFSET < GET_FILE_ATTRIBUTES_W_OFFSET,
+                      "module path buffer overlap");
+        static_assert(sizeof(get_file_attributes_w) <=
+                      STUB_PAGE_SIZE - GET_FILE_ATTRIBUTES_W_OFFSET,
+                      "stub overlap");
 
         copy_code(page, EXIT_PROCESS_OFFSET, exit_process,
                   sizeof(exit_process));
@@ -1061,6 +1220,47 @@ namespace WinAPI
         }
         copy_code(page, RETURN_TO_EXIT_OFFSET, return_to_exit,
                   sizeof(return_to_exit));
+        if (!patch_rel32_branch(page,
+                                CREATE_FILE_A_OFFSET +
+                                    CREATE_FILE_A_ERRNO_CALL_OFFSET,
+                                5, SET_LAST_ERROR_FROM_ERRNO_OFFSET) ||
+            !patch_rel32_branch(page,
+                                READ_FILE_OFFSET +
+                                    READ_FILE_ERRNO_CALL_OFFSET,
+                                5, SET_LAST_ERROR_FROM_ERRNO_OFFSET) ||
+            !patch_rel32_branch(page,
+                                CLOSE_HANDLE_OFFSET +
+                                    CLOSE_HANDLE_ERRNO_CALL_OFFSET,
+                                5, SET_LAST_ERROR_FROM_ERRNO_OFFSET) ||
+            !patch_rel32_branch(page,
+                                SET_FILE_POINTER_OFFSET +
+                                    SET_FILE_POINTER_ERRNO_CALL_OFFSET,
+                                5, SET_LAST_ERROR_FROM_ERRNO_OFFSET) ||
+            !patch_rel32_branch(page,
+                                SET_FILE_POINTER_EX_OFFSET +
+                                    SET_FILE_POINTER_EX_ERRNO_CALL_OFFSET,
+                                5, SET_LAST_ERROR_FROM_ERRNO_OFFSET) ||
+            !patch_rel32_branch(page,
+                                GET_FILE_SIZE_EX_OFFSET +
+                                    GET_FILE_SIZE_EX_ERRNO_CALL_OFFSET,
+                                5, SET_LAST_ERROR_FROM_ERRNO_OFFSET) ||
+            !patch_rel32_branch(page,
+                                GET_FILE_SIZE_OFFSET +
+                                    GET_FILE_SIZE_ERRNO_CALL_OFFSET,
+                                5, SET_LAST_ERROR_FROM_ERRNO_OFFSET) ||
+            !patch_rel32_branch(page,
+                                GET_FILE_ATTRIBUTES_A_OFFSET +
+                                    GET_FILE_ATTRIBUTES_A_ERRNO_CALL_OFFSET,
+                                5, SET_LAST_ERROR_FROM_ERRNO_OFFSET) ||
+            !patch_rel32_branch(page,
+                                GET_FILE_ATTRIBUTES_W_OFFSET +
+                                    GET_FILE_ATTRIBUTES_W_ERRNO_CALL_OFFSET,
+                                5, SET_LAST_ERROR_FROM_ERRNO_OFFSET) ||
+            !patch_rel32_branch(page,
+                                RETURN_TO_EXIT_OFFSET +
+                                    RETURN_TO_EXIT_JMP_OFFSET,
+                                5, EXIT_PROCESS_OFFSET))
+            return false;
         return true;
     }
 

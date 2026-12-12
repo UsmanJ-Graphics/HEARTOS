@@ -107,16 +107,21 @@ a kernel build and QEMU run. The RAM VFS's own files remain limited to 4096
 bytes.
 
 The current shim resolves its supported exports from `KERNEL32.dll`,
-`KERNELBASE.dll`, and `api-ms-win-core-*` API-set contracts. This is module
+`KERNELBASE.dll`, and `api-ms-win-core-*` API-set contracts (plus minimal
+`MSVCRT.dll`, `UCRTBASE.dll`, and `api-ms-win-crt-*` memory/string/heap
+primitives). This is module
 name compatibility only: every imported function must still be in the explicit
 supported-export list below. It supports `ExitProcess`, `GetStdHandle`,
 `WriteFile`, `WriteConsoleA`, `GetLastError`, `VirtualAlloc`, `VirtualFree`,
 `GetProcessHeap`, `HeapAlloc`, `HeapFree`, `CreateFileA`, `ReadFile`,
-`SetFilePointer`, `SetFilePointerEx`, `GetFileSizeEx`, `GetFileAttributesA`, `GetTickCount64`,
-`GetTickCount`, `QueryPerformanceCounter`, `QueryPerformanceFrequency`,
-`GetFileType`, `GetCurrentProcessId`, `GetCurrentProcess`,
-`GetCurrentThreadId`, `Sleep`, `GetFileSize`, `SetLastError`, and
-`CloseHandle`.
+`SetFilePointer`, `SetFilePointerEx`, `GetFileSizeEx`, `GetFileAttributesA`,
+`GetFileAttributesW`, `GetCommandLineA`, `GetCommandLineW`, `GetModuleHandleA`,
+`GetModuleHandleW`, `GetModuleFileNameA`, `GetModuleFileNameW`,
+`GetTickCount64`, `GetTickCount`, `QueryPerformanceCounter`,
+`QueryPerformanceFrequency`, `GetFileType`, `GetCurrentProcessId`,
+`GetCurrentProcess`, `GetCurrentThreadId`, `Sleep`, `GetFileSize`,
+`SetLastError`, `CloseHandle`, and CRT primitives `memcpy`, `memmove`, `memset`,
+`memcmp`, `strlen`, `strcmp`, `strcpy`, `malloc`, and `free`.
 `SetFilePointer` supports
 `FILE_BEGIN`, `FILE_CURRENT`, and `FILE_END` with signed 32-bit displacements
 and a null high-offset pointer. The resulting cursor must fit in 32 bits;
@@ -192,10 +197,38 @@ sleeps in the kernel until that interval elapses. The timer resolution is
 MEMTEST fixture checks that `Sleep(1)` advances `GetTickCount64` by at least
 one tick. `GetLastError` and `SetLastError` read and write the current
 thread's 32-bit last-error slot; it starts at zero and survives scheduling.
-Other supported API failures do not yet consistently translate HeartOS errors
-into Win32 error codes. The file-size APIs described above do. The fixture reports
-`Win64 file-error/thread-error APIs passed.` on success. File access is
-limited to opening existing VFS-rooted paths for existing files with
+All supported synchronous memory and file APIs (`CreateFileA`, `ReadFile`,
+`CloseHandle`, `SetFilePointer`, `SetFilePointerEx`, `GetFileAttributesA/W`,
+`VirtualAlloc`, `VirtualFree`, `HeapAlloc`, `HeapFree`, `GetFileSize`, and
+`GetFileSizeEx`) now preserve the previous last-error value on success and set
+a mapped Win32 error code on failure within the limits of HeartOS's syscall ABI:
+- `set_last_error_from_errno` translates kernel/VFS errnos `ENOENT` (-2) to
+  `ERROR_FILE_NOT_FOUND` (2), `EBADF` (-9) to `ERROR_INVALID_HANDLE` (6),
+  `EACCES` (-13) to `ERROR_ACCESS_DENIED` (5), `EFAULT` (-14) to
+  `ERROR_NOACCESS` (998), `EINVAL` (-22) to `ERROR_INVALID_PARAMETER` (87),
+  `EMFILE` (-24) to `ERROR_TOO_MANY_OPEN_FILES` (4), and any other errno to
+  `ERROR_GEN_FAILURE` (31).
+- Stub-level parameter checks (`NULL` path pointers in `CreateFileA` and
+  `GetFileAttributesA/W`, unsupported flags/access/disposition/origin, zero
+  allocation size, non-`1` heap handles, non-null `lpOverlapped` in
+  `ReadFile`, non-null `lpDistanceToMoveHigh` in `SetFilePointer`, `NULL`
+  displacement in `SetFilePointerEx`, and non-ASCII or overlong UTF-16 paths in
+  `GetFileAttributesW`) set `ERROR_INVALID_PARAMETER` (87).
+- `VirtualAlloc` and `HeapAlloc` map nonzero-size `USER_MEMORY_ALLOCATE`
+  failures (`rax == 0`) to `ERROR_NOT_ENOUGH_MEMORY` (8); `VirtualFree` and
+  `HeapFree` map `USER_MEMORY_FREE` failures (`rax == 0`) to
+  `ERROR_INVALID_PARAMETER` (87).
+- Known syscall ABI ambiguities: `USER_MEMORY_ALLOCATE` collapses the 16 MiB
+  size cap, 64-allocation table limit, and address-space exhaustion into `0`;
+  `USER_MEMORY_FREE` collapses null, unowned, and double-free failures into
+  `0`; file syscalls reject handles above `UINT32_MAX` (including `(HANDLE)-1`)
+  with `-EINVAL` (`ERROR_INVALID_PARAMETER`, 87) rather than `-EBADF` (6);
+  `copy_user_path` collapses unmapped pointers, empty strings, and >31-byte
+  paths into `-EFAULT` (`ERROR_NOACCESS`, 998); and non-null invalid
+  `lpNumberOfBytesRead` (`ReadFile`) or unmapped non-null `lpFileName`
+  (`GetFileAttributesW`) fault in ring 3 and are contained by `FaultPolicy`
+  (`-126`) rather than faulting the kernel.
+File access is limited to opening existing VFS-rooted paths for existing files with
 `GENERIC_READ`, synchronous reads of up to the kernel's 256-byte syscall limit,
 bounded seeks, size queries, and closing the process-private descriptor. File creation, writes,
 wide-character paths, overlapped I/O, and directory enumeration are unsupported. The memory bridge supports only
@@ -205,8 +238,9 @@ by their original base address. Allocation pages are zeroed and reclaimed on
 process exit. The deterministic `MEMTEST.EXE` fixture checks allocation,
 zero-fill, memory access, freeing, opening `HELLO.TXT`, checking its exact
 64-bit size with `GetFileSizeEx`, checking its low/high words with
-`GetFileSize`, seeking/reading it, closing the file,
-console output, and process exit. It also checks that `GetFileAttributesA`
+`GetFileSize`, seeking/reading it, closing the file, last-error preservation
+across successful calls, representative failure last-error codes (exit codes
+56-62), console output, and process exit. It also checks that `GetFileAttributesA`
 reports `HELLO.TXT` as a normal file. Its failure exit codes are 1-9 for the
 earlier checks, 10 when `GetFileSizeEx` returns `FALSE`, 11 when the size
 differs, 12 when attributes differ, 13 if the tick count moves backwards,
@@ -216,16 +250,20 @@ incorrect pseudo-handle, 18 if the thread ID is zero, 19 if it changes
 between calls, 20 if `Sleep(1)` does not wait at least one timer tick, 21 if
 `GetFileSize` returns the wrong low DWORD, 22 if its high DWORD is wrong, 23
 if `GetLastError` does not return the set value, 24 if clearing the slot does
-not return zero, 25-26 if failed `GetFileSize` behavior or its error mapping
-differs, 27-28 if failed `GetFileSizeEx` behavior or its mapping differs, and
-29 if `GetTickCount` does not advance after the timed sleep, 30 if the
-performance-frequency call fails, 31 if it reports the wrong frequency, 32 or
-34 if a performance-counter call fails, and 33 if the counter does not advance
-after the timed sleep. It also checks that `SetFilePointerEx` can seek from
-`FILE_END` with a negative signed 64-bit displacement and returns the full
-resulting position; exit code 55 means the call failed or the result was wrong.
+not return zero, 25-28 if failed `GetFileSize`/`GetFileSizeEx` behavior or error
+mapping differs, 29 if `GetTickCount` does not advance after the timed sleep, 30
+if the performance-frequency call fails, 31 if it reports the wrong frequency,
+32 or 34 if a performance-counter call fails, 33 if the counter does not advance
+after the timed sleep, 55 if `SetFilePointerEx` fails or returns the wrong
+position, 56-57 if successful calls overwrite the seeded last-error value, and
+58-62 if representative `HeapAlloc`, `GetFileAttributesA`, `ReadFile`, or
+`SetFilePointerEx` failures return an unexpected result or last-error value.
 The fixture uses the same `LARGE_INTEGER` for the input and output to remain
-within the FAT32 VFS file-size limit. The fixture reports
+within the FAT32 VFS file-size limit, and `scripts/build_memory_api_pe64.py --error-suite`
+builds a split 4096-byte Unicorn fixture covering success preservation and
+failure last-error codes across all 13 in-scope APIs (including `VirtualAlloc`,
+`VirtualFree`, `SetFilePointer`, `CreateFileA`, `CloseHandle`, and
+`GetFileAttributesW`). The main fixture reports
 `Win64 CRT/time/file/seek APIs passed.` on success.
 The expected size is baked in at
 build time from `DEFAULT_HELLO_TXT`

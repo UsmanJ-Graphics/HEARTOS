@@ -153,7 +153,7 @@ class GuestKernel:
             uc.emu_stop(); return
         elif rax == SYS_ALLOC:
             size = (a1 + 0xFFF) & ~0xFFF
-            if a1 == 0:
+            if a1 == 0 or a1 > 0x1000000 or len(self.heap) >= 64:
                 ret = 0
             else:
                 base = self.next_heap
@@ -166,13 +166,25 @@ class GuestKernel:
                 ret = 0
         elif rax == SYS_OPEN:
             try:
-                path = self._cstr(a1).upper()
+                path = self._cstr(a1).upper() if a1 else None
             except UcError:
                 path = None
-            if path is None:
+            if path is None or path == "":
                 ret = neg(EFAULT)
+            elif not path.startswith("/"):
+                ret = neg(EINVAL)
+            elif path == "/EACCES":
+                ret = neg(-13)          # EACCES
+            elif path == "/EIO":
+                ret = neg(-5)           # EIO
+            elif path == "/ENOSPC":
+                ret = neg(-28)          # ENOSPC
+            elif len(self.open_fds) >= 8:
+                ret = neg(-24)          # EMFILE
             elif path in self.files and a2 & 1:
                 fd = FIRST_FD + len(self.open_fds)
+                while fd in self.open_fds:
+                    fd += 1
                 self.open_fds[fd] = [path, 0]; ret = fd
             else:
                 ret = neg(-2)           # ENOENT
@@ -255,11 +267,13 @@ class GuestKernel:
                 ret = size & 0xFFFFFFFF
         elif rax == SYS_GET_PATH_KIND:
             try:
-                path = self._cstr(a1).upper()
+                path = self._cstr(a1).upper() if a1 else None
             except UcError:
                 path = None
-            if path is None:
+            if path is None or path == "":
                 ret = neg(EFAULT)
+            elif not path.startswith("/"):
+                ret = neg(EINVAL)
             elif path in self.files:
                 ret = 1  # VFS::PathKind::File
             elif any(name.startswith(path.rstrip("/") + "/") for name in self.files):
@@ -267,7 +281,10 @@ class GuestKernel:
             else:
                 ret = neg(-2)
         elif rax == SYS_CLOSE:
-            ret = 0 if self.open_fds.pop(a1, None) is not None else neg(EBADF)
+            if a1 > 0xFFFFFFFF:
+                ret = neg(EINVAL)
+            else:
+                ret = 0 if self.open_fds.pop(a1, None) is not None else neg(EBADF)
         uc.reg_write(UC_X86_REG_RAX, ret)
 
 
@@ -294,15 +311,18 @@ def _run_stub_dump(exe, workdir, module_path="/MEMTEST.EXE",
 
 
 def _build_fixture(workdir, name="MEMTEST.EXE", hello=None,
-                   expect_command_line=None):
+                   expect_command_line=None, error_suite=False):
     out = workdir / name
     cmd = [sys.executable, str(ROOT / "scripts" / "build_memory_api_pe64.py"), str(out)]
-    if hello is not None:
-        hello_path = workdir / (name + ".hello.txt")
-        hello_path.write_bytes(hello)
-        cmd += ["--hello-file", str(hello_path)]
-    if expect_command_line is not None:
-        cmd += ["--expect-command-line", expect_command_line]
+    if error_suite:
+        cmd += ["--error-suite"]
+    else:
+        if hello is not None:
+            hello_path = workdir / (name + ".hello.txt")
+            hello_path.write_bytes(hello)
+            cmd += ["--hello-file", str(hello_path)]
+        if expect_command_line is not None:
+            cmd += ["--expect-command-line", expect_command_line]
     subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
     return bytearray(out.read_bytes())
 
@@ -360,6 +380,7 @@ class Env:
         uc.mem_map(STACK_LOW, STACK_TOP - STACK_LOW, UC_PROT_READ | UC_PROT_WRITE)
         uc.mem_map(0, 0x1000, UC_PROT_ALL); uc.mem_write(SENTINEL, b"\xF4")  # hlt sentinel
         by_name = {"ExitProcess": "ExitProcess", "GetStdHandle": "GetStdHandle", "WriteFile": "WriteFile",
+                   "VirtualAlloc": "VirtualAlloc", "VirtualFree": "VirtualFree",
                    "GetProcessHeap": "GetProcessHeap", "HeapAlloc": "HeapAlloc", "HeapFree": "HeapFree",
                    "CreateFileA": "CreateFileA", "ReadFile": "ReadFile", "CloseHandle": "CloseHandle"}
         by_name["SetFilePointer"] = "SetFilePointer"
@@ -574,10 +595,12 @@ class MemtestAndStubTests(unittest.TestCase):
         buf, cnt = 0x40007100, 0x40007200
         e.uc.mem_write(cnt, b"\xAA" * 4)
         for overlapped in (1, 0x7000000000, 0xFFFFFFFF00000000):  # incl. nonzero UPPER dword only
+            e.call_stub("SetLastError", rcx=0xDEADBEEF)
             rax, rdi, rsi, _ = e.call_stub("ReadFile", rcx=h, rdx=buf, r8=5, r9=cnt, stack_args=(overlapped,))
             self.assertEqual(rax, 0)
             self.assertEqual((rdi, rsi), (0x1111, 0x2222))
-        self.assertEqual(e.k.syscalls, [])
+            self.assertEqual(e.call_stub("GetLastError")[0], 87)
+        self.assertNotIn(SYS_READ, [n for n, _ in e.k.syscalls])
         self.assertEqual(bytes(e.uc.mem_read(cnt, 4)), b"\xAA" * 4)
 
     def test_readfile_failure_cases_return_false_and_keep_count_untouched(self):
@@ -626,8 +649,8 @@ class MemtestAndStubTests(unittest.TestCase):
         names = [name for _, name in _imports(pe)]
         e = self.env(pe)
         iat_rva = dict((n, r) for r, n in _imports(pe))["GetFileSizeEx"]
-        # Point the import at GetLastError (returns 0 == FALSE) to simulate failure.
-        e.uc.mem_write(IMAGE_BASE + iat_rva, struct.pack("<Q", STUB_PAGE + self.off["GetLastError"]))
+        # Point the import at VirtualAlloc (fails with NULL == FALSE for nonzero handle rcx).
+        e.uc.mem_write(IMAGE_BASE + iat_rva, struct.pack("<Q", STUB_PAGE + self.off["VirtualAlloc"]))
         self.assertIn("GetFileSizeEx", names)
         self.assertEqual(e.run_program(), ("exit", 10))
 
@@ -816,6 +839,258 @@ class MemtestAndStubTests(unittest.TestCase):
         rax, *_ = e.call_stub("ReadFile", rcx=h, rdx=0x40007100, r8=5, r9=cnt, stack_args=(0,))
         self.assertEqual(rax, 1)
         self.assertEqual(struct.unpack("<I", bytes(e.uc.mem_read(cnt, 4)))[0], 0)
+
+    # ---- Phase 17: consistent last-error coverage across all 13 APIs ------------------
+    def _last_error(self, e):
+        return e.call_stub("GetLastError")[0]
+
+    def _seed(self, e, val=0x12345678):
+        e.call_stub("SetLastError", rcx=val)
+        return val
+
+    def test_error_suite_pe_fixture_exits_zero(self):
+        pe = _build_fixture(self.tmp, "ERRSUITE.EXE", error_suite=True)
+        self.assertEqual(len(pe), 4096)
+        e = self.env(pe)
+        self.assertEqual(e.run_program(), ("exit", 0))
+
+    def test_all_in_scope_apis_preserve_last_error_on_success(self):
+        e = self.env(files={"/HELLO.TXT": HELLO_TXT, "/DOCS/A.TXT": b"x"})
+        sentinel = self._seed(e)
+
+        va, rdi, rsi, _ = e.call_stub("VirtualAlloc", rcx=0, rdx=64, r8=0x3000, r9=4)
+        self.assertNotEqual(va, 0)
+        self.assertEqual((rdi, rsi, self._last_error(e)), (0x1111, 0x2222, sentinel))
+        vf, rdi, rsi, _ = e.call_stub("VirtualFree", rcx=va, rdx=0, r8=0x8000)
+        self.assertEqual((vf, rdi, rsi, self._last_error(e)), (1, 0x1111, 0x2222, sentinel))
+
+        heap, *_ = e.call_stub("GetProcessHeap")
+        ha, rdi, rsi, _ = e.call_stub("HeapAlloc", rcx=heap, rdx=8, r8=64)
+        self.assertNotEqual(ha, 0)
+        self.assertEqual((rdi, rsi, self._last_error(e)), (0x1111, 0x2222, sentinel))
+        hf, rdi, rsi, _ = e.call_stub("HeapFree", rcx=heap, rdx=0, r8=ha)
+        self.assertEqual((hf, rdi, rsi, self._last_error(e)), (1, 0x1111, 0x2222, sentinel))
+
+        e.uc.mem_write(0x40007000, b"/HELLO.TXT\0")
+        e.uc.mem_write(0x40007040, "/HELLO.TXT".encode("utf-16le") + b"\0\0")
+        gaa, rdi, rsi, _ = e.call_stub("GetFileAttributesA", rcx=0x40007000)
+        self.assertEqual((gaa, rdi, rsi, self._last_error(e)), (0x80, 0x1111, 0x2222, sentinel))
+        gaw, rdi, rsi, _ = e.call_stub("GetFileAttributesW", rcx=0x40007040)
+        self.assertEqual((gaw, rdi, rsi, self._last_error(e)), (0x80, 0x1111, 0x2222, sentinel))
+
+        h, rdi, rsi, _ = e.call_stub("CreateFileA", rcx=0x40007000, rdx=0x80000000, stack_args=(3,))
+        self.assertEqual((h, rdi, rsi, self._last_error(e)), (FIRST_FD, 0x1111, 0x2222, sentinel))
+
+        out64, out32 = 0x40007300, 0x40007310
+        gfs, rdi, rsi, _ = e.call_stub("GetFileSize", rcx=h, rdx=out32)
+        self.assertEqual((gfs, rdi, rsi, self._last_error(e)), (len(HELLO_TXT), 0x1111, 0x2222, sentinel))
+        gfse, rdi, rsi, _ = e.call_stub("GetFileSizeEx", rcx=h, rdx=out64)
+        self.assertEqual((gfse, rdi, rsi, self._last_error(e)), (1, 0x1111, 0x2222, sentinel))
+
+        sfp, rdi, rsi, _ = e.call_stub("SetFilePointer", rcx=h, rdx=300, r8=0, r9=0)
+        self.assertEqual((sfp, rdi, rsi, self._last_error(e)), (300, 0x1111, 0x2222, sentinel))
+        e.uc.mem_write(out64, struct.pack("<q", 310))
+        sfpe, rdi, rsi, _ = e.call_stub("SetFilePointerEx", rcx=h, rdx=out64, r8=out64, r9=0)
+        self.assertEqual((sfpe, rdi, rsi, self._last_error(e)), (1, 0x1111, 0x2222, sentinel))
+        self.assertEqual(e.uc.reg_read(UC_X86_REG_RBX), 0x3333)
+
+        rf, rdi, rsi, _ = e.call_stub("ReadFile", rcx=h, rdx=0x40007100, r8=4, r9=out32, stack_args=(0,))
+        self.assertEqual((rf, rdi, rsi, self._last_error(e)), (1, 0x1111, 0x2222, sentinel))
+        ch, rdi, rsi, _ = e.call_stub("CloseHandle", rcx=h)
+        self.assertEqual((ch, rdi, rsi, self._last_error(e)), (1, 0x1111, 0x2222, sentinel))
+
+    def test_virtualalloc_and_virtualfree_failure_last_error(self):
+        e = self.env()
+        for label, args, exp_err in (
+            ("non-null base", dict(rcx=0x1000, rdx=4096, r8=0x3000, r9=4), 87),
+            ("zero size", dict(rcx=0, rdx=0, r8=0x3000, r9=4), 87),
+            ("bad alloc type", dict(rcx=0, rdx=4096, r8=0x1000, r9=4), 87),
+            ("bad protect", dict(rcx=0, rdx=4096, r8=0x3000, r9=2), 87),
+            ("exhaustion >16MiB", dict(rcx=0, rdx=0x1001000, r8=0x3000, r9=4), 8),
+        ):
+            self._seed(e, 0xDEADBEEF)
+            rax, rdi, rsi, _ = e.call_stub("VirtualAlloc", **args)
+            self.assertEqual((rax, rdi, rsi, self._last_error(e)),
+                             (0, 0x1111, 0x2222, exp_err), label)
+
+        # Exhaust 64 allocation slots -> ERROR_NOT_ENOUGH_MEMORY (8)
+        bases = [e.call_stub("VirtualAlloc", rcx=0, rdx=4096, r8=0x3000, r9=4)[0] for _ in range(64)]
+        self.assertTrue(all(bases))
+        self._seed(e, 0xDEADBEEF)
+        rax, rdi, *_ = e.call_stub("VirtualAlloc", rcx=0, rdx=4096, r8=0x3000, r9=4)
+        self.assertEqual((rax, rdi, self._last_error(e)), (0, 0x1111, 8))
+        self.assertEqual(e.call_stub("VirtualFree", rcx=bases[0], rdx=0, r8=0x8000)[0], 1)
+
+        for label, args in (
+            ("null base", dict(rcx=0, rdx=0, r8=0x8000)),
+            ("nonzero size", dict(rcx=bases[1], rdx=4096, r8=0x8000)),
+            ("bad free type", dict(rcx=bases[1], rdx=0, r8=0x4000)),
+            ("unknown ptr", dict(rcx=0x7000999000, rdx=0, r8=0x8000)),
+            ("double free", dict(rcx=bases[0], rdx=0, r8=0x8000)),
+        ):
+            self._seed(e, 0xDEADBEEF)
+            rax, rdi, rsi, _ = e.call_stub("VirtualFree", **args)
+            self.assertEqual((rax, rdi, rsi, self._last_error(e)),
+                             (0, 0x1111, 0x2222, 87), label)
+
+    def test_heapalloc_and_heapfree_failure_last_error(self):
+        e = self.env()
+        for label, args, exp_err in (
+            ("bad handle 0", dict(rcx=0, rdx=0, r8=16), 87),
+            ("bad handle upper bits", dict(rcx=(1 << 32) | 1, rdx=0, r8=16), 87),
+            ("bad flags", dict(rcx=1, rdx=1, r8=16), 87),
+            ("zero size", dict(rcx=1, rdx=0, r8=0), 87),
+            ("exhaustion >16MiB", dict(rcx=1, rdx=8, r8=0x1001000), 8),
+        ):
+            self._seed(e, 0xDEADBEEF)
+            rax, rdi, rsi, _ = e.call_stub("HeapAlloc", **args)
+            self.assertEqual((rax, rdi, rsi, self._last_error(e)),
+                             (0, 0x1111, 0x2222, exp_err), label)
+
+        p, *_ = e.call_stub("HeapAlloc", rcx=1, rdx=0, r8=32)
+        self.assertNotEqual(p, 0)
+        self.assertEqual(e.call_stub("HeapFree", rcx=1, rdx=0, r8=p)[0], 1)
+
+        for label, args in (
+            ("bad handle", dict(rcx=2, rdx=0, r8=p)),
+            ("bad handle upper bits", dict(rcx=(1 << 32) | 1, rdx=0, r8=p)),
+            ("bad flags", dict(rcx=1, rdx=8, r8=p)),
+            ("null ptr", dict(rcx=1, rdx=0, r8=0)),
+            ("double free", dict(rcx=1, rdx=0, r8=p)),
+        ):
+            self._seed(e, 0xDEADBEEF)
+            rax, rdi, rsi, _ = e.call_stub("HeapFree", **args)
+            self.assertEqual((rax, rdi, rsi, self._last_error(e)),
+                             (0, 0x1111, 0x2222, 87), label)
+
+    def test_createfilea_and_closehandle_failure_last_error(self):
+        e = self.env()
+        path = 0x40007000
+        e.uc.mem_write(path, b"/HELLO.TXT\0")
+        miss = 0x40007020
+        e.uc.mem_write(miss, b"/MISSING\0")
+        bad_syntax = 0x40007040
+        e.uc.mem_write(bad_syntax, b"NO_SLASH\0")
+
+        for label, args, exp_err in (
+            ("null path", dict(rcx=0, rdx=0x80000000, r9=0, stack_args=(3,)), 87),
+            ("bad access", dict(rcx=path, rdx=0x40000000, r9=0, stack_args=(3,)), 87),
+            ("non-null sec attr", dict(rcx=path, rdx=0x80000000, r9=1, stack_args=(3,)), 87),
+            ("bad disposition", dict(rcx=path, rdx=0x80000000, r9=0, stack_args=(2,)), 87),
+            ("unmapped path", dict(rcx=0x50000000, rdx=0x80000000, r9=0, stack_args=(3,)), 998),
+            ("invalid VFS syntax", dict(rcx=bad_syntax, rdx=0x80000000, r9=0, stack_args=(3,)), 87),
+            ("missing file", dict(rcx=miss, rdx=0x80000000, r9=0, stack_args=(3,)), 2),
+        ):
+            self._seed(e, 0xDEADBEEF)
+            rax, rdi, rsi, _ = e.call_stub("CreateFileA", **args)
+            self.assertEqual((rax, rdi, rsi, self._last_error(e)),
+                             (0xFFFFFFFFFFFFFFFF, 0x1111, 0x2222, exp_err), label)
+
+        # Exhaust 8 per-process descriptors -> EMFILE -> ERROR_TOO_MANY_OPEN_FILES (4)
+        handles = [e.call_stub("CreateFileA", rcx=path, rdx=0x80000000, stack_args=(3,))[0] for _ in range(8)]
+        self.assertTrue(all(h >= FIRST_FD for h in handles))
+        self._seed(e, 0xDEADBEEF)
+        rax, rdi, rsi, _ = e.call_stub("CreateFileA", rcx=path, rdx=0x80000000, stack_args=(3,))
+        self.assertEqual((rax, rdi, rsi, self._last_error(e)),
+                         (0xFFFFFFFFFFFFFFFF, 0x1111, 0x2222, 4))
+
+        for label, bad_h, exp_err in (
+            ("bad 32-bit handle", 0xFFFFFFFF, 6),
+            ("close first valid", handles[0], None),
+            ("double close", handles[0], 6),
+            (">32-bit handle", 0xFFFFFFFFFFFFFFFF, 87),
+        ):
+            self._seed(e, 0xDEADBEEF)
+            rax, rdi, rsi, _ = e.call_stub("CloseHandle", rcx=bad_h)
+            if exp_err is None:
+                self.assertEqual((rax, rdi, rsi, self._last_error(e)),
+                                 (1, 0x1111, 0x2222, 0xDEADBEEF), label)
+            else:
+                self.assertEqual((rax, rdi, rsi, self._last_error(e)),
+                                 (0, 0x1111, 0x2222, exp_err), label)
+
+    def test_readfile_and_seek_failure_last_error(self):
+        e = self.env(); h = self._open_hello(e)
+        buf, cnt = 0x40007100, 0x40007200
+        for label, args, exp_err in (
+            ("bad 32-bit handle", dict(rcx=99, rdx=buf, r8=4), 6),
+            (">32-bit handle", dict(rcx=(1 << 32) | h, rdx=buf, r8=4), 87),
+            ("oversized length", dict(rcx=h, rdx=buf, r8=257), 87),
+            ("unmapped buffer", dict(rcx=h, rdx=0x50000000, r8=4), 998),
+        ):
+            self._seed(e, 0xDEADBEEF)
+            rax, rdi, rsi, _ = e.call_stub("ReadFile", r9=cnt, stack_args=(0,), **args)
+            self.assertEqual((rax, rdi, rsi, self._last_error(e)),
+                             (0, 0x1111, 0x2222, exp_err), label)
+
+        for label, args, exp_err in (
+            ("non-null high ptr", dict(rcx=h, rdx=0, r8=0x40007200, r9=0), 87),
+            ("bad origin", dict(rcx=h, rdx=0, r8=0, r9=3), 87),
+            ("bad 32-bit handle", dict(rcx=0xFFFFFFFF, rdx=0, r8=0, r9=0), 6),
+            ("negative begin", dict(rcx=h, rdx=0xFFFFFFFF, r8=0, r9=0), 87),
+        ):
+            self._seed(e, 0xDEADBEEF)
+            rax, rdi, rsi, _ = e.call_stub("SetFilePointer", **args)
+            self.assertEqual((rax, rdi, rsi, self._last_error(e)),
+                             (0xFFFFFFFF, 0x1111, 0x2222, exp_err), label)
+
+        off_ptr, out_ptr = 0x40007300, 0x40007310
+        e.uc.mem_write(off_ptr, struct.pack("<q", -1))
+        for label, args, exp_err in (
+            ("null displacement", dict(rcx=h, rdx=0, r8=0, r9=0), 87),
+            ("bad origin", dict(rcx=h, rdx=off_ptr, r8=0, r9=3), 87),
+            ("unmapped displacement", dict(rcx=h, rdx=0x50000000, r8=0, r9=0), 998),
+            ("unmapped output", dict(rcx=h, rdx=off_ptr, r8=0x50000000, r9=0), 998),
+            ("bad 32-bit handle", dict(rcx=0xFFFFFFFF, rdx=off_ptr, r8=0, r9=0), 6),
+            ("negative seek target", dict(rcx=h, rdx=off_ptr, r8=out_ptr, r9=0), 87),
+        ):
+            self._seed(e, 0xDEADBEEF)
+            rax, rdi, rsi, _ = e.call_stub("SetFilePointerEx", **args)
+            self.assertEqual((rax, rdi, rsi, self._last_error(e)),
+                             (0, 0x1111, 0x2222, exp_err), label)
+            self.assertEqual(e.uc.reg_read(UC_X86_REG_RBX), 0x3333, label)
+
+    def test_getfileattributes_failure_and_errno_fallback_mapping(self):
+        e = self.env()
+        e.uc.mem_write(0x40007000, b"/MISSING\0")
+        e.uc.mem_write(0x40007020, b"NO_SLASH\0")
+        for label, ptr, exp_err in (
+            ("A null", 0, 87),
+            ("A unmapped", 0x50000000, 998),
+            ("A invalid syntax", 0x40007020, 87),
+            ("A missing", 0x40007000, 2),
+        ):
+            self._seed(e, 0xDEADBEEF)
+            rax, rdi, rsi, _ = e.call_stub("GetFileAttributesA", rcx=ptr)
+            self.assertEqual((rax, rdi, rsi, self._last_error(e)),
+                             (0xFFFFFFFF, 0x1111, 0x2222, exp_err), label)
+
+        e.uc.mem_write(0x40007040, "/MISSING".encode("utf-16le") + b"\0\0")
+        e.uc.mem_write(0x40007080, "NO_SLASH".encode("utf-16le") + b"\0\0")
+        e.uc.mem_write(0x400070C0, "/NÖN".encode("utf-16le") + b"\0\0")
+        e.uc.mem_write(0x40007100, ("/" + "A" * 260).encode("utf-16le") + b"\0\0")
+        for label, ptr, exp_err in (
+            ("W null", 0, 87),
+            ("W non-ASCII", 0x400070C0, 87),
+            ("W overlong", 0x40007100, 87),
+            ("W invalid syntax", 0x40007080, 87),
+            ("W missing", 0x40007040, 2),
+        ):
+            self._seed(e, 0xDEADBEEF)
+            rax, rdi, rsi, _ = e.call_stub("GetFileAttributesW", rcx=ptr)
+            self.assertEqual((rax, rdi, rsi, self._last_error(e)),
+                             (0xFFFFFFFF, 0x1111, 0x2222, exp_err), label)
+
+        # Verify EACCES (5) and unmapped errno -> ERROR_GEN_FAILURE (31)
+        # (never falling through into ERROR_FILE_NOT_FOUND == 2).
+        for path_bytes, exp_err in ((b"/EACCES\0", 5), (b"/EIO\0", 31), (b"/ENOSPC\0", 31)):
+            e.uc.mem_write(0x40007000, path_bytes)
+            self._seed(e, 0xDEADBEEF)
+            rax, rdi, rsi, _ = e.call_stub("CreateFileA", rcx=0x40007000,
+                                           rdx=0x80000000, stack_args=(3,))
+            self.assertEqual((rax, rdi, rsi, self._last_error(e)),
+                             (0xFFFFFFFFFFFFFFFF, 0x1111, 0x2222, exp_err),
+                             path_bytes.decode())
 
 
 if __name__ == "__main__":
