@@ -161,8 +161,9 @@ checked only by the boot self-tests (`make run-uefi`).
 - [x] Windows x64 entry stack and process-return handling
 - [x] Bounded KERNEL32 console output and process-exit import bridge
 - [x] Relocation-aware runtime placement at a free 64 KiB-aligned base with bounded DIR64 fixups
-- [x] Bounded synchronous Win64 memory, read-only file, seek, size, attribute, timing, CRT-primitive, and per-thread last-error APIs (host and Unicorn verified; QEMU re-run pending for latest last-error checks)
-- [x] Command-line arguments (`GetCommandLineA/W` from `hrun`, printable ASCII bounded to 256 arg bytes / 320 chars) and deterministic host/Unicorn PE fixture suite (QEMU re-run pending for updated fixture)
+- [x] Bounded synchronous Win64 memory, read-only file, seek, size, attribute, timing, CRT-primitive, and per-thread last-error APIs (host and Unicorn verified; supplied QEMU log shows clean boot and default MEMTEST exit 0)
+- [x] Command-line arguments (`GetCommandLineA/W` from `hrun`, printable ASCII bounded to 256 arg bytes / 320 chars) and deterministic host/Unicorn PE fixture suite (QEMU default MEMTEST path verified)
+- [x] Win64 ABI audit of supported stubs: nonvolatile registers, stack restoration, internal-call alignment/shadow space, DWORD handling, and return trampoline (55 Unicorn tests; supplied QEMU default fixture exits 0)
 - [ ] Broader user-space Windows runtime (file writes, async I/O, threads, and additional Win32 APIs)
 - GUI subsystem and window/message APIs
 - Dynamic linking and broader Win32 compatibility

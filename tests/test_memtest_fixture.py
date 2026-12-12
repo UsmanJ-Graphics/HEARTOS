@@ -25,12 +25,15 @@ import tempfile
 import unittest
 
 try:
-    from unicorn import (Uc, UC_ARCH_X86, UC_MODE_64, UC_HOOK_INTR, UC_PROT_ALL,
-                         UC_PROT_READ, UC_PROT_WRITE, UC_PROT_EXEC, UcError)
+    from unicorn import (Uc, UC_ARCH_X86, UC_MODE_64, UC_HOOK_CODE, UC_HOOK_INTR,
+                         UC_PROT_ALL, UC_PROT_READ, UC_PROT_WRITE, UC_PROT_EXEC,
+                         UcError)
     from unicorn.x86_const import (UC_X86_REG_RAX, UC_X86_REG_RBX, UC_X86_REG_RCX,
-                                   UC_X86_REG_RDX, UC_X86_REG_RDI, UC_X86_REG_RSI,
-                                   UC_X86_REG_R8, UC_X86_REG_R9, UC_X86_REG_RSP,
-                                   UC_X86_REG_RIP)
+                                   UC_X86_REG_RDX, UC_X86_REG_RBP, UC_X86_REG_RDI,
+                                   UC_X86_REG_RSI, UC_X86_REG_R8, UC_X86_REG_R9,
+                                   UC_X86_REG_R12, UC_X86_REG_R13, UC_X86_REG_R14,
+                                   UC_X86_REG_R15, UC_X86_REG_RSP, UC_X86_REG_RIP,
+                                   UC_X86_REG_EFLAGS)
     HAVE_UNICORN = True
 except ImportError:  # pragma: no cover
     HAVE_UNICORN = False
@@ -415,7 +418,7 @@ class Env:
 
     def run_program(self):
         ret = STUB_PAGE + self.off["ReturnToExit"]
-        rsp = STACK_TOP - 8
+        rsp = STACK_TOP - 40
         self.uc.mem_write(rsp, struct.pack("<Q", ret))
         self.uc.reg_write(UC_X86_REG_RSP, rsp)
         try:
@@ -425,10 +428,13 @@ class Env:
         return ("exit", self.k.exit_code)
 
     def call_stub(self, name, rcx=0, rdx=0, r8=0, r9=0, stack_args=(), dirty_slot=None):
-        """Call a stub like a Win64 caller would: 32-byte shadow space, args 5+ at [rsp+0x28]...
+        """Call a stub like a Win64 caller would: RSP % 16 == 8 at entry,
+        32-byte shadow space, args 5+ at [rsp+0x28]...
+        Also verifies Win64 nonvolatile registers, RSP balance, DF == 0, and
+        internal CALL alignment + 32-byte shadow space reservation.
         `dirty_slot`: pre-fill the 5th-arg slot (qword) before the call."""
         uc = self.uc
-        frame = 0x40007E00
+        frame = 0x40007DF8
         uc.mem_write(frame, b"\xCC" * 0x80)
         uc.mem_write(frame, struct.pack("<Q", SENTINEL))           # return address
         for i, v in enumerate(stack_args):
@@ -437,12 +443,81 @@ class Env:
             uc.mem_write(frame + 0x28, struct.pack("<Q", dirty_slot))
         for reg, v in ((UC_X86_REG_RCX, rcx), (UC_X86_REG_RDX, rdx), (UC_X86_REG_R8, r8), (UC_X86_REG_R9, r9)):
             uc.reg_write(reg, v)
-        uc.reg_write(UC_X86_REG_RDI, 0x1111); uc.reg_write(UC_X86_REG_RSI, 0x2222)
-        uc.reg_write(UC_X86_REG_RBX, 0x3333)
+        nonvolatile = (
+            ("rdi", UC_X86_REG_RDI, 0x1111),
+            ("rsi", UC_X86_REG_RSI, 0x2222),
+            ("rbx", UC_X86_REG_RBX, 0x3333),
+            ("rbp", UC_X86_REG_RBP, 0x4444555566667777),
+            ("r12", UC_X86_REG_R12, 0x1212121212121212),
+            ("r13", UC_X86_REG_R13, 0x1313131313131313),
+            ("r14", UC_X86_REG_R14, 0x1414141414141414),
+            ("r15", UC_X86_REG_R15, 0x1515151515151515),
+        )
+        for _, reg, val in nonvolatile:
+            uc.reg_write(reg, val)
+        eflags = uc.reg_read(UC_X86_REG_EFLAGS) & ~(1 << 10)    # clear DF
+        uc.reg_write(UC_X86_REG_EFLAGS, eflags)
         uc.reg_write(UC_X86_REG_RSP, frame)
-        uc.emu_start(STUB_PAGE + self.off[name], SENTINEL)
-        return (uc.reg_read(UC_X86_REG_RAX), uc.reg_read(UC_X86_REG_RDI), uc.reg_read(UC_X86_REG_RSI),
-                uc.reg_read(UC_X86_REG_RSP))
+
+        internal_calls = []
+        call_violations = []
+
+        def check_stub_call(emu, address, size, _):
+            insn = bytes(emu.mem_read(address, min(size, 4)))
+            is_call = bool(insn) and (
+                insn[0] == 0xE8 or
+                (len(insn) >= 2 and insn[0] == 0xFF and ((insn[1] >> 3) & 7) == 2)
+            )
+            if not is_call:
+                return
+            call_rsp = emu.reg_read(UC_X86_REG_RSP)
+            internal_calls.append((address - STUB_PAGE, call_rsp))
+            if (call_rsp & 0xF) != 0:
+                call_violations.append(
+                    f"{name}+{address - STUB_PAGE:#x}: RSP={call_rsp:#x} misaligned (mod16={call_rsp & 0xF})"
+                )
+            if call_rsp + 0x20 > frame:
+                call_violations.append(
+                    f"{name}+{address - STUB_PAGE:#x}: RSP={call_rsp:#x} lacks 32-byte shadow space below frame={frame:#x}"
+                )
+
+        hook = uc.hook_add(UC_HOOK_CODE, check_stub_call,
+                           begin=STUB_PAGE, end=STUB_PAGE + 0xFFF)
+        try:
+            uc.emu_start(STUB_PAGE + self.off[name], SENTINEL)
+        finally:
+            uc.hook_del(hook)
+
+        rax = uc.reg_read(UC_X86_REG_RAX)
+        rdi = uc.reg_read(UC_X86_REG_RDI)
+        rsi = uc.reg_read(UC_X86_REG_RSI)
+        rsp_after = uc.reg_read(UC_X86_REG_RSP)
+        df_after = (uc.reg_read(UC_X86_REG_EFLAGS) >> 10) & 1
+        clobbered = [
+            f"{rname}={uc.reg_read(reg):#x}!=expected {val:#x}"
+            for rname, reg, val in nonvolatile
+            if uc.reg_read(reg) != val
+        ]
+        self.last_abi = {
+            "internal_calls": internal_calls,
+            "call_violations": call_violations,
+            "rsp_after": rsp_after,
+            "expected_rsp": frame + 8,
+            "clobbered": clobbered,
+            "df_after": df_after,
+        }
+        if name != "ExitProcess" and uc.reg_read(UC_X86_REG_RIP) == SENTINEL:
+            if call_violations:
+                raise AssertionError(f"Win64 internal CALL ABI violation in {name}: {call_violations}")
+            if clobbered:
+                raise AssertionError(f"Win64 nonvolatile register clobbered in {name}: {clobbered}")
+            if rsp_after != frame + 8:
+                raise AssertionError(
+                    f"Win64 RSP imbalance in {name}: got {rsp_after:#x}, expected {frame + 8:#x}"
+                )
+            if df_after != 0:
+                raise AssertionError(f"Win64 direction flag left set in {name}")
+        return (rax, rdi, rsi, rsp_after)
 
 
 @unittest.skipUnless(HAVE_UNICORN, "pip install unicorn")
@@ -1091,6 +1166,237 @@ class MemtestAndStubTests(unittest.TestCase):
             self.assertEqual((rax, rdi, rsi, self._last_error(e)),
                              (0xFFFFFFFFFFFFFFFF, 0x1111, 0x2222, exp_err),
                              path_bytes.decode())
+
+    def test_win64_abi_dirty_upper_dwords_and_internal_call_paths(self):
+        e = Env(self.pe, self.stubs, self.off, command_line_page=self.command_line_page)
+
+        # WriteFile must zero-extend 32-bit DWORD nNumberOfBytesToWrite (r8d)
+        # rather than passing dirty upper bits in R8.
+        msg_ptr = 0x40007000
+        written_ptr = 0x40007040
+        e.uc.mem_write(msg_ptr, b"abi!")
+        e.uc.mem_write(written_ptr, struct.pack("<I", 0xDEADBEEF))
+        before = len(e.k.syscalls)
+        rax, _, _, _ = e.call_stub(
+            "WriteFile",
+            rcx=0xCAFE0000FFFFFFF5,   # STD_OUTPUT_HANDLE (-11) with dirty upper bits
+            rdx=msg_ptr,
+            r8=0xDEADFACE00000004,    # nNumberOfBytesToWrite = 4 with dirty upper dword
+            r9=written_ptr,
+            stack_args=(0,),
+        )
+        self.assertEqual(rax, 1)
+        self.assertEqual(e.k.out, b"abi!")
+        self.assertEqual(struct.unpack("<I", bytes(e.uc.mem_read(written_ptr, 4)))[0], 4)
+        self.assertEqual(len(e.k.syscalls[before:]), 1)
+        self.assertEqual((e.k.syscalls[before][0], e.k.syscalls[before][1][:2]),
+                         (SYS_WRITE, (msg_ptr, 4)))
+
+        # GetModuleFileNameA invokes internal `call crt_strcpy` and must keep
+        # RSP 16-byte aligned with 32-byte shadow space at the internal CALL.
+        buf_a = 0x40007100
+        e.uc.mem_write(buf_a, b"\xAA" * 32)
+        rax, _, _, _ = e.call_stub("GetModuleFileNameA", rcx=0, rdx=buf_a, r8=0xDEAD00000000000F)
+        self.assertEqual(rax, 14)
+        self.assertEqual(len(e.last_abi["internal_calls"]), 1)
+        self.assertEqual(bytes(e.uc.mem_read(buf_a, 15)), b"C:\\MEMTEST.EXE\0")
+
+        # GetModuleFileNameA boundary fail (nSize == 14 cannot fit 14 chars + NUL).
+        before = len(e.k.syscalls)
+        e.uc.mem_write(buf_a, b"\xBB" * 32)
+        rax, _, _, _ = e.call_stub("GetModuleFileNameA", rcx=0, rdx=buf_a, r8=14)
+        self.assertEqual(rax, 0)
+        self.assertEqual(e.k.syscalls[before:], [])
+
+        # GetModuleFileNameW must NOT write the NUL terminator out of bounds when
+        # nSize == 14 (14 UTF-16 chars without room for NUL).
+        buf_w = 0x40007200
+        canary = b"\x5A\xA5" * 16
+        e.uc.mem_write(buf_w, canary)
+        rax, _, _, _ = e.call_stub("GetModuleFileNameW", rcx=0, rdx=buf_w, r8=14)
+        self.assertEqual(rax, 0)
+        self.assertEqual(bytes(e.uc.mem_read(buf_w + 14 * 2, 2)), b"\x5A\xA5")
+
+        # GetModuleFileNameW succeeds at nSize == 15 with dirty upper bits in R8.
+        e.uc.mem_write(buf_w, canary)
+        rax, _, _, _ = e.call_stub("GetModuleFileNameW", rcx=0, rdx=buf_w, r8=0xFFFF00000000000F)
+        self.assertEqual(rax, 14)
+        self.assertEqual(bytes(e.uc.mem_read(buf_w, 30)), "C:\\MEMTEST.EXE\0".encode("utf-16le"))
+
+    def test_win64_abi_systematic_all_exports_and_return_trampoline(self):
+        e = Env(self.pe, self.stubs, self.off, command_line_page=self.command_line_page)
+        tmp_buf = 0x40007000
+        tmp_buf2 = 0x40007080
+        out_dword = 0x40007100
+        out_qword = 0x40007120
+
+        # Invalid-input branches must restore RSP, preserve all nonvolatile
+        # registers, and trigger zero unintended syscalls.
+        # Early stub-validated failure paths must restore RSP, preserve all
+        # nonvolatile registers, and invoke NO underlying resource/VFS/memory
+        # syscall (only SYS_SET_LAST_ERROR where documented).
+        invalid_no_syscall = [
+            ("GetStdHandle", (0xDEAD0000FFFFFFF4, 0, 0, 0, ())),        # -12 invalid handle
+            ("VirtualAlloc", (0x1000, 4096, 0x3000, 0x04, ())),          # non-null lpAddress
+            ("VirtualAlloc", (0, 0, 0x3000, 0x04, ())),                  # zero dwSize
+            ("VirtualFree", (0, 0, 0x8000, 0, ())),                      # null lpAddress
+            ("VirtualFree", (0x40000000, 4096, 0x8000, 0, ())),          # MEM_RELEASE with dwSize != 0
+            ("VirtualFree", (0x40000000, 0, 0x1000, 0, ())),             # unsupported dwFreeType
+            ("HeapAlloc", (0x999, 0, 16, 0, ())),                        # non-process heap handle
+            ("HeapAlloc", (1, 0, 0, 0, ())),                             # zero dwBytes
+            ("HeapFree", (0x999, 0, 0x40000000, 0, ())),                 # non-process heap handle
+            ("CreateFileA", (0, 0x80000000, 0, 0, (3,))),                # null lpFileName
+            ("CreateFileA", (tmp_buf, 0x40000000, 0, 0, (3,))),          # non-read dwDesiredAccess
+            ("CreateFileA", (tmp_buf, 0x80000000, 0, 0, (2,))),          # CREATE_ALWAYS unsupported
+            ("ReadFile", (3, tmp_buf, 4, out_dword, (1,))),              # non-null lpOverlapped
+            ("SetFilePointer", (3, 0, out_dword, 3, ())),                # non-null high ptr
+            ("SetFilePointer", (3, 0, 0, 3, ())),                        # invalid move method 3
+            ("SetFilePointerEx", (3, 0, out_qword, 3, ())),              # null displacement ptr
+            ("SetFilePointerEx", (3, tmp_buf, out_qword, 3, ())),        # invalid move method 3
+            ("GetFileAttributesA", (0, 0, 0, 0, ())),                    # null path
+            ("GetFileAttributesW", (0, 0, 0, 0, ())),                    # null path
+            ("GetModuleHandleA", (tmp_buf, 0, 0, 0, ())),                # non-null unsupported
+            ("GetModuleHandleW", (tmp_buf, 0, 0, 0, ())),                # non-null unsupported
+            ("GetModuleFileNameA", (0x1234, tmp_buf, 32, 0, ())),        # non-null hModule
+            ("GetModuleFileNameA", (0, 0, 32, 0, ())),                   # null lpFilename
+            ("GetModuleFileNameW", (0x1234, tmp_buf, 32, 0, ())),        # non-null hModule
+            ("GetModuleFileNameW", (0, 0, 32, 0, ())),                   # null lpFilename
+        ]
+        # Write a clean ASCII string at tmp_buf for path/handle checks.
+        e.uc.mem_write(tmp_buf, b"/HELLO.TXT\0")
+        for name, (rcx, rdx, r8, r9, st) in invalid_no_syscall:
+            before = len(e.k.syscalls)
+            e.call_stub(name, rcx=rcx, rdx=rdx, r8=r8, r9=r9, stack_args=st)
+            non_err = [sc for sc in e.k.syscalls[before:] if sc[0] != SYS_SET_LAST_ERROR]
+            self.assertEqual(non_err, [],
+                             f"{name} issued unintended syscall on invalid args")
+
+        # Exercise every non-exiting export systematically on valid/failure paths
+        # while call_stub asserts full Win64 ABI compliance on each invocation.
+        covered = set()
+
+        e.uc.mem_write(tmp_buf, b"/HELLO.TXT\0")
+        fd, _, _, _ = e.call_stub("CreateFileA", rcx=tmp_buf, rdx=0x80000000, stack_args=(3,))
+        self.assertGreaterEqual(fd, FIRST_FD)
+        covered.add("CreateFileA")
+
+        self.assertEqual(e.call_stub("GetFileType", rcx=fd)[0], 1)
+        covered.add("GetFileType")
+        self.assertEqual(e.call_stub("GetFileSize", rcx=fd, rdx=out_dword)[0], len(HELLO_TXT))
+        covered.add("GetFileSize")
+        self.assertEqual(e.call_stub("GetFileSizeEx", rcx=fd, rdx=out_qword)[0], 1)
+        covered.add("GetFileSizeEx")
+        self.assertEqual(e.call_stub("SetFilePointer", rcx=fd, rdx=1, r8=0, r9=0)[0], 1)
+        covered.add("SetFilePointer")
+        e.uc.mem_write(tmp_buf2, struct.pack("<q", 0))
+        self.assertEqual(e.call_stub("SetFilePointerEx", rcx=fd, rdx=tmp_buf2, r8=out_qword, r9=0)[0], 1)
+        covered.add("SetFilePointerEx")
+        e.uc.mem_write(out_dword, struct.pack("<I", 0))
+        self.assertEqual(e.call_stub("ReadFile", rcx=fd, rdx=tmp_buf2, r8=5, r9=out_dword, stack_args=(0,))[0], 1)
+        covered.add("ReadFile")
+        self.assertEqual(e.call_stub("CloseHandle", rcx=fd)[0], 1)
+        covered.add("CloseHandle")
+
+        # Failure tail paths calling set_last_error_from_errno (exercise internal CALL thunks).
+        e.uc.mem_write(tmp_buf2, struct.pack("<q", 0))
+        for fail_call in (
+            ("CreateFileA", dict(rcx=tmp_buf, rdx=0x80000000, stack_args=(3,))),  # after /MISSING write below
+            ("ReadFile", dict(rcx=99, rdx=tmp_buf2, r8=4, r9=out_dword, stack_args=(0,))),
+            ("CloseHandle", dict(rcx=99)),
+            ("SetFilePointer", dict(rcx=99, rdx=0, r8=0, r9=0)),
+            ("SetFilePointerEx", dict(rcx=99, rdx=tmp_buf2, r8=out_qword, r9=0)),
+            ("GetFileSize", dict(rcx=99, rdx=0)),
+            ("GetFileSizeEx", dict(rcx=99, rdx=out_qword)),
+            ("GetFileAttributesA", dict(rcx=tmp_buf)),
+        ):
+            e.uc.mem_write(tmp_buf, b"/MISSING\0")
+            e.call_stub(fail_call[0], **fail_call[1])
+            self.assertGreaterEqual(len(e.last_abi["internal_calls"]), 1, fail_call[0])
+
+        e.uc.mem_write(tmp_buf, "/MISSING\0".encode("utf-16le"))
+        e.call_stub("GetFileAttributesW", rcx=tmp_buf)
+        self.assertGreaterEqual(len(e.last_abi["internal_calls"]), 1, "GetFileAttributesW")
+        covered.update(("GetFileAttributesA", "GetFileAttributesW"))
+
+        self.assertEqual(e.call_stub("GetStdHandle", rcx=0xFFFFFFFFFFFFFFF5)[0], 1)
+        covered.add("GetStdHandle")
+        e.uc.mem_write(tmp_buf, b"ok")
+        self.assertEqual(e.call_stub("WriteFile", rcx=1, rdx=tmp_buf, r8=2, r9=out_dword, stack_args=(0,))[0], 1)
+        covered.add("WriteFile")
+
+        e.call_stub("SetLastError", rcx=0x12345678)
+        self.assertEqual(e.call_stub("GetLastError")[0], 0x12345678)
+        covered.update(("SetLastError", "GetLastError"))
+
+        heap_h = e.call_stub("GetProcessHeap")[0]
+        self.assertEqual(heap_h, 0x1)
+        covered.add("GetProcessHeap")
+        va = e.call_stub("VirtualAlloc", rcx=0, rdx=4096, r8=0x3000, r9=0x04)[0]
+        self.assertNotEqual(va, 0)
+        self.assertEqual(e.call_stub("VirtualFree", rcx=va, rdx=0, r8=0x8000)[0], 1)
+        covered.update(("VirtualAlloc", "VirtualFree"))
+        ha = e.call_stub("HeapAlloc", rcx=heap_h, rdx=8, r8=64)[0]
+        self.assertNotEqual(ha, 0)
+        self.assertEqual(e.call_stub("HeapFree", rcx=heap_h, rdx=0, r8=ha)[0], 1)
+        covered.update(("HeapAlloc", "HeapFree"))
+
+        ma = e.call_stub("malloc", rcx=32)[0]
+        self.assertNotEqual(ma, 0)
+        e.call_stub("free", rcx=ma)
+        covered.update(("malloc", "free"))
+
+        e.uc.mem_write(tmp_buf, b"hello\0")
+        e.uc.mem_write(tmp_buf2, b"world!\0")
+        self.assertEqual(e.call_stub("strlen", rcx=tmp_buf)[0], 5)
+        self.assertEqual(e.call_stub("strcmp", rcx=tmp_buf, rdx=tmp_buf)[0], 0)
+        self.assertEqual(e.call_stub("strcpy", rcx=tmp_buf2, rdx=tmp_buf)[0], tmp_buf2)
+        self.assertEqual(e.call_stub("memset", rcx=tmp_buf, rdx=0x41, r8=3)[0], tmp_buf)
+        self.assertEqual(e.call_stub("memcpy", rcx=tmp_buf2, rdx=tmp_buf, r8=3)[0], tmp_buf2)
+        self.assertEqual(e.call_stub("memmove", rcx=tmp_buf + 1, rdx=tmp_buf, r8=3)[0], tmp_buf + 1)
+        self.assertEqual(e.call_stub("memcmp", rcx=tmp_buf, rdx=tmp_buf, r8=3)[0], 0)
+        covered.update(("strlen", "strcmp", "strcpy", "memset", "memcpy", "memmove", "memcmp"))
+
+        self.assertEqual(e.call_stub("GetTickCount")[0], (e.k.ticks * 10) & 0xFFFFFFFF)
+        self.assertEqual(e.call_stub("GetTickCount64")[0], e.k.ticks * 10)
+        self.assertEqual(e.call_stub("GetCurrentProcessId")[0], e.k.process_id)
+        self.assertEqual(e.call_stub("GetCurrentProcess")[0], 0xFFFFFFFFFFFFFFFF)
+        self.assertEqual(e.call_stub("GetCurrentThreadId")[0], e.k.thread_id)
+        e.call_stub("Sleep", rcx=1)
+        self.assertEqual(e.call_stub("QueryPerformanceCounter", rcx=out_qword)[0], 1)
+        self.assertEqual(e.call_stub("QueryPerformanceFrequency", rcx=out_qword)[0], 1)
+        covered.update((
+            "GetTickCount", "GetTickCount64", "GetCurrentProcessId",
+            "GetCurrentProcess", "GetCurrentThreadId", "Sleep",
+            "QueryPerformanceCounter", "QueryPerformanceFrequency",
+        ))
+
+        self.assertNotEqual(e.call_stub("GetCommandLineA")[0], 0)
+        self.assertNotEqual(e.call_stub("GetCommandLineW")[0], 0)
+        self.assertEqual(e.call_stub("GetModuleHandleA", rcx=0)[0], IMAGE_BASE)
+        self.assertEqual(e.call_stub("GetModuleHandleW", rcx=0)[0], IMAGE_BASE)
+        self.assertEqual(e.call_stub("GetModuleFileNameA", rcx=0, rdx=tmp_buf, r8=32)[0], 14)
+        self.assertEqual(e.call_stub("GetModuleFileNameW", rcx=0, rdx=tmp_buf, r8=32)[0], 14)
+        covered.update((
+            "GetCommandLineA", "GetCommandLineW", "GetModuleHandleA",
+            "GetModuleHandleW", "GetModuleFileNameA", "GetModuleFileNameW",
+        ))
+
+        # Verify ExitProcess forwards 32-bit exit code even with dirty upper RAX.
+        e_exit = Env(self.pe, self.stubs, self.off, command_line_page=self.command_line_page)
+        e_exit.call_stub("ExitProcess", rcx=0xDEAD00000000004D)
+        self.assertEqual(e_exit.k.exit_code, 0x4D)
+        covered.add("ExitProcess")
+
+        # Verify ReturnToExit forwards 32-bit EAX exit code (ignoring upper bits
+        # of RAX) into ExitProcess(ecx) on PE entry return.
+        e_ret = Env(self.pe, self.stubs, self.off, command_line_page=self.command_line_page)
+        e_ret.uc.reg_write(UC_X86_REG_RAX, 0xCAFEBABE0000002A)
+        e_ret.uc.reg_write(UC_X86_REG_RSP, STACK_TOP - 32)
+        e_ret.uc.emu_start(STUB_PAGE + self.off["ReturnToExit"], 0, count=64)
+        self.assertEqual(e_ret.k.exit_code, 0x2A)
+        covered.add("ReturnToExit")
+
+        self.assertEqual(covered, set(self.off.keys()) - {"StubPageSize"})
 
 
 if __name__ == "__main__":

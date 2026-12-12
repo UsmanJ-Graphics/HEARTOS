@@ -270,8 +270,12 @@ build time from `DEFAULT_HELLO_TXT`
 in `scripts/build_memory_api_pe64.py`, or from the real file via
 `--hello-file PATH`, which the build should pass so the fixture always
 matches the `HELLO.TXT` on the disk image. `tests/test_memtest_fixture.py`
-runs the real stub bytes and fixture under Unicorn (`pip install unicorn`);
-it is a host-side check, not a substitute for booting in QEMU. This is a
+runs the real stub bytes and fixture under Unicorn (`pip install unicorn`),
+verifying Win64 ABI nonvolatile register preservation (`RBX`, `RBP`, `RSI`, `RDI`,
+`R12`–`R15`), `RSP` balance, internal `CALL` 16-byte stack alignment and 32-byte
+shadow space (including the `GetModuleFileNameA` and shared
+`set_last_error_from_errno` tail-thunk call sites), 32-bit `DWORD` argument/return
+handling, and `ReturnToExit`; it is a host-side check, not a substitute for booting in QEMU. This is a
 narrow compatibility slice: DLL loading, CRT imports,
 threads, file APIs, GUI APIs, graphics, and most Win32 behavior remain
 unsupported, so this does not imply broad Windows application compatibility.

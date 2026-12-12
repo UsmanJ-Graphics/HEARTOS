@@ -197,11 +197,20 @@ default `ERROR_GEN_FAILURE`), and all stub slots have strict ascending
 compile-time bounds assertions within the 4 KiB stub page. `MEMTEST.EXE` stays
 at 4096 bytes and now asserts last-error preservation and representative failure
 codes; a split `--error-suite` 4096-byte PE fixture and direct Unicorn stub
-tests cover success preservation and failure codes across all 13 APIs. Host C++
+tests cover success preservation and failure codes across all 13 APIs. A
+follow-up Win64 ABI audit of every generated stub and `ReturnToExit` also fixed
+internal call stack alignment and 32-byte shadow-space reservation across
+`GetModuleFileNameA` and all `set_last_error_from_errno` callers (via three
+shared tail thunks inside the `SetLastError` slot), 32-bit length masking (`r8d`)
+in `WriteFile`/`WriteConsoleA`, and the NUL-slot capacity boundary check in
+`GetModuleFileNameW`; updated Unicorn tests verify all Win64 nonvolatile
+registers, `RSP` restoration, internal `CALL` alignment/shadow space, and
+early-validation behavior across every supported export family. Host C++
 checks, freestanding compilation of `winapi_compat.cpp`, `test-elf64-disk`,
-fixture reproducibility, and all 53 Unicorn tests pass on the Windows host; a
-Linux UEFI build and QEMU `hrun memtest.exe marker-123` run are still required
-for boot-level verification.
+fixture reproducibility, and all 55 Unicorn tests pass on the Windows host. The
+user supplied a subsequent QEMU UEFI boot log with zero boot errors/warnings
+and `hrun memtest.exe marker-123` exiting 0. This verifies boot and the default
+fixture path; the exhaustive per-stub ABI checks remain host/Unicorn coverage.
 
 ## Progress estimate
 

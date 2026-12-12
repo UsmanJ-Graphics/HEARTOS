@@ -294,9 +294,19 @@ int main()
         std::fputs("FAIL: could not build bounded Win64 stub page\n", stderr);
         return 1;
     }
+    constexpr uint32_t tail_err_ret0 =
+        Process::WinAPI::SET_LAST_ERROR_OFFSET + 10;
+    constexpr uint32_t tail_err_ret_dword_m1 =
+        Process::WinAPI::SET_LAST_ERROR_OFFSET + 26;
+    constexpr uint32_t tail_err_ret_qword_m1 =
+        Process::WinAPI::SET_LAST_ERROR_OFFSET + 45;
+
     if (page[Process::WinAPI::EXIT_PROCESS_OFFSET] != 0x48 ||
         page[Process::WinAPI::GET_STD_HANDLE_OFFSET] != 0xB8 ||
         page[Process::WinAPI::WRITE_FILE_OFFSET] != 0x57 ||
+        page[Process::WinAPI::WRITE_FILE_OFFSET + 5] != 0x44 ||
+        page[Process::WinAPI::WRITE_FILE_OFFSET + 6] != 0x89 ||
+        page[Process::WinAPI::WRITE_FILE_OFFSET + 7] != 0xC6 ||
         page[Process::WinAPI::WRITE_FILE_OFFSET + 15] != 0xCD ||
         page[Process::WinAPI::WRITE_FILE_OFFSET + 16] != 0x80 ||
         page[Process::WinAPI::GET_LAST_ERROR_OFFSET] != 0xB8 ||
@@ -332,33 +342,49 @@ int main()
         page[Process::WinAPI::CLOSE_HANDLE_OFFSET] != 0x57 ||
         page[Process::WinAPI::CLOSE_HANDLE_OFFSET + 9] != 0xCD ||
         page[Process::WinAPI::CLOSE_HANDLE_OFFSET + 10] != 0x80 ||
+        page[Process::WinAPI::GET_MODULE_FILE_NAME_A_OFFSET + 29] != 0x48 ||
+        page[Process::WinAPI::GET_MODULE_FILE_NAME_A_OFFSET + 30] != 0x83 ||
+        page[Process::WinAPI::GET_MODULE_FILE_NAME_A_OFFSET + 31] != 0xEC ||
+        page[Process::WinAPI::GET_MODULE_FILE_NAME_A_OFFSET + 32] != 0x28 ||
         !check_rel32_target(
-            page, Process::WinAPI::CREATE_FILE_A_OFFSET + 46, 5, 0xE8,
+            page, Process::WinAPI::GET_MODULE_FILE_NAME_A_OFFSET + 33, 5, 0xE8,
+            Process::WinAPI::CRT_STRCPY_OFFSET) ||
+        !check_rel32_target(
+            page, Process::WinAPI::SET_LAST_ERROR_OFFSET + 14, 5, 0xE8,
             Process::WinAPI::SET_LAST_ERROR_FROM_ERRNO_OFFSET) ||
         !check_rel32_target(
-            page, Process::WinAPI::READ_FILE_OFFSET + 43, 5, 0xE8,
+            page, Process::WinAPI::SET_LAST_ERROR_OFFSET + 30, 5, 0xE8,
             Process::WinAPI::SET_LAST_ERROR_FROM_ERRNO_OFFSET) ||
         !check_rel32_target(
-            page, Process::WinAPI::CLOSE_HANDLE_OFFSET + 21, 5, 0xE8,
+            page, Process::WinAPI::SET_LAST_ERROR_OFFSET + 49, 5, 0xE8,
             Process::WinAPI::SET_LAST_ERROR_FROM_ERRNO_OFFSET) ||
         !check_rel32_target(
-            page, Process::WinAPI::SET_FILE_POINTER_OFFSET + 35, 5, 0xE8,
-            Process::WinAPI::SET_LAST_ERROR_FROM_ERRNO_OFFSET) ||
+            page, Process::WinAPI::CREATE_FILE_A_OFFSET + 46, 5, 0xE9,
+            tail_err_ret_qword_m1) ||
         !check_rel32_target(
-            page, Process::WinAPI::SET_FILE_POINTER_EX_OFFSET + 52, 5, 0xE8,
-            Process::WinAPI::SET_LAST_ERROR_FROM_ERRNO_OFFSET) ||
+            page, Process::WinAPI::READ_FILE_OFFSET + 43, 5, 0xE9,
+            tail_err_ret0) ||
         !check_rel32_target(
-            page, Process::WinAPI::GET_FILE_SIZE_EX_OFFSET + 28, 5, 0xE8,
-            Process::WinAPI::SET_LAST_ERROR_FROM_ERRNO_OFFSET) ||
+            page, Process::WinAPI::CLOSE_HANDLE_OFFSET + 21, 5, 0xE9,
+            tail_err_ret0) ||
         !check_rel32_target(
-            page, Process::WinAPI::GET_FILE_SIZE_OFFSET + 23, 5, 0xE8,
-            Process::WinAPI::SET_LAST_ERROR_FROM_ERRNO_OFFSET) ||
+            page, Process::WinAPI::SET_FILE_POINTER_OFFSET + 35, 5, 0xE9,
+            tail_err_ret_dword_m1) ||
         !check_rel32_target(
-            page, Process::WinAPI::GET_FILE_ATTRIBUTES_A_OFFSET + 45, 5, 0xE8,
-            Process::WinAPI::SET_LAST_ERROR_FROM_ERRNO_OFFSET) ||
+            page, Process::WinAPI::SET_FILE_POINTER_EX_OFFSET + 55, 5, 0xE9,
+            tail_err_ret0) ||
         !check_rel32_target(
-            page, Process::WinAPI::GET_FILE_ATTRIBUTES_W_OFFSET + 113, 5, 0xE8,
-            Process::WinAPI::SET_LAST_ERROR_FROM_ERRNO_OFFSET) ||
+            page, Process::WinAPI::GET_FILE_SIZE_EX_OFFSET + 28, 5, 0xE9,
+            tail_err_ret0) ||
+        !check_rel32_target(
+            page, Process::WinAPI::GET_FILE_SIZE_OFFSET + 23, 5, 0xE9,
+            tail_err_ret_dword_m1) ||
+        !check_rel32_target(
+            page, Process::WinAPI::GET_FILE_ATTRIBUTES_A_OFFSET + 45, 5, 0xE9,
+            tail_err_ret_dword_m1) ||
+        !check_rel32_target(
+            page, Process::WinAPI::GET_FILE_ATTRIBUTES_W_OFFSET + 122, 5, 0xE9,
+            tail_err_ret_dword_m1) ||
         !check_rel32_target(
             page, Process::WinAPI::RETURN_TO_EXIT_OFFSET + 2, 5, 0xE9,
             Process::WinAPI::EXIT_PROCESS_OFFSET) ||
