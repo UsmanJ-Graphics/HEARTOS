@@ -287,6 +287,14 @@ unchanged (`0xB80..0xBC0` inside the stub page), keeping integer/global atoms
 and `DeleteAtom` unsupported, and verified via `make test-local-atom`,
 `test-winapi-compat`, `test-pe64`, `test-pe-loader`, `test-elf64-disk`,
 `ATOMTEST.EXE` (`4096` bytes), and Unicorn ABI/semantic tests.
+`ATOMTEST.EXE` now imports and exercises mutex/semaphore stubs, including
+initial ownership and recursive waits/releases, unnamed/security-attribute
+validation, semaphore wait/decrement, zero-count timeout, previous-count
+reporting, and maximum-count rejection. Its expected success line is
+`Win32 local atoms/events/mutexes/semaphores passed.` Fixture size and
+reproducibility plus PE import binding are host-checked; Unicorn executes the
+generated stub paths. None of these host checks establishes QEMU execution:
+the Linux UEFI/QEMU fixture run is still pending.
 This Phase 17 increment adds unnamed, process-private Win64 events and the
 bounded mutex/semaphore compatibility slice
 (`CreateEventA`, `SetEvent`, `ResetEvent`, `CreateMutexA`, `ReleaseMutex`,

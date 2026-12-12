@@ -263,8 +263,13 @@ and preserve duplicates of existing entries. Integer atoms (`MAKEINTATOM`),
 `DeleteAtom`, and global atom tables (`Global*Atom`) remain unsupported; the
 deterministic 4096-byte `ATOMTEST.EXE` fixture (`make ATOMTEST.EXE` /
 `build_memory_api_pe64.py --atom-suite`) and `make test-local-atom` cover
-these local atom semantics and the event behavior below without claiming
-broader Win32 compatibility.
+these local atom semantics and the event/mutex/semaphore behaviors below
+without claiming broader Win32 compatibility. The fixture checks unnamed
+mutex validation, initially-owned recursive acquire/release, semaphore initial
+and maximum counts, wait consumption/timeouts, previous-count output, and
+over-release rejection, then prints
+`Win32 local atoms/events/mutexes/semaphores passed.` Host and Unicorn success
+does not verify execution in QEMU; the QEMU run remains pending.
 The Win64 shim also implements a deliberately small unnamed event subset:
 `CreateEventA`, `SetEvent`, `ResetEvent`, `WaitForSingleObject`, and event
 `CloseHandle`. Events use a fixed 16-slot handle table private to each
@@ -286,7 +291,8 @@ counts and reject releases that would exceed the maximum or overflow. Optional
 `lpPreviousCount` output is validated and copied safely. Abandoned mutex
 recovery is not implemented. Waits remain bounded by the 100 Hz PIT timeout
 behavior; cross-process handles and user-mode thread creation remain unsupported.
-`make test-local-atom` exercises the real process event table on simulated RAM;
+`make test-local-atom` exercises the real process synchronization table on
+simulated RAM;
 `make test-winapi-compat` checks import binding, fixed code offsets, syscall
 numbers, and generated branch targets. Neither host test runs the syscall
 dispatcher or proves QEMU behavior.

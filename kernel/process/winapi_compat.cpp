@@ -590,16 +590,17 @@ namespace WinAPI
         static const uint8_t create_mutex_a[] = {
             0x57, 0x56,                               // preserve rdi,rsi
             0x48, 0x85, 0xC9,                         // test rcx,attributes
-            0x75, 0x15,                               // jne param_fail
+            0x75, 0x1A,                               // jne param_fail
             0x4D, 0x85, 0xC0,                         // test r8,name (3rd argument)
-            0x75, 0x10,                               // jne param_fail
+            0x75, 0x15,                               // jne param_fail
             0x48, 0x89, 0xD6,                         // mov rsi,rdx(initial owner)
             0x6A, 0x3A, 0x58,                         // push CREATE_MUTEX(58); pop rax
             0xCD, 0x80,
             0x5E, 0x5F,
             0x48, 0x85, 0xC0,
-            0x78, 0x04,
+            0x78, 0x01,
             0xC3,
+            0xE9, 0, 0, 0, 0,                         // errno -> shared mapper
             0xBF, 0x57, 0, 0, 0,
             0xB8, 0x30, 0, 0, 0,
             0xCD, 0x80,
@@ -607,6 +608,7 @@ namespace WinAPI
             0x31, 0xC0,
             0xC3
         };
+        constexpr uint32_t CREATE_MUTEX_A_ERRNO_JMP_OFFSET = 28;
         static const uint8_t release_mutex[] = {
             0x57,
             0x48, 0x89, 0xCF,
@@ -673,17 +675,18 @@ namespace WinAPI
         static const uint8_t create_semaphore_a[] = {
             0x57, 0x56,
             0x48, 0x85, 0xC9,
-            0x75, 0x18,
+            0x75, 0x1D,
             0x4D, 0x85, 0xC9,
-            0x75, 0x13,
+            0x75, 0x18,
             0x48, 0x89, 0xD6,
             0x4C, 0x89, 0xC2,
             0x6A, 0x3C, 0x58,
             0xCD, 0x80,
             0x5E, 0x5F,
             0x48, 0x85, 0xC0,
-            0x78, 0x04,
+            0x78, 0x01,
             0xC3,
+            0xE9, 0, 0, 0, 0,
             0xBF, 0x57, 0, 0, 0,                         // mov edi,87
             0xB8, 0x30, 0, 0, 0,                         // mov eax,SET_LAST_ERROR
             0xCD, 0x80,
@@ -691,6 +694,7 @@ namespace WinAPI
             0x31, 0xC0,
             0xC3
         };
+        constexpr uint32_t CREATE_SEMAPHORE_A_ERRNO_JMP_OFFSET = 31;
         static const uint8_t release_semaphore[] = {
             0x57, 0x56,
             0x48, 0x89, 0xCF,
@@ -862,7 +866,6 @@ namespace WinAPI
         static const uint8_t get_command_line_w[] = {
             0x48, 0x8D, 0x05, 0x59, 0x01, 0, 0, 0xC3
         };
-
         /* GetTickCount64(): convert the existing 100 Hz PIT count to ms.
            This reports monotonic time since boot with 10 ms source resolution. */
         static const uint8_t get_tick_count64[] = {
@@ -1623,7 +1626,15 @@ namespace WinAPI
                                     WAIT_FOR_SINGLE_OBJECT_ERRNO_JMP_OFFSET,
                                 5, TAIL_ERR_RET_DWORD_M1_OFFSET) ||
             !patch_rel32_branch(page,
+                                CREATE_MUTEX_A_OFFSET +
+                                    CREATE_MUTEX_A_ERRNO_JMP_OFFSET,
+                                5, TAIL_ERR_RET0_OFFSET) ||
+            !patch_rel32_branch(page,
                                 RELEASE_MUTEX_OFFSET + 25,
+                                5, TAIL_ERR_RET0_OFFSET) ||
+            !patch_rel32_branch(page,
+                                CREATE_SEMAPHORE_A_OFFSET +
+                                    CREATE_SEMAPHORE_A_ERRNO_JMP_OFFSET,
                                 5, TAIL_ERR_RET0_OFFSET) ||
             !patch_rel32_branch(page,
                                 RELEASE_SEMAPHORE_OFFSET +

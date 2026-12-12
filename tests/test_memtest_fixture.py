@@ -1772,9 +1772,38 @@ class MemtestAndStubTests(unittest.TestCase):
         )
         pe = out.read_bytes()
         self.assertLessEqual(len(pe), 4096)
+        imports = [name for _, name in _imports(pe)]
+        for name in ("CreateMutexA", "ReleaseMutex", "CreateSemaphoreA",
+                     "ReleaseSemaphore"):
+            self.assertIn(name, imports)
         e = self.env(pe)
         self.assertEqual(e.run_program(), ("exit", 0))
-        self.assertIn(b"Win32 local atoms/events passed.\r\n", bytes(e.k.out))
+        self.assertIn(
+            b"Win32 local atoms/events/mutexes/semaphores passed.\r\n",
+            bytes(e.k.out))
+        syscall_calls = {}
+        for number, arguments in e.k.syscalls:
+            syscall_calls.setdefault(number, []).append(arguments)
+        self.assertEqual(syscall_calls[SYS_CREATE_MUTEX], [(0, 1, 1)])
+        mutex_handles = {arguments[0]
+                         for arguments in syscall_calls[SYS_RELEASE_MUTEX]}
+        self.assertEqual(len(syscall_calls[SYS_RELEASE_MUTEX]), 4)
+        self.assertEqual(len(mutex_handles), 1)
+        mutex_handle = next(iter(mutex_handles))
+        self.assertGreaterEqual(mutex_handle, 0x100)
+        self.assertEqual(syscall_calls[SYS_CREATE_SEMAPHORE],
+                         [(0, 2, 1), (0, 1, 2)])
+        self.assertEqual(len(syscall_calls[SYS_RELEASE_SEMAPHORE]), 3)
+        self.assertEqual(syscall_calls[SYS_RELEASE_SEMAPHORE][0][1], 1)
+        semaphore_handle = syscall_calls[SYS_RELEASE_SEMAPHORE][0][0]
+        self.assertGreaterEqual(semaphore_handle, 0x100)
+        self.assertNotEqual(semaphore_handle, mutex_handle)
+        self.assertNotEqual(syscall_calls[SYS_RELEASE_SEMAPHORE][0][2], 0)
+        self.assertEqual(syscall_calls[SYS_RELEASE_SEMAPHORE][0][2],
+                         syscall_calls[SYS_RELEASE_SEMAPHORE][1][2])
+        self.assertEqual(syscall_calls[SYS_RELEASE_SEMAPHORE][2],
+                         (semaphore_handle, 1, 0))
+        self.assertEqual(len(syscall_calls[SYS_WAIT_EVENT]), 13)
 
     def test_local_event_stub_semantics_and_last_error(self):
         e = self.env()

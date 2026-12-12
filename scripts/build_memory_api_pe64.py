@@ -662,6 +662,12 @@ def build_atom_suite(output_path: pathlib.Path) -> None:
     def lea_rdx(label: str) -> None:
         leas.append((emit(bytes((0x48, 0x8D, 0x15, 0, 0, 0, 0))), label))
 
+    def lea_r8(label: str) -> None:
+        leas.append((emit(bytes((0x4C, 0x8D, 0x05, 0, 0, 0, 0))), label))
+
+    def lea_r9(label: str) -> None:
+        leas.append((emit(bytes((0x4C, 0x8D, 0x0D, 0, 0, 0, 0))), label))
+
     def call_import(name: str) -> None:
         iat_calls.setdefault(name, []).append(
             emit(bytes((0xFF, 0x15, 0, 0, 0, 0)))
@@ -800,6 +806,143 @@ def build_atom_suite(output_path: pathlib.Path) -> None:
     emit(bytes((0x83, 0xF8, 1)))
     fail_jcc(0x85, 9)
 
+    # 7. Mutexes: reject security attributes and names; an initially-owned
+    # mutex is immediately waitable, recursive waits require matching releases.
+    emit(bytes((0xB9, 0x44, 0x33, 0x22, 0x11)))
+    call_import("SetLastError")
+    emit(bytes((0xB9, 1, 0, 0, 0, 0x31, 0xD2, 0x45, 0x31, 0xC0)))
+    call_import("CreateMutexA")
+    emit(bytes((0x85, 0xC0)))
+    fail_jcc(0x85, 11)
+    call_import("GetLastError")
+    emit(bytes((0x83, 0xF8, 87)))
+    fail_jcc(0x85, 11)
+
+    emit(bytes((0xB9, 0x44, 0x33, 0x22, 0x11)))
+    call_import("SetLastError")
+    emit(bytes((0x31, 0xC9, 0x31, 0xD2)))
+    lea_r8("atom_mixed")
+    emit(bytes((0x45, 0x31, 0xC9)))
+    call_import("CreateMutexA")
+    emit(bytes((0x85, 0xC0)))
+    fail_jcc(0x85, 12)
+    call_import("GetLastError")
+    emit(bytes((0x83, 0xF8, 87)))
+    fail_jcc(0x85, 12)
+
+    emit(bytes((0x31, 0xC9, 0xBA, 1, 0, 0, 0, 0x45, 0x31, 0xC0,
+                0x45, 0x31, 0xC9)))                 # CreateMutexA(NULL,TRUE,NULL)
+    call_import("CreateMutexA")
+    emit(bytes((0x3D, 0x00, 0x01, 0, 0)))
+    fail_jcc(0x82, 13)
+    emit(bytes((0x89, 0xC3)))                       # save mutex handle
+    # Same-thread waits recurse while the initially-owned mutex remains owned.
+    for _ in range(2):
+        emit(bytes((0x89, 0xD9, 0x31, 0xD2)))
+        call_import("WaitForSingleObject")
+        emit(bytes((0x85, 0xC0)))
+        fail_jcc(0x85, 13)
+    # Release the initial acquisition and both recursive acquisitions.
+    for _ in range(3):
+        emit(bytes((0x89, 0xD9)))
+        call_import("ReleaseMutex")
+        emit(bytes((0x83, 0xF8, 1)))
+        fail_jcc(0x85, 13)
+    # It is unowned after the third release, so a new wait/release succeeds.
+    emit(bytes((0x89, 0xD9, 0x31, 0xD2)))
+    call_import("WaitForSingleObject")
+    emit(bytes((0x85, 0xC0)))
+    fail_jcc(0x85, 13)
+    emit(bytes((0x89, 0xD9)))
+    call_import("ReleaseMutex")
+    emit(bytes((0x83, 0xF8, 1)))
+    fail_jcc(0x85, 13)
+    emit(bytes((0x89, 0xD9)))
+    call_import("CloseHandle")
+    emit(bytes((0x83, 0xF8, 1)))
+    fail_jcc(0x85, 13)
+
+    # 8. Semaphores: reject initial > maximum, consume initial count, time out
+    # at zero, report the old count, reach the maximum, and reject overflow.
+    emit(bytes((0xB9, 0x44, 0x33, 0x22, 0x11)))
+    call_import("SetLastError")
+    emit(bytes((0x31, 0xC9, 0xBA, 2, 0, 0, 0, 0x41, 0xB8, 1, 0, 0, 0,
+                0x45, 0x31, 0xC9)))                 # CreateSemaphoreA(NULL,2,1,NULL)
+    call_import("CreateSemaphoreA")
+    emit(bytes((0x85, 0xC0)))
+    fail_jcc(0x85, 14)
+    call_import("GetLastError")
+    emit(bytes((0x83, 0xF8, 87)))
+    fail_jcc(0x85, 14)
+
+    emit(bytes((0xB9, 0x44, 0x33, 0x22, 0x11)))
+    call_import("SetLastError")
+    emit(bytes((0xB9, 1, 0, 0, 0, 0xBA, 1, 0, 0, 0,
+                0x41, 0xB8, 2, 0, 0, 0, 0x45, 0x31, 0xC9)))
+    call_import("CreateSemaphoreA")
+    emit(bytes((0x85, 0xC0)))
+    fail_jcc(0x85, 14)
+    call_import("GetLastError")
+    emit(bytes((0x83, 0xF8, 87)))
+    fail_jcc(0x85, 14)
+
+    emit(bytes((0xB9, 0x44, 0x33, 0x22, 0x11)))
+    call_import("SetLastError")
+    emit(bytes((0x31, 0xC9, 0xBA, 1, 0, 0, 0, 0x41, 0xB8, 2, 0, 0, 0)))
+    lea_r9("atom_mixed")
+    call_import("CreateSemaphoreA")
+    emit(bytes((0x85, 0xC0)))
+    fail_jcc(0x85, 14)
+    call_import("GetLastError")
+    emit(bytes((0x83, 0xF8, 87)))
+    fail_jcc(0x85, 14)
+
+    emit(bytes((0x31, 0xC9, 0xBA, 1, 0, 0, 0, 0x41, 0xB8, 2, 0, 0, 0,
+                0x45, 0x31, 0xC9)))                 # CreateSemaphoreA(NULL,1,2,NULL)
+    call_import("CreateSemaphoreA")
+    emit(bytes((0x3D, 0x00, 0x01, 0, 0)))
+    fail_jcc(0x82, 15)
+    emit(bytes((0x89, 0xC3)))                       # save semaphore handle
+    emit(bytes((0x89, 0xD9, 0x31, 0xD2)))
+    call_import("WaitForSingleObject")
+    emit(bytes((0x85, 0xC0)))
+    fail_jcc(0x85, 15)
+    emit(bytes((0x89, 0xD9, 0x31, 0xD2)))
+    call_import("WaitForSingleObject")
+    emit(bytes((0x3D, 0x02, 0x01, 0, 0)))          # WAIT_TIMEOUT
+    fail_jcc(0x85, 15)
+    # Release one and verify previous count 0; release another and verify 1.
+    for previous_count in (0, 1):
+        emit(bytes((0x89, 0xD9, 0xBA, 1, 0, 0, 0)))
+        lea_r8("out_buf")
+        call_import("ReleaseSemaphore")
+        emit(bytes((0x83, 0xF8, 1)))
+        fail_jcc(0x85, 15)
+        lea_rcx("out_buf")
+        emit(bytes((0x83, 0x39, previous_count)))
+        fail_jcc(0x85, 15)
+    # Count is now at max (2); adding one must fail without changing state.
+    emit(bytes((0x89, 0xD9, 0xBA, 1, 0, 0, 0, 0x45, 0x31, 0xC0)))
+    call_import("ReleaseSemaphore")
+    emit(bytes((0x85, 0xC0)))
+    fail_jcc(0x85, 16)
+    call_import("GetLastError")
+    emit(bytes((0x83, 0xF8, 87)))
+    fail_jcc(0x85, 16)
+    for _ in range(2):
+        emit(bytes((0x89, 0xD9, 0x31, 0xD2)))
+        call_import("WaitForSingleObject")
+        emit(bytes((0x85, 0xC0)))
+        fail_jcc(0x85, 16)
+    emit(bytes((0x89, 0xD9, 0x31, 0xD2)))
+    call_import("WaitForSingleObject")
+    emit(bytes((0x3D, 0x02, 0x01, 0, 0)))
+    fail_jcc(0x85, 16)
+    emit(bytes((0x89, 0xD9)))
+    call_import("CloseHandle")
+    emit(bytes((0x83, 0xF8, 1)))
+    fail_jcc(0x85, 16)
+
     # Unsupported security attributes fail with ERROR_INVALID_PARAMETER.
     emit(bytes((0xB9, 1, 0, 0, 0, 0x31, 0xD2, 0x45, 0x31, 0xC0,
                 0x45, 0x31, 0xC9)))
@@ -813,7 +956,7 @@ def build_atom_suite(output_path: pathlib.Path) -> None:
     # Print success message and ExitProcess(0)
     emit(bytes((0xB9, 0xF5, 0xFF, 0xFF, 0xFF)))
     call_import("GetStdHandle")
-    msg = b"Win32 local atoms/events passed.\r\n"
+    msg = b"Win32 local atoms/events/mutexes/semaphores passed.\r\n"
     emit(bytes((0x48, 0x89, 0xC1)))  # mov rcx, rax
     lea_rdx("msg")
     emit(bytes((0x41, 0xB8)) + struct.pack("<I", len(msg)))
@@ -841,11 +984,12 @@ def build_atom_suite(output_path: pathlib.Path) -> None:
     names = ("ExitProcess", "GetStdHandle", "WriteFile", "GetLastError",
              "SetLastError", "AddAtomA", "FindAtomA", "GetAtomNameA",
              "CreateEventA", "SetEvent", "ResetEvent",
-             "WaitForSingleObject", "CloseHandle")
+             "WaitForSingleObject", "CloseHandle", "CreateMutexA",
+             "ReleaseMutex", "CreateSemaphoreA", "ReleaseSemaphore")
     ilt_rva = 0x2040
-    iat_rva = 0x20C0
-    module_rva = 0x2140
-    name_cursor = 0x2160
+    iat_rva = 0x20D0
+    module_rva = 0x2170
+    name_cursor = 0x2190
     name_rvas = {}
     iat_rvas = {}
     for index, name in enumerate(names):
@@ -924,7 +1068,7 @@ def main() -> None:
                              "and realloc grow/shrink/null/zero/oom semantics")
     parser.add_argument("--atom-suite", action="store_true",
                         help="build a 4096-byte PE fixture exercising local "
-                             "atoms and unnamed synchronization events")
+                             "atoms, events, mutexes, and semaphores")
     args = parser.parse_args()
     if args.error_suite:
         build_error_suite(pathlib.Path(args.output))

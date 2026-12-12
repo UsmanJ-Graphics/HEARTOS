@@ -722,6 +722,7 @@ int main()
             page[Process::WinAPI::RESET_EVENT_OFFSET + 5] != 0x38 ||
             page[Process::WinAPI::WAIT_FOR_SINGLE_OBJECT_OFFSET + 8] != 0x39 ||
             page[Process::WinAPI::CREATE_MUTEX_A_OFFSET] != 0x57 ||
+            page[Process::WinAPI::CREATE_MUTEX_A_OFFSET + 16] != 0x3A ||
             page[Process::WinAPI::RELEASE_MUTEX_OFFSET + 5] != 0x3B ||
             page[Process::WinAPI::CREATE_SEMAPHORE_A_OFFSET + 19] != 0x3C ||
             page[Process::WinAPI::RELEASE_SEMAPHORE_OFFSET + 12] != 0x3D ||
@@ -737,6 +738,30 @@ int main()
             !check_rel32_target(page,
                 Process::WinAPI::WAIT_FOR_SINGLE_OBJECT_OFFSET + 20, 5, 0xE9,
                 tail_err_ret_dword_m1) ||
+            !check_rel8_target(page,
+                Process::WinAPI::CREATE_MUTEX_A_OFFSET + 5, 0x75,
+                Process::WinAPI::CREATE_MUTEX_A_OFFSET + 33) ||
+            !check_rel8_target(page,
+                Process::WinAPI::CREATE_MUTEX_A_OFFSET + 10, 0x75,
+                Process::WinAPI::CREATE_MUTEX_A_OFFSET + 33) ||
+            !check_rel8_target(page,
+                Process::WinAPI::CREATE_MUTEX_A_OFFSET + 25, 0x78,
+                Process::WinAPI::CREATE_MUTEX_A_OFFSET + 28) ||
+            !check_rel32_target(page,
+                Process::WinAPI::CREATE_MUTEX_A_OFFSET + 28, 5, 0xE9,
+                tail_err_ret0) ||
+            !check_rel8_target(page,
+                Process::WinAPI::CREATE_SEMAPHORE_A_OFFSET + 5, 0x75,
+                Process::WinAPI::CREATE_SEMAPHORE_A_OFFSET + 36) ||
+            !check_rel8_target(page,
+                Process::WinAPI::CREATE_SEMAPHORE_A_OFFSET + 10, 0x75,
+                Process::WinAPI::CREATE_SEMAPHORE_A_OFFSET + 36) ||
+            !check_rel8_target(page,
+                Process::WinAPI::CREATE_SEMAPHORE_A_OFFSET + 28, 0x78,
+                Process::WinAPI::CREATE_SEMAPHORE_A_OFFSET + 31) ||
+            !check_rel32_target(page,
+                Process::WinAPI::CREATE_SEMAPHORE_A_OFFSET + 31, 5, 0xE9,
+                tail_err_ret0) ||
             !check_rel32_target(page,
                 Process::WinAPI::RELEASE_MUTEX_OFFSET + 25, 5, 0xE9,
                 tail_err_ret0) ||
