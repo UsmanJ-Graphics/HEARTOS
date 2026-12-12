@@ -205,6 +205,18 @@ value. `SET_LAST_ERROR` (number `48`) sets it from the low 32 bits of `RDI`.
 and a selector in `RSI`: zero safely stores the current 100 Hz PIT tick count,
 and one stores the timer frequency in ticks per second. It returns zero on
 success or a negative errno-style error for an invalid selector or pointer.
+`USER_MEMORY_ALLOCATE` (number `37`) reserves a zero-filled private RW/NX range
+for the requested byte count in `RDI` (recording both page count and exact
+requested byte size in the process's allocation table) and returns its virtual
+base or `0` on failure. `USER_MEMORY_FREE` (number `38`) releases a reservation
+owned by the current process by exact base address (`RDI`) and returns `1` or
+`0`. `USER_MEMORY_REALLOCATE` (number `50`) accepts a currently owned `base` in
+`RDI` and nonzero `new_size` in `RSI`, validates ownership under the per-process
+memory lock, reserves a new range, copies `min(old_requested_size, new_size)`
+bytes across mapped pages via kernel physical aliases, and frees the old
+allocation only on success; on any error (foreign, interior, stale, invalid
+size, or allocation failure) it returns `0` and leaves the old allocation
+and contents intact.
 Unknown numbers return `-38` (`ENOSYS`). Eight unsupported user syscall numbers
 within one PIT second are additionally treated as a security probe: the kernel
 records a Heart security-breach event and enters PROTECT. The disposable QEMU

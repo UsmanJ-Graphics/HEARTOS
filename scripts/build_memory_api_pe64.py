@@ -356,6 +356,259 @@ def build_error_suite(output_path: pathlib.Path) -> None:
     output_path.write_bytes(output)
 
 
+def build_realloc_suite(output_path: pathlib.Path) -> None:
+    """Build a deterministic 4096-byte PE32+ fixture testing calloc and realloc."""
+    output = bytearray(0x1000)
+    pe = 0x80
+    optional = pe + 24
+    section_table = optional + 0xF0
+
+    output[:2] = b"MZ"
+    struct.pack_into("<I", output, 0x3C, pe)
+    struct.pack_into("<I", output, pe, 0x00004550)
+    struct.pack_into("<HHIIIHH", output, pe + 4,
+                     0x8664, 2, 0, 0, 0, 0xF0, 0x0022)
+    struct.pack_into("<H", output, optional, 0x20B)
+    output[optional + 2] = 14
+    struct.pack_into("<I", output, optional + 4, 0x800)
+    struct.pack_into("<I", output, optional + 16, 0x1000)
+    struct.pack_into("<I", output, optional + 20, 0x1000)
+    struct.pack_into("<Q", output, optional + 24, 0x140000000)
+    struct.pack_into("<II", output, optional + 32, 0x1000, 0x200)
+    struct.pack_into("<HH", output, optional + 40, 6, 0)
+    struct.pack_into("<HH", output, optional + 48, 6, 0)
+    struct.pack_into("<I", output, optional + 56, 0x3000)
+    struct.pack_into("<I", output, optional + 60, 0x200)
+    struct.pack_into("<H", output, optional + 68, 3)
+    struct.pack_into("<I", output, optional + 108, 16)
+    struct.pack_into("<II", output, optional + 112 + 8, 0x2000, 60)
+
+    def section(offset: int, name: bytes, virtual_size: int, rva: int,
+                raw_size: int, raw_offset: int, flags: int) -> None:
+        output[offset:offset + len(name)] = name
+        struct.pack_into("<IIII", output, offset + 8,
+                         virtual_size, rva, raw_size, raw_offset)
+        struct.pack_into("<I", output, offset + 36, flags)
+
+    section(section_table, b".text", 0x800, 0x1000, 0x800, 0x200, 0x60000020)
+    section(section_table + 40, b".idata", 0x600, 0x2000, 0x600, 0xA00, 0xC0000040)
+
+    code = bytearray()
+    iat_calls = {}
+    fails = []
+
+    def emit(data: bytes) -> int:
+        at = len(code)
+        code.extend(data)
+        return at
+
+    def call_import(name: str) -> None:
+        iat_calls.setdefault(name, []).append(
+            emit(b"\xFF\x15\x00\x00\x00\x00")
+        )
+
+    def fail_jcc(opcode: int, code_val: int) -> None:
+        fails.append((emit(bytes((0x0F, opcode, 0, 0, 0, 0))), code_val))
+
+    emit(b"\x53\x41\x54\x48\x83\xEC\x38")  # push rbx; push r12; sub rsp, 0x38
+    emit(b"\xB9\x78\x56\x34\x12")          # SetLastError(0x12345678)
+    call_import("SetLastError")
+
+    # 1. calloc(4, 16) -> 64 zeroed bytes, then fill with 0x41.
+    emit(b"\xB9\x04\x00\x00\x00\xBA\x10\x00\x00\x00")
+    call_import("calloc")
+    emit(b"\x48\x85\xC0")
+    fail_jcc(0x84, 1)  # jz fail(1)
+    emit(b"\x48\x89\xC3")  # mov rbx, rax
+    emit(b"\x48\x89\xD9\x48\x8D\x15\x00\x00\x00\x00")
+    lea_zero_1 = len(code) - 7
+    emit(b"\x41\xB8\x10\x00\x00\x00")
+    call_import("memcmp")
+    emit(b"\x85\xC0")
+    fail_jcc(0x85, 2)  # jnz fail(2)
+    emit(b"\x80\x7B\x3F\x00")  # cmp byte [rbx+63], 0
+    fail_jcc(0x85, 2)
+    emit(b"\x48\x89\xD9\xBA\x41\x00\x00\x00\x41\xB8\x40\x00\x00\x00")
+    call_import("memset")
+
+    # 2. Grow 64 -> 5000 (1 -> 2 pages); verify old 64 bytes and zero extension.
+    emit(b"\x48\x89\xD9\xBA\x88\x13\x00\x00")  # edx = 5000
+    call_import("realloc")
+    emit(b"\x48\x85\xC0")
+    fail_jcc(0x84, 3)
+    emit(b"\x48\x89\xC3")
+    emit(b"\x48\x89\xD9\x48\x8D\x15\x00\x00\x00\x00")
+    lea_a16 = len(code) - 7
+    emit(b"\x41\xB8\x10\x00\x00\x00")
+    call_import("memcmp")
+    emit(b"\x85\xC0")
+    fail_jcc(0x85, 4)
+    emit(b"\x80\x7B\x3F\x41")  # cmp byte [rbx+63], 0x41
+    fail_jcc(0x85, 4)
+    emit(b"\x80\x7B\x40\x00")  # cmp byte [rbx+64], 0
+    fail_jcc(0x85, 4)
+    emit(b"\x80\xBB\x87\x13\x00\x00\x00")  # cmp byte [rbx+4999], 0
+    fail_jcc(0x85, 4)
+    emit(b"\x48\x89\xD9\xBA\x5A\x00\x00\x00\x41\xB8\x10\x00\x00\x00")
+    call_import("memset")
+    emit(b"\xC6\x83\x87\x13\x00\x00\x33")  # mov byte [rbx+4999], 0x33
+
+    # 3. Failure preservation: realloc(p2, 0x1001000) -> NULL, p2 intact.
+    emit(b"\x48\x89\xD9\xBA\x00\x10\x00\x01")
+    call_import("realloc")
+    emit(b"\x48\x85\xC0")
+    fail_jcc(0x85, 5)  # jnz fail(5)
+    emit(b"\x48\x89\xD9\x48\x8D\x15\x00\x00\x00\x00")
+    lea_5a_1 = len(code) - 7
+    emit(b"\x41\xB8\x10\x00\x00\x00")
+    call_import("memcmp")
+    emit(b"\x85\xC0")
+    fail_jcc(0x85, 6)
+    emit(b"\x80\xBB\x87\x13\x00\x00\x33")
+    fail_jcc(0x85, 6)
+
+    # 4. Shrink 5000 -> 12, then regrow 12 -> 32 verifying [12..27] is zeroed.
+    emit(b"\x48\x89\xD9\xBA\x0C\x00\x00\x00")
+    call_import("realloc")
+    emit(b"\x48\x85\xC0")
+    fail_jcc(0x84, 7)
+    emit(b"\x48\x89\xC3")
+    emit(b"\x48\x89\xD9\x48\x8D\x15\x00\x00\x00\x00")
+    lea_5a_2 = len(code) - 7
+    emit(b"\x41\xB8\x0C\x00\x00\x00")
+    call_import("memcmp")
+    emit(b"\x85\xC0")
+    fail_jcc(0x85, 8)
+    emit(b"\x48\x89\xD9\xBA\x20\x00\x00\x00")
+    call_import("realloc")
+    emit(b"\x48\x85\xC0")
+    fail_jcc(0x84, 8)
+    emit(b"\x48\x89\xC3")
+    emit(b"\x48\x8D\x4B\x0C\x48\x8D\x15\x00\x00\x00\x00")
+    lea_zero_2 = len(code) - 7
+    emit(b"\x41\xB8\x10\x00\x00\x00")
+    call_import("memcmp")
+    emit(b"\x85\xC0")
+    fail_jcc(0x85, 8)
+
+    # 5. realloc(NULL, 0), realloc(NULL, 24), realloc(p_null, 0), realloc(bad, 0), free.
+    emit(b"\x31\xC9\x31\xD2")
+    call_import("realloc")
+    emit(b"\x48\x85\xC0")
+    fail_jcc(0x85, 9)
+    emit(b"\x31\xC9\xBA\x18\x00\x00\x00")
+    call_import("realloc")
+    emit(b"\x48\x85\xC0")
+    fail_jcc(0x84, 10)
+    emit(b"\x49\x89\xC4\x41\xC6\x04\x24\x77")  # mov r12, rax; mov byte [r12], 0x77
+    emit(b"\x4C\x89\xE1\x31\xD2")
+    call_import("realloc")
+    emit(b"\x48\x85\xC0")
+    fail_jcc(0x85, 11)
+    emit(b"\xB9\x34\x12\x00\x40\x31\xD2")
+    call_import("realloc")
+    emit(b"\x48\x85\xC0")
+    fail_jcc(0x85, 12)
+    emit(b"\x48\x89\xD9")
+    call_import("free")
+    call_import("GetLastError")
+    emit(b"\x3D\x78\x56\x34\x12")
+    fail_jcc(0x85, 13)
+
+    # Success message and exit 0
+    emit(b"\xB9\xF5\xFF\xFF\xFF")
+    call_import("GetStdHandle")
+    msg = b"CRT realloc passed.\r\n"
+    emit(b"\x48\x89\xC1\x48\x8D\x15\x00\x00\x00\x00")
+    lea_msg = len(code) - 7
+    emit(b"\x41\xB8" + struct.pack("<I", len(msg)))
+    emit(b"\x4C\x8D\x4C\x24\x28\x48\xC7\x44\x24\x20\x00\x00\x00\x00")
+    call_import("WriteFile")
+    emit(b"\x31\xC9")
+    call_import("ExitProcess")
+    emit(b"\x0F\x0B")
+
+    fail_exit = len(code)
+    emit(b"\x89\xF9")
+    call_import("ExitProcess")
+    emit(b"\x0F\x0B")
+    for jcc_at, code_val in fails:
+        stub_at = len(code)
+        emit(bytes((0xBF, code_val & 0xFF, 0, 0, 0)))  # mov edi, code_val
+        jmp_at = emit(b"\xE9\x00\x00\x00\x00")
+        struct.pack_into("<i", code, jcc_at + 2, stub_at - (jcc_at + 6))
+        struct.pack_into("<i", code, jmp_at + 1, fail_exit - (jmp_at + 5))
+
+    if len(code) > 0x800:
+        raise SystemExit(f"REALLOC.EXE .text exceeds 0x800 ({len(code)})")
+
+    kernel_names = ("ExitProcess", "GetStdHandle", "WriteFile",
+                    "GetLastError", "SetLastError")
+    crt_names = ("calloc", "realloc", "free", "memset", "memcmp")
+    names_by_module = (
+        ("KERNELBASE.dll", kernel_names, 0x2040, 0x2100, 0x2200),
+        ("UCRTBASE.dll", crt_names, 0x20A0, 0x2160, 0x2210),
+    )
+    name_cursor = 0x2220
+    name_rvas = {}
+    iat_rvas = {}
+    for _, names, ilt_rva, iat_rva, _ in names_by_module:
+        for index, name in enumerate(names):
+            iat_rvas[name] = iat_rva + index * 8
+            name_rvas[name] = name_cursor
+            name_cursor += 2 + len(name) + 1
+
+    extra_base_rva = (name_cursor + 7) & ~7
+    extra_cursor = extra_base_rva
+    extra_data = bytearray()
+
+    def emit_idata(data: bytes) -> int:
+        nonlocal extra_cursor
+        at = extra_cursor
+        extra_data.extend(data)
+        extra_cursor += len(data)
+        return at
+
+    zero16_rva = emit_idata(b"\x00" * 16)
+    a16_rva = emit_idata(b"\x41" * 16)
+    z5a16_rva = emit_idata(b"\x5A" * 16)
+    msg_rva = emit_idata(msg)
+    if extra_cursor > 0x2600:
+        raise SystemExit("REALLOC.EXE .idata exceeds 0x600")
+
+    for lea, target in ((lea_zero_1, zero16_rva), (lea_zero_2, zero16_rva),
+                        (lea_a16, a16_rva), (lea_5a_1, z5a16_rva),
+                        (lea_5a_2, z5a16_rva), (lea_msg, msg_rva)):
+        struct.pack_into("<i", code, lea + 3, target - (0x1000 + lea + 7))
+    for name, insns in iat_calls.items():
+        for insn in insns:
+            struct.pack_into("<i", code, insn + 2,
+                             iat_rvas[name] - (0x1000 + insn + 6))
+
+    output[0x200:0x200 + len(code)] = code
+    idata_file = 0xA00
+    for module_index, (module_name, names, ilt_rva, iat_rva, module_rva) in enumerate(names_by_module):
+        struct.pack_into("<IIIII", output, idata_file + module_index * 20,
+                         ilt_rva, 0, 0, module_rva, iat_rva)
+        mod_off = idata_file + module_rva - 0x2000
+        mod_bytes = module_name.encode("ascii") + b"\0"
+        output[mod_off:mod_off + len(mod_bytes)] = mod_bytes
+        for index, name in enumerate(names):
+            struct.pack_into("<Q", output, idata_file + ilt_rva - 0x2000 + index * 8,
+                             name_rvas[name])
+            struct.pack_into("<Q", output, idata_file + iat_rva - 0x2000 + index * 8,
+                             name_rvas[name])
+    for name, name_rva in name_rvas.items():
+        off = idata_file + name_rva - 0x2000
+        struct.pack_into("<H", output, off, 0)
+        output[off + 2:off + 2 + len(name) + 1] = name.encode("ascii") + b"\0"
+    output[idata_file + extra_base_rva - 0x2000:
+           idata_file + extra_base_rva - 0x2000 + len(extra_data)] = extra_data
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_bytes(output)
+    print(f"Created {output_path} ({len(output)} bytes).")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", metavar="OUTPUT.EXE")
@@ -370,9 +623,15 @@ def main() -> None:
                         help="build a split 4096-byte PE fixture exercising "
                              "last-error preservation and failures across all "
                              "supported memory and file APIs")
+    parser.add_argument("--realloc-suite", action="store_true",
+                        help="build a 4096-byte PE fixture exercising calloc "
+                             "and realloc grow/shrink/null/zero/oom semantics")
     args = parser.parse_args()
     if args.error_suite:
         build_error_suite(pathlib.Path(args.output))
+        return
+    if args.realloc_suite:
+        build_realloc_suite(pathlib.Path(args.output))
         return
     expected_command_line = args.expect_command_line
     if expected_command_line is not None:

@@ -81,6 +81,8 @@ namespace Process
     Security::CapabilitySet current_capabilities();
     /* Bounded private RW pages for untrusted applications; free by base. */
     uint64_t allocate_user_memory(size_t size);
+    /* Resize a current-process allocation, preserving old contents on failure. */
+    uint64_t reallocate_user_memory(uint64_t base, size_t new_size);
     bool free_user_memory(uint64_t base);
     /* Resolve a valid non-present read/write fault in the current process's
        reserved anonymous memory region. */

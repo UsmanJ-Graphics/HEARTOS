@@ -38,7 +38,7 @@ int main(int argc, char** argv)
         "\"GetCurrentProcessId\":%u,\"GetCurrentProcess\":%u,\"GetCurrentThreadId\":%u,\"Sleep\":%u,\"GetFileSize\":%u,\"SetLastError\":%u,\"GetTickCount\":%u,"
         "\"QueryPerformanceCounter\":%u,\"QueryPerformanceFrequency\":%u,"
         "\"memcpy\":%u,\"memmove\":%u,\"memset\":%u,\"memcmp\":%u,"
-        "\"strlen\":%u,\"strcmp\":%u,\"strcpy\":%u,\"malloc\":%u,\"free\":%u,"
+        "\"strlen\":%u,\"strcmp\":%u,\"strcpy\":%u,\"malloc\":%u,\"calloc\":%u,\"realloc\":%u,\"free\":%u,"
         "\"GetModuleHandleA\":%u,\"GetModuleHandleW\":%u,"
         "\"GetModuleFileNameA\":%u,\"GetModuleFileNameW\":%u,"
         "\"GetCommandLineA\":%u,\"GetCommandLineW\":%u,"
@@ -67,6 +67,7 @@ int main(int argc, char** argv)
         (unsigned)CRT_MEMSET_OFFSET, (unsigned)CRT_MEMCMP_OFFSET,
         (unsigned)CRT_STRLEN_OFFSET, (unsigned)CRT_STRCMP_OFFSET,
         (unsigned)CRT_STRCPY_OFFSET, (unsigned)CRT_MALLOC_OFFSET,
+        (unsigned)CRT_CALLOC_OFFSET, (unsigned)CRT_REALLOC_OFFSET,
         (unsigned)CRT_FREE_OFFSET,
         (unsigned)GET_MODULE_HANDLE_A_OFFSET,
         (unsigned)GET_MODULE_HANDLE_W_OFFSET,

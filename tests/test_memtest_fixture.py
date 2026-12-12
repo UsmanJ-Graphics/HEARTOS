@@ -62,6 +62,7 @@ SYS_GET_FILE_SIZE_LOW = 46                 # HEARTOS_SYSCALL_GET_FILE_SIZE_LOW
 SYS_GET_LAST_ERROR = 47                    # HEARTOS_SYSCALL_GET_LAST_ERROR
 SYS_SET_LAST_ERROR = 48                    # HEARTOS_SYSCALL_SET_LAST_ERROR
 SYS_QUERY_PERFORMANCE = 49                 # HEARTOS_SYSCALL_QUERY_PERFORMANCE
+SYS_REALLOC = 50                           # HEARTOS_SYSCALL_USER_MEMORY_REALLOCATE
 MAX_FILE_IO_LENGTH = 256
 HELLO_TXT = b"HeartOS disk-backed FAT32 read works.\r\n" * 16
 
@@ -155,18 +156,41 @@ class GuestKernel:
             self.exit_code = a1 & 0xFFFFFFFF
             uc.emu_stop(); return
         elif rax == SYS_ALLOC:
-            size = (a1 + 0xFFF) & ~0xFFF
+            mapped_size = (a1 + 0xFFF) & ~0xFFF
             if a1 == 0 or a1 > 0x1000000 or len(self.heap) >= 64:
                 ret = 0
             else:
                 base = self.next_heap
-                uc.mem_map(base, size, UC_PROT_READ | UC_PROT_WRITE)   # zero-filled
-                self.heap[base] = size; self.next_heap += size; ret = base
+                uc.mem_map(base, mapped_size, UC_PROT_READ | UC_PROT_WRITE)   # zero-filled
+                self.heap[base] = (mapped_size, a1)
+                self.next_heap += mapped_size
+                ret = base
         elif rax == SYS_FREE:
             if a1 in self.heap:
-                uc.mem_unmap(a1, self.heap.pop(a1)); ret = 1
+                mapped_size, _ = self.heap.pop(a1)
+                uc.mem_unmap(a1, mapped_size)
+                ret = 1
             else:
                 ret = 0
+        elif rax == SYS_REALLOC:
+            if a1 == 0 or a2 == 0 or a2 > 0x1000000 or a1 not in self.heap:
+                ret = 0
+            else:
+                old_mapped, old_req = self.heap[a1]
+                if a2 == old_req:
+                    ret = a1
+                else:
+                    new_mapped = (a2 + 0xFFF) & ~0xFFF
+                    new_base = self.next_heap
+                    uc.mem_map(new_base, new_mapped, UC_PROT_READ | UC_PROT_WRITE)
+                    copy_len = min(old_req, a2)
+                    if copy_len:
+                        uc.mem_write(new_base, bytes(uc.mem_read(a1, copy_len)))
+                    uc.mem_unmap(a1, old_mapped)
+                    del self.heap[a1]
+                    self.heap[new_base] = (new_mapped, a2)
+                    self.next_heap += new_mapped
+                    ret = new_base
         elif rax == SYS_OPEN:
             try:
                 path = self._cstr(a1).upper() if a1 else None
@@ -406,7 +430,8 @@ class Env:
         by_name["QueryPerformanceCounter"] = "QueryPerformanceCounter"
         by_name["QueryPerformanceFrequency"] = "QueryPerformanceFrequency"
         for name in ("memcpy", "memmove", "memset", "memcmp", "strlen",
-                     "strcmp", "strcpy", "malloc", "free"):
+                     "strcmp", "strcpy", "malloc", "calloc", "realloc",
+                     "free"):
             by_name[name] = name
         by_name["GetModuleHandleA"] = "GetModuleHandleA"
         by_name["GetModuleHandleW"] = "GetModuleHandleW"
@@ -1343,7 +1368,12 @@ class MemtestAndStubTests(unittest.TestCase):
         ma = e.call_stub("malloc", rcx=32)[0]
         self.assertNotEqual(ma, 0)
         e.call_stub("free", rcx=ma)
-        covered.update(("malloc", "free"))
+        ca = e.call_stub("calloc", rcx=4, rdx=16)[0]
+        self.assertNotEqual(ca, 0)
+        ca2 = e.call_stub("realloc", rcx=ca, rdx=96)[0]
+        self.assertNotEqual(ca2, 0)
+        e.call_stub("free", rcx=ca2)
+        covered.update(("malloc", "calloc", "realloc", "free"))
 
         e.uc.mem_write(tmp_buf, b"hello\0")
         e.uc.mem_write(tmp_buf2, b"world!\0")
@@ -1397,6 +1427,93 @@ class MemtestAndStubTests(unittest.TestCase):
         covered.add("ReturnToExit")
 
         self.assertEqual(covered, set(self.off.keys()) - {"StubPageSize"})
+
+    def test_calloc_overflow_zero_and_oom_semantics(self):
+        e = self.env()
+        # Zero count or zero size -> NULL with zero syscalls.
+        for count, size in ((0, 64), (64, 0), (0, 0)):
+            before = len(e.k.syscalls)
+            rax, *_ = e.call_stub("calloc", rcx=count, rdx=size)
+            self.assertEqual(rax, 0)
+            self.assertEqual(e.k.syscalls[before:], [])
+
+        # Unsigned 64-bit multiplication overflows -> NULL with zero syscalls.
+        for count, size in (
+            (0x8000000000000001, 2),
+            (0x1000000000000000, 16),
+            (0x100000001, 0x100000001),
+            (0xFFFFFFFFFFFFFFFF, 2),
+        ):
+            before = len(e.k.syscalls)
+            rax, *_ = e.call_stub("calloc", rcx=count, rdx=size)
+            self.assertEqual(rax, 0)
+            self.assertEqual(e.k.syscalls[before:], [])
+
+        # >16 MiB request fails gracefully -> NULL.
+        self.assertEqual(e.call_stub("calloc", rcx=4097, rdx=4096)[0], 0)
+
+        # Valid allocation returns zeroed pages and cleans up via free.
+        p, *_ = e.call_stub("calloc", rcx=8, rdx=16)
+        self.assertNotEqual(p, 0)
+        self.assertEqual(bytes(e.uc.mem_read(p, 128)), b"\0" * 128)
+        e.call_stub("free", rcx=p)
+        self.assertEqual(e.k.heap, {})
+
+    def test_realloc_semantics_and_failure_preservation(self):
+        e = self.env()
+        # realloc(NULL, 0) -> NULL, 0 syscalls.
+        before = len(e.k.syscalls)
+        self.assertEqual(e.call_stub("realloc", rcx=0, rdx=0)[0], 0)
+        self.assertEqual(e.k.syscalls[before:], [])
+
+        # realloc(NULL, 16) allocates cleanly (malloc semantics).
+        p, *_ = e.call_stub("realloc", rcx=0, rdx=16)
+        self.assertNotEqual(p, 0)
+        e.uc.mem_write(p, b"0123456789ABCDEF" + b"\xEE" * 16)  # poison past requested 16
+
+        # Grow 16 -> 5000: preserves exact 16 bytes, zeros tail (including old page tail).
+        p2, *_ = e.call_stub("realloc", rcx=p, rdx=5000)
+        self.assertNotEqual(p2, 0)
+        self.assertEqual(bytes(e.uc.mem_read(p2, 32)), b"0123456789ABCDEF" + b"\0" * 16)
+        e.uc.mem_write(p2 + 4990, b"TAIL5000!!")
+
+        # Resize failure (>16 MiB cap) returns NULL and preserves p2 + contents.
+        self.assertEqual(e.call_stub("realloc", rcx=p2, rdx=0x1001000)[0], 0)
+        self.assertEqual(bytes(e.uc.mem_read(p2, 16)), b"0123456789ABCDEF")
+        self.assertEqual(bytes(e.uc.mem_read(p2 + 4990, 10)), b"TAIL5000!!")
+
+        # Shrink 5000 -> 10, then grow 10 -> 20: preserves only first 10 bytes.
+        p3, *_ = e.call_stub("realloc", rcx=p2, rdx=10)
+        self.assertNotEqual(p3, 0)
+        p4, *_ = e.call_stub("realloc", rcx=p3, rdx=20)
+        self.assertNotEqual(p4, 0)
+        self.assertEqual(bytes(e.uc.mem_read(p4, 20)), b"0123456789" + b"\0" * 10)
+
+        # Foreign / interior / invalid pointers fail safely without harming p4.
+        self.assertEqual(e.call_stub("realloc", rcx=p4 + 4, rdx=32)[0], 0)
+        self.assertEqual(e.call_stub("realloc", rcx=0x40001234, rdx=32)[0], 0)
+        self.assertEqual(e.call_stub("realloc", rcx=0x40001234, rdx=0)[0], 0)
+        self.assertEqual(bytes(e.uc.mem_read(p4, 10)), b"0123456789")
+
+        # realloc(p4, 0) frees p4 and returns NULL; stale pointer then rejected.
+        self.assertEqual(e.call_stub("realloc", rcx=p4, rdx=0)[0], 0)
+        self.assertEqual(e.k.heap, {})
+        self.assertEqual(e.call_stub("realloc", rcx=p4, rdx=16)[0], 0)
+
+    def test_realloc_suite_pe_fixture_exits_zero(self):
+        out = self.tmp / "REALLOC.EXE"
+        subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "build_memory_api_pe64.py"),
+             str(out), "--realloc-suite"],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+        pe = out.read_bytes()
+        self.assertLessEqual(len(pe), 4096)
+        e = self.env(pe)
+        self.assertEqual(e.run_program(), ("exit", 0))
+        self.assertIn(b"CRT realloc passed.\r\n", bytes(e.k.out))
+        self.assertEqual(e.k.heap, {})
 
 
 if __name__ == "__main__":

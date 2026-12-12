@@ -31,6 +31,7 @@ namespace
     {
         uint64_t base;
         uint32_t page_count;
+        size_t requested_size;
         bool used;
     };
 
@@ -1176,50 +1177,38 @@ namespace Process
         return ticks;
     }
 
-    uint64_t allocate_user_memory(size_t size)
+    static ProcessControlBlock* current_user_heap_process()
     {
-        constexpr size_t PAGE_SIZE = Memory::Virtual::PAGE_SIZE;
-        if (!process_table_initialized || size == 0 ||
-            size > USER_HEAP_MAX_PAGES * PAGE_SIZE ||
-            size > SIZE_MAX - (PAGE_SIZE - 1))
-            return 0;
-        const size_t page_count = (size + PAGE_SIZE - 1) / PAGE_SIZE;
-        Memory::IrqSpinLockGuard lock_guard(user_memory_lock);
         ProcessControlBlock* const process = find_process(
             Scheduler::current_process_id());
         if (!process || !process->user_mode ||
             !process->untrusted_application ||
             process->state == State::Exited ||
-            Memory::Virtual::active_root() !=
-                process->address_space_root ||
+            Memory::Virtual::active_root() != process->address_space_root)
+        {
+            return nullptr;
+        }
+        return process;
+    }
+
+    static bool find_free_user_heap_range(
+        const ProcessControlBlock* process,
+        Memory::Virtual::AddressSpace* space,
+        size_t page_count,
+        uint64_t* base_out)
+    {
+        constexpr size_t PAGE_SIZE = Memory::Virtual::PAGE_SIZE;
+        if (!process || !space || !base_out || page_count == 0 ||
             page_count > USER_HEAP_MAX_PAGES)
-        {
-            return 0;
-        }
+            return false;
 
-        UserAllocation* allocation = nullptr;
-        for (size_t index = 0; index < MAX_USER_ALLOCATIONS; ++index)
-        {
-            if (!process->user_allocations[index].used)
-            {
-                allocation = &process->user_allocations[index];
-                break;
-            }
-        }
-        if (!allocation)
-        {
-            return 0;
-        }
-
-        Memory::Virtual::AddressSpace space = {
-            process->address_space_root
-        };
-        size_t first_page = USER_HEAP_MAX_PAGES;
         for (size_t candidate = 0;
              candidate + page_count <= USER_HEAP_MAX_PAGES; ++candidate)
         {
-            const uint64_t candidate_base = USER_HEAP_BASE + candidate * PAGE_SIZE;
-            const uint64_t candidate_end = candidate_base + page_count * PAGE_SIZE;
+            const uint64_t candidate_base = USER_HEAP_BASE +
+                                            candidate * PAGE_SIZE;
+            const uint64_t candidate_end = candidate_base +
+                                           page_count * PAGE_SIZE;
             bool overlaps_reservation = false;
             for (size_t existing_index = 0;
                  existing_index < MAX_USER_ALLOCATIONS; ++existing_index)
@@ -1230,7 +1219,8 @@ namespace Process
                     continue;
                 const uint64_t existing_end = existing.base +
                     static_cast<uint64_t>(existing.page_count) * PAGE_SIZE;
-                if (candidate_base < existing_end && existing.base < candidate_end)
+                if (candidate_base < existing_end &&
+                    existing.base < candidate_end)
                 {
                     overlaps_reservation = true;
                     break;
@@ -1245,25 +1235,160 @@ namespace Process
                 const uint64_t address = USER_HEAP_BASE +
                     (candidate + page) * PAGE_SIZE;
                 if (Memory::Virtual::translate_in_address_space(
-                        &space, address, &ignored_physical))
+                        space, address, &ignored_physical))
                     break;
                 ++page;
             }
             if (page == page_count)
             {
-                first_page = candidate;
-                break;
+                *base_out = candidate_base;
+                return true;
             }
             candidate += page;
         }
-        if (first_page == USER_HEAP_MAX_PAGES)
+        return false;
+    }
+
+    uint64_t allocate_user_memory(size_t size)
+    {
+        constexpr size_t PAGE_SIZE = Memory::Virtual::PAGE_SIZE;
+        if (!process_table_initialized || size == 0 ||
+            size > USER_HEAP_MAX_PAGES * PAGE_SIZE ||
+            size > SIZE_MAX - (PAGE_SIZE - 1))
+            return 0;
+        const size_t page_count = (size + PAGE_SIZE - 1) / PAGE_SIZE;
+        Memory::IrqSpinLockGuard lock_guard(user_memory_lock);
+        ProcessControlBlock* const process = current_user_heap_process();
+        if (!process || page_count > USER_HEAP_MAX_PAGES)
+            return 0;
+
+        UserAllocation* allocation = nullptr;
+        for (size_t index = 0; index < MAX_USER_ALLOCATIONS; ++index)
+        {
+            if (!process->user_allocations[index].used)
+            {
+                allocation = &process->user_allocations[index];
+                break;
+            }
+        }
+        if (!allocation)
+            return 0;
+
+        Memory::Virtual::AddressSpace space = {
+            process->address_space_root
+        };
+        uint64_t base = 0;
+        if (!find_free_user_heap_range(process, &space, page_count, &base))
+            return 0;
+
+        *allocation = {base, static_cast<uint32_t>(page_count), size, true};
+        return base;
+    }
+
+    uint64_t reallocate_user_memory(uint64_t base, size_t new_size)
+    {
+        constexpr size_t PAGE_SIZE = Memory::Virtual::PAGE_SIZE;
+        if (!process_table_initialized || base == 0 || new_size == 0 ||
+            new_size > USER_HEAP_MAX_PAGES * PAGE_SIZE ||
+            new_size > SIZE_MAX - (PAGE_SIZE - 1))
+            return 0;
+        const size_t new_page_count = (new_size + PAGE_SIZE - 1) / PAGE_SIZE;
+        Memory::IrqSpinLockGuard lock_guard(user_memory_lock);
+        ProcessControlBlock* const process = current_user_heap_process();
+        if (!process || new_page_count > USER_HEAP_MAX_PAGES)
+            return 0;
+
+        UserAllocation* old_allocation = nullptr;
+        for (size_t index = 0; index < MAX_USER_ALLOCATIONS; ++index)
+        {
+            UserAllocation& candidate = process->user_allocations[index];
+            if (candidate.used && candidate.base == base)
+            {
+                old_allocation = &candidate;
+                break;
+            }
+        }
+        if (!old_allocation || old_allocation->page_count == 0 ||
+            old_allocation->requested_size == 0 ||
+            old_allocation->requested_size >
+                static_cast<size_t>(old_allocation->page_count) * PAGE_SIZE)
         {
             return 0;
         }
 
-        const uint64_t base = USER_HEAP_BASE + first_page * PAGE_SIZE;
-        *allocation = {base, static_cast<uint32_t>(page_count), true};
-        return base;
+        const size_t old_size = old_allocation->requested_size;
+        if (new_size == old_size)
+            return base;
+
+        Memory::Virtual::AddressSpace space = {
+            process->address_space_root
+        };
+        uint64_t new_base = 0;
+        if (!find_free_user_heap_range(process, &space, new_page_count,
+                                       &new_base))
+        {
+            return 0;
+        }
+
+        const size_t copy_size = old_size < new_size ? old_size : new_size;
+        const size_t copy_pages = (copy_size + PAGE_SIZE - 1) / PAGE_SIZE;
+        for (size_t page_index = 0; page_index < copy_pages; ++page_index)
+        {
+            const uint64_t page_offset =
+                static_cast<uint64_t>(page_index) * PAGE_SIZE;
+            uint64_t old_physical = 0;
+            if (!Memory::Virtual::translate_user_in_address_space(
+                    &space, base + page_offset, &old_physical, false))
+            {
+                /* Unfaulted demand-zero pages remain unmapped (all zero). */
+                continue;
+            }
+
+            const uint64_t new_physical = Memory::Physical::allocate_page();
+            if (!new_physical)
+            {
+                if (page_index > 0)
+                {
+                    UserAllocation partial = {
+                        new_base, static_cast<uint32_t>(page_index), 0, true
+                    };
+                    release_user_allocation(&space, &partial);
+                }
+                return 0;
+            }
+
+            if (!Memory::Virtual::map_user_page(
+                    &space, new_base + page_offset, new_physical,
+                    Memory::Virtual::USER_PAGE_READ_WRITE))
+            {
+                Memory::Physical::free_page(new_physical);
+                if (page_index > 0)
+                {
+                    UserAllocation partial = {
+                        new_base, static_cast<uint32_t>(page_index), 0, true
+                    };
+                    release_user_allocation(&space, &partial);
+                }
+                return 0;
+            }
+
+            const size_t remaining = copy_size -
+                static_cast<size_t>(page_offset);
+            const size_t chunk = remaining < PAGE_SIZE ? remaining : PAGE_SIZE;
+            const volatile uint8_t* const source =
+                Memory::phys_to_ptr(old_physical);
+            volatile uint8_t* const destination =
+                Memory::phys_to_ptr(new_physical);
+            for (size_t byte = 0; byte < chunk; ++byte)
+                destination[byte] = source[byte];
+        }
+
+        UserAllocation old_snapshot = *old_allocation;
+        *old_allocation = {
+            new_base, static_cast<uint32_t>(new_page_count), new_size, true
+        };
+        release_user_allocation(&space, &old_snapshot);
+        return new_base;
     }
 
     bool free_user_memory(uint64_t base)
@@ -1271,15 +1396,9 @@ namespace Process
         if (!process_table_initialized || base == 0)
             return false;
         Memory::IrqSpinLockGuard lock_guard(user_memory_lock);
-        ProcessControlBlock* const process = find_process(
-            Scheduler::current_process_id());
-        if (!process || !process->user_mode ||
-            !process->untrusted_application ||
-            process->state == State::Exited ||
-            Memory::Virtual::active_root() != process->address_space_root)
-        {
+        ProcessControlBlock* const process = current_user_heap_process();
+        if (!process)
             return false;
-        }
         Memory::Virtual::AddressSpace space = {
             process->address_space_root
         };

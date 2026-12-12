@@ -290,13 +290,39 @@ int main()
         return 1;
     }
     std::memcpy(import.name, "realloc", 8);
+    if (!Process::WinAPI::resolve_import(module, import, 0x50000000,
+                                         &address, &error) ||
+        address != 0x50000000 + Process::WinAPI::CRT_REALLOC_OFFSET ||
+        error != Process::WinAPI::Error::None)
+    {
+        std::fputs("FAIL: resolve MSVCRT realloc import\n", stderr);
+        return 1;
+    }
+    std::memcpy(module.name, "UCRTBASE.dll", 13);
+    if (!Process::WinAPI::resolve_import(module, import, 0x50000000,
+                                         &address, &error) ||
+        address != 0x50000000 + Process::WinAPI::CRT_REALLOC_OFFSET)
+    {
+        std::fputs("FAIL: resolve UCRTBASE realloc import\n", stderr);
+        return 1;
+    }
+    std::memcpy(module.name, "api-ms-win-crt-heap-l1-1-0.dll", 31);
+    if (!Process::WinAPI::resolve_import(module, import, 0x50000000,
+                                         &address, &error) ||
+        address != 0x50000000 + Process::WinAPI::CRT_REALLOC_OFFSET)
+    {
+        std::fputs("FAIL: resolve API-set CRT realloc import\n", stderr);
+        return 1;
+    }
+    std::memcpy(module.name, "KERNEL32.dll", 13);
     if (Process::WinAPI::resolve_import(module, import, 0x50000000,
                                         &address, &error) ||
         error != Process::WinAPI::Error::UnsupportedImport)
     {
-        std::fputs("FAIL: realloc remains explicitly unsupported\n", stderr);
+        std::fputs("FAIL: reject CRT realloc from KERNEL32.dll\n", stderr);
         return 1;
     }
+    std::memcpy(module.name, "MSVCRT.dll", 11);
     std::memcpy(import.name, "ExitProcess", 12);
     if (Process::WinAPI::resolve_import(module, import, 0x50000000,
                                         &address, &error) ||
@@ -334,6 +360,23 @@ int main()
     };
     const uint32_t calloc_null =
         Process::WinAPI::CRT_CALLOC_OFFSET + 29;
+    static const uint8_t expected_realloc_stub[] = {
+        0x48, 0x85, 0xC9, 0x74, 0x15,             // ptr == NULL -> .null_ptr
+        0x48, 0x85, 0xD2, 0x74, 0x20,             // size == 0 -> .zero_size
+        0x57, 0x56, 0x48, 0x89, 0xCF, 0x48, 0x89, 0xD6,
+        0x6A, 0x32, 0x58, 0xCD, 0x80,             // USER_MEMORY_REALLOCATE (50)
+        0x5E, 0x5F, 0xC3,
+        0x48, 0x85, 0xD2, 0x74, 0x15,             // .null_ptr: size == 0 -> NULL
+        0x57, 0x48, 0x89, 0xD7, 0x6A, 0x25, 0x58, 0xCD, 0x80, 0x5F, 0xC3,
+        0x57, 0x48, 0x89, 0xCF, 0x6A, 0x26, 0x58, 0xCD, 0x80, 0x5F,
+        0x31, 0xC0, 0xC3
+    };
+    const uint32_t realloc_null_ptr =
+        Process::WinAPI::CRT_REALLOC_OFFSET + 26;
+    const uint32_t realloc_zero_size =
+        Process::WinAPI::CRT_REALLOC_OFFSET + 42;
+    const uint32_t realloc_ret_null =
+        Process::WinAPI::CRT_REALLOC_OFFSET + 52;
     if (std::memcmp(page + Process::WinAPI::CRT_CALLOC_OFFSET,
                     expected_calloc_stub, sizeof(expected_calloc_stub)) != 0 ||
         !check_rel8_target(page, Process::WinAPI::CRT_CALLOC_OFFSET + 3,
@@ -342,12 +385,21 @@ int main()
                            0x74, calloc_null) ||
         !check_rel8_target(page, Process::WinAPI::CRT_CALLOC_OFFSET + 16,
                            0x72, calloc_null) ||
-        page[Process::WinAPI::CRT_CALLOC_OFFSET +
-             sizeof(expected_calloc_stub)] != 0 ||
+        std::memcmp(page + Process::WinAPI::CRT_REALLOC_OFFSET,
+                    expected_realloc_stub,
+                    sizeof(expected_realloc_stub)) != 0 ||
+        !check_rel8_target(page, Process::WinAPI::CRT_REALLOC_OFFSET + 3,
+                           0x74, realloc_null_ptr) ||
+        !check_rel8_target(page, Process::WinAPI::CRT_REALLOC_OFFSET + 8,
+                           0x74, realloc_zero_size) ||
+        !check_rel8_target(page, Process::WinAPI::CRT_REALLOC_OFFSET + 29,
+                           0x74, realloc_ret_null) ||
+        page[Process::WinAPI::CRT_REALLOC_OFFSET +
+             sizeof(expected_realloc_stub)] != 0 ||
         page[Process::WinAPI::CRT_MALLOC_OFFSET] != 0x48 ||
         page[Process::WinAPI::CRT_FREE_OFFSET] != 0x48)
     {
-        std::fputs("FAIL: calloc overflow/null/failure stub layout\n", stderr);
+        std::fputs("FAIL: calloc/realloc stub layout\n", stderr);
         return 1;
     }
     constexpr uint32_t tail_err_ret0 =
@@ -487,7 +539,7 @@ int main()
     }
 
     std::puts("PASS: bounded KERNEL32 console, process, memory, seek, and read-only file API stubs");
-    std::puts("PASS: CRT calloc import, zero/overflow branches, and fixed stub bounds; realloc rejected");
+    std::puts("PASS: CRT calloc/realloc imports, overflow/zero/null/resize branches, and fixed stub bounds");
     std::puts("PASS: exact GetCommandLineA/W content, quoting, and length limits");
     return 0;
 }

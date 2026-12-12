@@ -98,9 +98,9 @@ def make_long_name_entries(name: str, short_name: bytes):
 
 
 def main() -> None:
-    if len(sys.argv) not in (2, 3, 4, 5, 6, 7, 8, 9, 10):
+    if len(sys.argv) not in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11):
         raise SystemExit(
-            f"usage: {sys.argv[0]} OUTPUT.img [HELLO.ELF [PROBE.ELF [CAPABILITY.ELF [HELLO.EXE [MEMTEST.EXE [BADWRITE.ELF [BADPTR.ELF [LOWBASE.EXE]]]]]]]]"
+            f"usage: {sys.argv[0]} OUTPUT.img [HELLO.ELF [PROBE.ELF [CAPABILITY.ELF [HELLO.EXE [MEMTEST.EXE [BADWRITE.ELF [BADPTR.ELF [LOWBASE.EXE [REALLOC.EXE]]]]]]]]]"
         )
 
     image_path = pathlib.Path(sys.argv[1])
@@ -111,7 +111,8 @@ def main() -> None:
     memory_pe = pathlib.Path(sys.argv[6]).read_bytes() if len(sys.argv) >= 7 else None
     badwrite_elf = pathlib.Path(sys.argv[7]).read_bytes() if len(sys.argv) >= 8 else None
     badptr_elf = pathlib.Path(sys.argv[8]).read_bytes() if len(sys.argv) >= 9 else None
-    lowbase_pe = pathlib.Path(sys.argv[9]).read_bytes() if len(sys.argv) == 10 else None
+    lowbase_pe = pathlib.Path(sys.argv[9]).read_bytes() if len(sys.argv) >= 10 else None
+    realloc_pe = pathlib.Path(sys.argv[10]).read_bytes() if len(sys.argv) == 11 else None
     for name, elf in (("HELLO.ELF", hello_elf), ("PROBE.ELF", probe_elf),
                       ("CAPABILITY.ELF", capability_elf),
                       ("BADWRITE.ELF", badwrite_elf),
@@ -124,6 +125,8 @@ def main() -> None:
         raise SystemExit("MEMTEST.EXE must fit within the 4096-byte VFS file limit")
     if lowbase_pe is not None and (not lowbase_pe or len(lowbase_pe) > 4096):
         raise SystemExit("LOWBASE.EXE must fit within the 4096-byte VFS file limit")
+    if realloc_pe is not None and (not realloc_pe or len(realloc_pe) > 4096):
+        raise SystemExit("REALLOC.EXE must fit within the 4096-byte VFS file limit")
     hello_pe_cluster_count = (
         (len(hello_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE
         if hello_pe is not None else 0
@@ -141,6 +144,11 @@ def main() -> None:
     lowbase_pe_cluster_count = (
         (len(lowbase_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE
         if lowbase_pe is not None else 0
+    )
+    realloc_pe_first_cluster = lowbase_pe_first_cluster + lowbase_pe_cluster_count
+    realloc_pe_cluster_count = (
+        (len(realloc_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE
+        if realloc_pe is not None else 0
     )
     image_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -239,6 +247,11 @@ def main() -> None:
             next_cluster = (lowbase_pe_first_cluster + index + 1
                             if index + 1 < lowbase_pe_cluster_count else 0x0FFFFFFF)
             struct.pack_into("<I", fat, (lowbase_pe_first_cluster + index) * 4, next_cluster)
+    if realloc_pe is not None:
+        for index in range(realloc_pe_cluster_count):
+            next_cluster = (realloc_pe_first_cluster + index + 1
+                            if index + 1 < realloc_pe_cluster_count else 0x0FFFFFFF)
+            struct.pack_into("<I", fat, (realloc_pe_first_cluster + index) * 4, next_cluster)
 
     root_directory = bytearray(SECTOR_SIZE)
     root_directory[0:32] = make_directory_entry(
@@ -279,6 +292,10 @@ def main() -> None:
     if lowbase_pe is not None:
         root_directory[320:352] = make_directory_entry(
             b"LOWBASE EXE", 0x20, lowbase_pe_first_cluster, len(lowbase_pe)
+        )
+    if realloc_pe is not None:
+        root_directory[352:384] = make_directory_entry(
+            b"REALLOC EXE", 0x20, realloc_pe_first_cluster, len(realloc_pe)
         )
 
     docs_directory = bytearray(SECTOR_SIZE)
@@ -370,6 +387,9 @@ def main() -> None:
         if lowbase_pe is not None:
             image.seek((first_data_lba + lowbase_pe_first_cluster - 2) * SECTOR_SIZE)
             image.write(lowbase_pe)
+        if realloc_pe is not None:
+            image.seek((first_data_lba + realloc_pe_first_cluster - 2) * SECTOR_SIZE)
+            image.write(realloc_pe)
         image.seek((first_data_lba + 3) * SECTOR_SIZE)
         image.write(docs_directory)
         image.seek((first_data_lba + 4) * SECTOR_SIZE)
@@ -400,6 +420,8 @@ def main() -> None:
         suffix += " and BADPTR.ELF invalid syscall-buffer fixture"
     if lowbase_pe is not None:
         suffix += " and LOWBASE.EXE 0x400000 non-relocatable Win64 fixture"
+    if realloc_pe is not None:
+        suffix += " and REALLOC.EXE Win64 CRT realloc fixture"
     print(f"Created {image_path} with FAT32 read/write fixtures{suffix}.")
 
 

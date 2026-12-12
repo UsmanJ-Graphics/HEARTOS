@@ -11,14 +11,15 @@ import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 FIXTURE_SCRIPTS = (
-    ("build_hello_elf.py", "HELLO.ELF"),
-    ("build_syscall_probe_elf.py", "PROBE.ELF"),
-    ("build_capability_probe_elf.py", "CAPTEST.ELF"),
-    ("build_hello_pe64.py", "HELLO.EXE"),
-    ("build_memory_api_pe64.py", "MEMTEST.EXE"),
-    ("build_overwrite_pointer_probe_elf.py", "BADWRITE.ELF"),
-    ("build_syscall_buffer_probe_elf.py", "BADPTR.ELF"),
-    ("build_lowbase_pe64.py", "LOWBASE.EXE"),
+    ("build_hello_elf.py", "HELLO.ELF", ()),
+    ("build_syscall_probe_elf.py", "PROBE.ELF", ()),
+    ("build_capability_probe_elf.py", "CAPTEST.ELF", ()),
+    ("build_hello_pe64.py", "HELLO.EXE", ()),
+    ("build_memory_api_pe64.py", "MEMTEST.EXE", ()),
+    ("build_overwrite_pointer_probe_elf.py", "BADWRITE.ELF", ()),
+    ("build_syscall_buffer_probe_elf.py", "BADPTR.ELF", ()),
+    ("build_lowbase_pe64.py", "LOWBASE.EXE", ()),
+    ("build_memory_api_pe64.py", "REALLOC.EXE", ("--realloc-suite",)),
 )
 
 
@@ -41,10 +42,12 @@ def build_fixture_set(directory):
         "BADWRITE.ELF": directory / "BADWRITE.ELF",
         "BADPTR.ELF": directory / "BADPTR.ELF",
         "LOWBASE.EXE": directory / "LOWBASE.EXE",
+        "REALLOC.EXE": directory / "REALLOC.EXE",
     }
-    for script, name in FIXTURE_SCRIPTS:
+    for script, name, extra_args in FIXTURE_SCRIPTS:
         subprocess.run(
-            [sys.executable, str(ROOT / "scripts" / script), str(outputs[name])],
+            [sys.executable, str(ROOT / "scripts" / script),
+             str(outputs[name]), *extra_args],
             cwd=ROOT,
             check=True,
             stdout=subprocess.DEVNULL,
@@ -64,6 +67,7 @@ def build_fixture_set(directory):
             str(outputs["BADWRITE.ELF"]),
             str(outputs["BADPTR.ELF"]),
             str(outputs["LOWBASE.EXE"]),
+            str(outputs["REALLOC.EXE"]),
         ],
         cwd=ROOT,
         check=True,

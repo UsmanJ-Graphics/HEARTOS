@@ -345,6 +345,13 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         return 0;
     }
 
+    if (number == Syscall::USER_MEMORY_REALLOCATE)
+    {
+        number = Process::reallocate_user_memory(
+            argument1, static_cast<size_t>(argument2));
+        return 0;
+    }
+
     if (number == Syscall::GET_TELEMETRY)
     {
         if (!argument1 || !Memory::Virtual::user_range_writable(

@@ -60,6 +60,9 @@
 #define HEARTOS_SYSCALL_SET_LAST_ERROR 48
 /* QUERY_PERFORMANCE(ptr, kind): safely write PIT count (kind 0) or Hz (kind 1). */
 #define HEARTOS_SYSCALL_QUERY_PERFORMANCE 49
+/* USER_MEMORY_REALLOCATE(base, new_size): resize a current-process allocation,
+   copying min(old, new) bytes and preserving the old block on failure. */
+#define HEARTOS_SYSCALL_USER_MEMORY_REALLOCATE 50
 /* SEEK_FILE_EX extended mode marker in R8; safely reads offset at RSI and
    optionally writes the resulting int64_t position at RBX. */
 #define HEARTOS_SYSCALL_SEEK_FILE_EX_POINTER_MODE 0x53465058u

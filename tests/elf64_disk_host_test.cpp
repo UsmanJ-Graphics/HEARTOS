@@ -52,9 +52,9 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    char root_names[128]{};
+    char root_names[256]{};
     constexpr char expected_root_names[] =
-        "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0";
+        "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0REALLOC.EXE\0";
     const int64_t root_bytes = VFS::list_root(root_names, sizeof(root_names));
     if (root_bytes != static_cast<int64_t>(sizeof(expected_root_names) - 1))
     {
@@ -195,6 +195,7 @@ int main(int argc, char** argv)
         std::cerr << "LOWBASE.EXE failed 0x400000 PE32+ inspection or IAT binding\n";
         return 1;
     }
+
     const char* lowbase_imports[] = {
         "GetStdHandle", "WriteFile", "ExitProcess", "calloc", "free"
     };
@@ -218,6 +219,52 @@ int main(int argc, char** argv)
         }
     }
     std::cout << "PASS: LOWBASE.EXE stays under 4 KiB and binds calloc/free stubs\n";
+
+    image_size = 0;
+    if (VFS::load_file("/REALLOC.EXE", image, sizeof(image), &image_size) !=
+            VFS::FileLoadResult::Loaded)
+    {
+        std::cerr << "VFS did not load REALLOC.EXE\n";
+        return 1;
+    }
+    Process::PE64::ImagePlan realloc_plan{};
+    const char* realloc_imports[] = {
+        "ExitProcess", "GetStdHandle", "WriteFile", "GetLastError",
+        "SetLastError", "calloc", "realloc", "free", "memset", "memcmp"
+    };
+    constexpr size_t realloc_kernel_count = 5;
+    constexpr size_t realloc_total_count =
+        sizeof(realloc_imports) / sizeof(realloc_imports[0]);
+    if (!Process::PE64::inspect(image, image_size, &realloc_plan) ||
+        realloc_plan.import_count != realloc_total_count ||
+        realloc_plan.import_module_count != 2 ||
+        !Process::PE64::materialize(image, image_size, &realloc_plan,
+                                    mapped_image, sizeof(mapped_image)) ||
+        !Process::PE64::bind_imports(mapped_image, sizeof(mapped_image),
+                                     &realloc_plan, 0x140003000ULL))
+    {
+        std::cerr << "REALLOC.EXE imports failed PE validation or binding\n";
+        return 1;
+    }
+    for (size_t index = 0; index < realloc_total_count; ++index)
+    {
+        const Process::PE64::Import& import = realloc_plan.imports[index];
+        const size_t expected_module = index < realloc_kernel_count ? 0 : 1;
+        uint64_t expected_address = 0;
+        uint64_t bound_address = 0;
+        memcpy(&bound_address, mapped_image + import.iat_rva,
+               sizeof(bound_address));
+        if (strcmp(import.name, realloc_imports[index]) != 0 ||
+            import.module_index != expected_module ||
+            !Process::WinAPI::resolve_import(
+                realloc_plan.import_modules[import.module_index], import,
+                0x140003000ULL, &expected_address) ||
+            bound_address != expected_address)
+        {
+            std::cerr << "REALLOC.EXE import did not bind to its expected Win64 stub\n";
+            return 1;
+        }
+    }
 
     image_size = 0;
     if (VFS::load_file("/MEMTEST.EXE", image, sizeof(image), &image_size) !=

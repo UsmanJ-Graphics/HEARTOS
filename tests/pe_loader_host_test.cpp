@@ -173,6 +173,8 @@ namespace
         uint64_t min_used_pages = 103;
         uint64_t max_used_pages = 120;
         bool check_low_guard = false;
+        uint32_t extra_iat_rva = 0;
+        uint32_t extra_stub_offset = 0;
         bool verified_child = false;
     } g_child;
 
@@ -182,6 +184,7 @@ namespace
     std::vector<uint8_t> g_lowbase_noreloc_pe;
     std::vector<uint8_t> g_lowbase_reloc_small_pe;
     std::vector<uint8_t> g_below_guard_pe;
+    std::vector<uint8_t> g_crt_realloc_pe;
     size_t g_ioerr_chunks = 0;
 
     std::vector<uint8_t> build_large_17_section_pe(uint64_t preferred_base)
@@ -357,6 +360,8 @@ namespace
             src = &g_lowbase_reloc_small_pe;
         else if (std::strcmp(path, "/BELOW_GUARD.EXE") == 0)
             src = &g_below_guard_pe;
+        else if (std::strcmp(path, "/CRT_REALLOC.EXE") == 0)
+            src = &g_crt_realloc_pe;
         else if (std::strcmp(path, "/TOOBIG.EXE") == 0)
         {
             if (max_bytes < 4 * 1024 * 1024 + 512)
@@ -448,7 +453,23 @@ namespace Process
         {
             uint64_t bound = 0;
             std::memcpy(&bound, Memory::phys_to_ptr(phys_iat), sizeof(bound));
-            g_child.verified_child = guards_ok &&
+            bool extra_ok = true;
+            if (g_child.extra_iat_rva != 0)
+            {
+                uint64_t extra_pa = 0;
+                uint64_t extra_bound = 0;
+                extra_ok = V::translate_user_in_address_space(
+                    &g_child.space, image_base + g_child.extra_iat_rva,
+                    &extra_pa, true);
+                if (extra_ok)
+                {
+                    std::memcpy(&extra_bound, Memory::phys_to_ptr(extra_pa),
+                                sizeof(extra_bound));
+                    extra_ok = extra_bound ==
+                        stub_base + g_child.extra_stub_offset;
+                }
+            }
+            g_child.verified_child = guards_ok && extra_ok &&
                 (bound == stub_base + Process::WinAPI::EXIT_PROCESS_OFFSET);
         }
         return true;
@@ -484,6 +505,32 @@ int main()
     g_lowbase_noreloc_pe = build_small_pe(0x400000ULL, false);
     g_lowbase_reloc_small_pe = build_small_pe(0x400000ULL, true);
     g_below_guard_pe = build_small_pe(0x100000ULL, true);
+    g_crt_realloc_pe = build_small_pe(0x140000000ULL, false);
+    // Append a second import descriptor (UCRTBASE.dll -> realloc) in g_crt_realloc_pe.
+    {
+        auto w16 = [&](size_t off, uint16_t v) {
+            g_crt_realloc_pe[off] = static_cast<uint8_t>(v);
+            g_crt_realloc_pe[off + 1] = static_cast<uint8_t>(v >> 8);
+        };
+        auto w32 = [&](size_t off, uint32_t v) {
+            for (size_t b = 0; b < 4; ++b)
+                g_crt_realloc_pe[off + b] = static_cast<uint8_t>(v >> (b * 8));
+        };
+        auto w64 = [&](size_t off, uint64_t v) {
+            w32(off, static_cast<uint32_t>(v));
+            w32(off + 4, static_cast<uint32_t>(v >> 32));
+        };
+        const size_t opt = 0x80 + 24;
+        w32(opt + 112 + 12, 60); // 2 descriptors + terminator
+        w32(0x500 + 20, 0x2080); // UCRTBASE ILT
+        w32(0x500 + 20 + 12, 0x2070); // UCRTBASE name
+        w32(0x500 + 20 + 16, 0x2090); // UCRTBASE IAT
+        std::memcpy(&g_crt_realloc_pe[0x470], "UCRTBASE.dll", 13);
+        w64(0x480, 0x20A0);
+        w64(0x490, 0x20A0);
+        w16(0x4A0, 0);
+        std::memcpy(&g_crt_realloc_pe[0x4A2], "realloc", 8);
+    }
 
     const uint64_t baseline_free = avail();
     int32_t exit_code = 0;
@@ -658,6 +705,22 @@ int main()
         CHECK(g_child.entry == 0x100001000ULL);
         CHECK(g_child.verified_child);
         CHECK(avail() == free_now);
+    }
+
+    // 12. PE importing UCRTBASE!realloc binds to CRT_REALLOC_OFFSET cleanly.
+    {
+        const uint64_t free_crt = avail();
+        g_child = {};
+        g_child.pre_launch_free = free_crt;
+        g_child.image_pages = 3;
+        g_child.min_used_pages = 9;
+        g_child.max_used_pages = 20;
+        g_child.extra_iat_rva = 0x2090;
+        g_child.extra_stub_offset = Process::WinAPI::CRT_REALLOC_OFFSET;
+        CHECK(Process::PE64::launch("/CRT_REALLOC.EXE", "", &exit_code));
+        CHECK(exit_code == 77);
+        CHECK(g_child.verified_child);
+        CHECK(avail() == free_crt);
     }
 
     (void)kt;

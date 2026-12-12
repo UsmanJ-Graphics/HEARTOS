@@ -149,17 +149,29 @@ supported-export list below. It supports `ExitProcess`, `GetStdHandle`,
 `QueryPerformanceFrequency`, `GetFileType`, `GetCurrentProcessId`,
 `GetCurrentProcess`, `GetCurrentThreadId`, `Sleep`, `GetFileSize`,
 `SetLastError`, `CloseHandle`, and CRT primitives `memcpy`, `memmove`, `memset`,
-`memcmp`, `strlen`, `strcmp`, `strcpy`, `malloc`, `calloc`, and `free`.
+`memcmp`, `strlen`, `strcmp`, `strcpy`, `malloc`, `calloc`, `realloc`, and `free`.
 The bounded CRT `calloc(count, size)` stub rejects zero count/size and
 unsigned multiplication overflow before calling the existing per-process
-user-memory allocator. Allocated physical pages are zeroed by the physical
-allocator before mapping, so returned pages start cleared; allocation failure
-returns null. The `LOWBASE.EXE` fixture exercises zero count, zero element size,
-overflow, a zero-filled allocation, freeing, and the allocator's size-limit
-failure path; it remains under the 4096-byte VFS limit. `realloc` remains unsupported: the per-process allocation table
-tracks page count, not the caller's exact requested byte length, so the current
-ABI cannot determine the exact old object extent for a standards-correct copy.
-No global CRT allocation table or additional syscall was added.
+user-memory allocator; `malloc` and `calloc` record exact requested byte sizes
+in each process's `user_allocations` table, and all returned pages start cleared
+via physical-page zeroing. The bounded CRT `realloc(ptr, new_size)` stub
+returns `NULL` for `realloc(NULL, 0)`, delegates `realloc(NULL, new_size)` to
+`USER_MEMORY_ALLOCATE` (same as `malloc`), delegates `realloc(ptr, 0)` to
+`USER_MEMORY_FREE` and returns `NULL` (rejecting foreign/interior/stale
+pointers without touching user memory), and forwards nonzero resizes to
+`USER_MEMORY_REALLOCATE` (syscall `50`). `Process::reallocate_user_memory` is
+protected per process by `user_memory_lock`, validates exact base ownership,
+allocates and maps a replacement region for present pages, copies
+`min(old_requested_size, new_size)` bytes through kernel physical aliases
+(without dereferencing arbitrary user pointers), releases the old allocation
+only after copying succeeds, and leaves the old allocation untouched on failure.
+The deterministic 4096-byte `REALLOC.EXE` fixture (`make REALLOC.EXE` /
+`build_memory_api_pe64.py --realloc-suite`) exercises `calloc`, grow across pages,
+shrink + zero tail, failure preservation, `realloc(NULL, ...)`, `realloc(..., 0)`,
+and invalid-pointer rejection; `make test-user-realloc` runs real `process.cpp`
+exact-size tracking and OOM/isolation checks on simulated RAM. This remains a
+narrow compatibility slice: `baap programming.exe` and general desktop Windows
+applications remain blocked by many other unsupported imports and runtime gaps.
 `SetFilePointer` supports
 `FILE_BEGIN`, `FILE_CURRENT`, and `FILE_END` with signed 32-bit displacements
 and a null high-offset pointer. The resulting cursor must fit in 32 bits;
@@ -318,10 +330,11 @@ narrow compatibility slice: DLL loading, CRT imports,
 threads, file APIs, GUI APIs, graphics, and most Win32 behavior remain
 unsupported, so this does not imply broad Windows application compatibility.
 
-Untrusted applications can reserve bounded anonymous memory through the
-existing `USER_MEMORY_ALLOCATE` and `USER_MEMORY_FREE` syscalls. Allocation
-records a non-overlapping range in the process address space without eagerly
-consuming physical pages. A non-present ring-3 read or write fault inside that
+Untrusted applications can reserve, resize, and release bounded anonymous memory
+through the `USER_MEMORY_ALLOCATE` (`37`), `USER_MEMORY_REALLOCATE` (`50`), and
+`USER_MEMORY_FREE` (`38`) syscalls. Allocation records a non-overlapping range
+with both page count and exact requested byte size in the process's private
+allocation table without eagerly consuming physical pages. A non-present ring-3 read or write fault inside that
 range commits one zero-filled, writable, non-executable page and retries the
 instruction. Protection faults, instruction-fetch faults, reserved-bit faults,
 and accesses outside a reserved range continue through the user-fault path.

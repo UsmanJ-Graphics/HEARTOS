@@ -254,12 +254,21 @@ Real QEMU execution is still required on a Linux/QEMU host, and `baap
 programming.exe` / general Windows applications remain blocked (`145` imports
 above the `64`-import limit, missing DLL loading, and unsupported
 CRT/threads/TLS/SEH/runtime features). The CRT shim now resolves bounded
-`calloc` calls with checked multiplication, null-on-zero/overflow behavior,
-and demand-zeroed per-process pages. The sub-4 KiB `LOWBASE.EXE` guest fixture
-exercises calloc zero-size, overflow, zero-fill, free, and allocation-limit
-failure behavior during the low-base boot launch test. `realloc` remains
-unsupported because the allocator records page counts rather than exact
-requested object sizes.
+`calloc` calls (with checked multiplication, null-on-zero/overflow behavior,
+and demand-zeroed per-process pages) and bounded per-process `realloc` calls.
+`ProcessControlBlock::user_allocations` now records each block's exact requested
+byte size alongside its page count, and `USER_MEMORY_REALLOCATE` (`50`) resizes
+only allocations owned by the current process (`min(old_requested_size, new_size)`
+copied via kernel physical aliases, preserving the old allocation and data on
+any allocation or mapping failure, with `realloc(NULL, 0) -> NULL`,
+`realloc(NULL, size) -> allocate`, and `realloc(ptr, 0) -> free + NULL`). The
+`LOWBASE.EXE` fixture exercises `calloc`, and the separate deterministic
+4096-byte `REALLOC.EXE` fixture (`build_memory_api_pe64.py --realloc-suite`)
+plus `make test-user-realloc` (real `process.cpp` on simulated RAM) and Unicorn
+stub tests cover `realloc` grow/shrink/null/zero/isolation/failure-preservation
+and cleanup. Other unsupported imports (`145` total in `baap programming.exe`
+vs the `64`-import limit) and missing runtime features still prevent running
+`baap programming.exe`; these CRT stubs remain single-CPU and await QEMU runs on Linux.
 
 ## Progress estimate
 
