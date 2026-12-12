@@ -61,6 +61,7 @@ namespace
 
     uint64_t g_current_pid = 0;
     uint64_t g_next_tid = 1;
+    uint64_t g_current_tid = 11;
     std::map<uint64_t, uint64_t> g_thread_to_pid;
     HeartOSBootInfo boot{};
 
@@ -181,6 +182,7 @@ namespace Cpu
 namespace Scheduler
 {
     uint64_t current_process_id() { return g_current_pid; }
+    uint64_t current_thread_id() { return g_current_tid; }
     bool create_kernel_thread(ThreadEntry, void*, uint64_t* tid, bool)
     {
         if (tid) *tid = ++g_next_tid;
@@ -370,6 +372,47 @@ int main()
             CHECK(Process::close_local_event(event_handles[i]) == 0);
     }
     CHECK(Process::close_local_event(event_handles[3]) == 0);
+
+    // 7. Bounded process-local mutexes and semaphores share the event object
+    // table; mutex recursion and owner-only release are thread-ID based.
+    const int32_t free_mutex =
+        Process::create_local_mutex(false);
+    CHECK(free_mutex == static_cast<int32_t>(Process::FIRST_EVENT_HANDLE));
+    CHECK(Process::try_wait_synchronization_object(
+              static_cast<uint32_t>(free_mutex)) == Process::EVENT_WAIT_OBJECT_0);
+    CHECK(Process::release_local_mutex(
+              static_cast<uint32_t>(free_mutex)) == 0);
+    CHECK(Process::try_wait_synchronization_object(
+              static_cast<uint32_t>(free_mutex)) == Process::EVENT_WAIT_OBJECT_0);
+    CHECK(Process::release_local_mutex(
+              static_cast<uint32_t>(free_mutex)) == 0);
+    const int32_t owned_mutex = Process::create_local_mutex(true);
+    CHECK(owned_mutex == free_mutex + 1);
+    CHECK(Process::release_local_mutex(
+              static_cast<uint32_t>(owned_mutex)) == 0);
+    CHECK(Process::release_local_mutex(
+              static_cast<uint32_t>(owned_mutex)) == -1);
+
+    const int32_t semaphore =
+        Process::create_local_semaphore(1, 3);
+    CHECK(semaphore == owned_mutex + 1);
+    CHECK(Process::try_wait_synchronization_object(
+              static_cast<uint32_t>(semaphore)) == Process::EVENT_WAIT_OBJECT_0);
+    CHECK(Process::try_wait_synchronization_object(
+              static_cast<uint32_t>(semaphore)) == Process::EVENT_WAIT_TIMEOUT);
+    uint32_t previous = 0;
+    CHECK(Process::release_local_semaphore(
+              static_cast<uint32_t>(semaphore), 2, &previous) == 0);
+    CHECK(previous == 0);
+    CHECK(Process::release_local_semaphore(
+              static_cast<uint32_t>(semaphore), 2, &previous) == -22);
+    CHECK(previous == 0);
+    CHECK(Process::create_local_semaphore(0, 0) == -22);
+    CHECK(Process::create_local_semaphore(4, 3) == -22);
+    CHECK(Process::close_local_event(static_cast<uint32_t>(free_mutex)) == 0);
+    CHECK(Process::close_local_event(static_cast<uint32_t>(owned_mutex)) == 0);
+    CHECK(Process::close_local_event(static_cast<uint32_t>(semaphore)) == 0);
+
     const int32_t p1_isolation_event =
         Process::create_local_event(false, false);
     CHECK(p1_isolation_event ==

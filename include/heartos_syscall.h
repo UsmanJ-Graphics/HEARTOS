@@ -72,6 +72,11 @@
 #define HEARTOS_SYSCALL_SET_EVENT 55
 #define HEARTOS_SYSCALL_RESET_EVENT 56
 #define HEARTOS_SYSCALL_WAIT_SINGLE_OBJECT 57
+/* Per-process bounded unnamed mutex and semaphore objects. */
+#define HEARTOS_SYSCALL_CREATE_MUTEX 58
+#define HEARTOS_SYSCALL_RELEASE_MUTEX 59
+#define HEARTOS_SYSCALL_CREATE_SEMAPHORE 60
+#define HEARTOS_SYSCALL_RELEASE_SEMAPHORE 61
 /* SEEK_FILE_EX extended mode marker in R8; safely reads offset at RSI and
    optionally writes the resulting int64_t position at RBX. */
 #define HEARTOS_SYSCALL_SEEK_FILE_EX_POINTER_MODE 0x53465058u

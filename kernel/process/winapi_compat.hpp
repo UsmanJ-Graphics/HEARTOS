@@ -27,6 +27,8 @@ namespace WinAPI
     constexpr uint32_t CLOSE_HANDLE_OFFSET = 0x380;
     constexpr uint32_t SET_FILE_POINTER_OFFSET = 0x3A0;
     constexpr uint32_t CREATE_EVENT_A_OFFSET = 0x3E0;
+    constexpr uint32_t CREATE_MUTEX_A_OFFSET = 0xE20;
+    constexpr uint32_t RELEASE_MUTEX_OFFSET = 0xE60;
     constexpr uint32_t SET_FILE_POINTER_EX_OFFSET = 0x7C0;
     constexpr uint32_t GET_FILE_SIZE_EX_OFFSET = 0x440;
     constexpr uint32_t GET_FILE_ATTRIBUTES_A_OFFSET = 0x480;
@@ -45,6 +47,8 @@ namespace WinAPI
     constexpr uint32_t QUERY_PERFORMANCE_COUNTER_OFFSET = 0x740;
     constexpr uint32_t QUERY_PERFORMANCE_FREQUENCY_OFFSET = 0x780;
     constexpr uint32_t WAIT_FOR_SINGLE_OBJECT_OFFSET = 0x7A0;
+    constexpr uint32_t CREATE_SEMAPHORE_A_OFFSET = 0xEA0;
+    constexpr uint32_t RELEASE_SEMAPHORE_OFFSET = 0xEE0;
     constexpr uint32_t CRT_MEMCPY_OFFSET = 0x800;
     constexpr uint32_t CRT_MEMMOVE_OFFSET = 0x840;
     constexpr uint32_t CRT_MEMSET_OFFSET = 0x880;

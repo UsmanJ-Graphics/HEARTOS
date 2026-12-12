@@ -67,6 +67,8 @@ SYS_ADD_ATOM = 51                          # HEARTOS_SYSCALL_ADD_ATOM
 SYS_FIND_ATOM = 52                         # HEARTOS_SYSCALL_FIND_ATOM
 SYS_GET_ATOM_NAME = 53                     # HEARTOS_SYSCALL_GET_ATOM_NAME
 SYS_CREATE_EVENT, SYS_SET_EVENT, SYS_RESET_EVENT, SYS_WAIT_EVENT = 54, 55, 56, 57
+SYS_CREATE_MUTEX, SYS_RELEASE_MUTEX = 58, 59
+SYS_CREATE_SEMAPHORE, SYS_RELEASE_SEMAPHORE = 60, 61
 MAX_LOCAL_ATOMS = 32
 MAX_LOCAL_ATOM_NAME_LENGTH = 255
 FIRST_LOCAL_ATOM = 0xC000
@@ -347,28 +349,99 @@ class GuestKernel:
                 ret = neg(-12)
             else:
                 self.events[self.next_event] = {
-                    "manual": bool(a1), "signaled": bool(a2)}
+                    "type": "event", "manual": bool(a1),
+                    "signaled": bool(a2)}
                 ret = self.next_event
                 self.next_event += 1
+        elif rax == SYS_CREATE_MUTEX:
+            if len(self.events) >= 16:
+                ret = neg(-12)
+            else:
+                initially_owned = bool(a2)
+                self.events[self.next_event] = {
+                    "type": "mutex",
+                    "owner": self.thread_id if initially_owned else 0,
+                    "recursion": 1 if initially_owned else 0}
+                ret = self.next_event
+                self.next_event += 1
+        elif rax == SYS_RELEASE_MUTEX:
+            obj = self.events.get(a1)
+            if obj is None or obj.get("type") != "mutex":
+                ret = neg(EBADF)
+            elif obj["owner"] != self.thread_id:
+                ret = neg(EINVAL)
+            else:
+                if obj["recursion"] > 1:
+                    obj["recursion"] -= 1
+                else:
+                    obj["owner"] = 0
+                    obj["recursion"] = 0
+                ret = 0
+        elif rax == SYS_CREATE_SEMAPHORE:
+            initial, maximum = a2, a3
+            if maximum == 0 or initial > maximum:
+                ret = neg(EINVAL)
+            elif len(self.events) >= 16:
+                ret = neg(-12)
+            else:
+                self.events[self.next_event] = {
+                    "type": "semaphore", "count": initial, "max": maximum,
+                    "signaled": initial != 0}
+                ret = self.next_event
+                self.next_event += 1
+        elif rax == SYS_RELEASE_SEMAPHORE:
+            obj = self.events.get(a1)
+            release_count = a2
+            if obj is None or obj.get("type") != "semaphore":
+                ret = neg(EBADF)
+            elif release_count == 0:
+                ret = neg(EINVAL)
+            elif release_count > obj["max"] or obj["count"] > obj["max"] - release_count:
+                ret = neg(EINVAL)
+            else:
+                previous = obj["count"]
+                obj["count"] += release_count
+                obj["signaled"] = obj["count"] != 0
+                if a3:
+                    uc.mem_write(a3, struct.pack("<I", previous))
+                ret = 0
         elif rax in (SYS_SET_EVENT, SYS_RESET_EVENT):
             event = self.events.get(a1)
-            if event is None:
+            if event is None or event.get("type") != "event":
                 ret = neg(EBADF)
             else:
                 event["signaled"] = (rax == SYS_SET_EVENT)
                 ret = 0
         elif rax == SYS_WAIT_EVENT:
-            event = self.events.get(a1)
-            if event is None:
+            obj = self.events.get(a1)
+            if obj is None:
                 ret = neg(EBADF)
-            elif event["signaled"]:
-                if not event["manual"]:
-                    event["signaled"] = False
-                ret = 0
+            elif obj["type"] == "event":
+                if obj["signaled"]:
+                    if not obj["manual"]:
+                        obj["signaled"] = False
+                    ret = 0
+                else:
+                    ret = 258 if a2 == 0 else 258
+            elif obj["type"] == "mutex":
+                if obj["owner"] == 0:
+                    obj["owner"] = self.thread_id
+                    obj["recursion"] = 1
+                    ret = 0
+                elif obj["owner"] == self.thread_id:
+                    obj["recursion"] += 1
+                    ret = 0
+                else:
+                    ret = 258
+            elif obj["type"] == "semaphore":
+                if obj["count"] == 0:
+                    ret = 258
+                else:
+                    obj["count"] -= 1
+                    obj["signaled"] = obj["count"] != 0
+                    ret = 0
             else:
-                # This instruction-level harness does not emulate PIT time or
-                # blocking; nonzero finite waits report timeout here.
-                ret = 258
+                ret = neg(EBADF)
         elif rax in (SYS_ADD_ATOM, SYS_FIND_ATOM):
             name, err = self._cstr_bounded(a1, MAX_LOCAL_ATOM_NAME_LENGTH)
             if name is None:
@@ -533,6 +606,10 @@ class Env:
         by_name["SetEvent"] = "SetEvent"
         by_name["ResetEvent"] = "ResetEvent"
         by_name["WaitForSingleObject"] = "WaitForSingleObject"
+        by_name["CreateMutexA"] = "CreateMutexA"
+        by_name["ReleaseMutex"] = "ReleaseMutex"
+        by_name["CreateSemaphoreA"] = "CreateSemaphoreA"
+        by_name["ReleaseSemaphore"] = "ReleaseSemaphore"
         by_name["CloseHandle"] = "CloseHandle"
         for iat_rva, name in _imports(pe):
             uc.mem_write(IMAGE_BASE + iat_rva, struct.pack("<Q", STUB_PAGE + offsets[by_name[name]]))
@@ -1521,7 +1598,16 @@ class MemtestAndStubTests(unittest.TestCase):
         self.assertEqual(e.call_stub("WaitForSingleObject", rcx=event, rdx=0)[0], 0)
         self.assertEqual(e.call_stub("ResetEvent", rcx=event)[0], 1)
         self.assertEqual(e.call_stub("CloseHandle", rcx=event)[0], 1)
-        covered.update(("CreateEventA", "SetEvent", "WaitForSingleObject", "ResetEvent"))
+        mutex = e.call_stub("CreateMutexA", rcx=0, rdx=1, r8=0, r9=0)[0]
+        self.assertEqual(e.call_stub("WaitForSingleObject", rcx=mutex, rdx=0)[0], 0)
+        self.assertEqual(e.call_stub("ReleaseMutex", rcx=mutex)[0], 1)
+        sem = e.call_stub("CreateSemaphoreA", rcx=0, rdx=1, r8=3, r9=0)[0]
+        self.assertEqual(e.call_stub("WaitForSingleObject", rcx=sem, rdx=0)[0], 0)
+        prev = 0x40007500
+        self.assertEqual(e.call_stub("ReleaseSemaphore", rcx=sem, rdx=1, r8=prev)[0], 1)
+        covered.update(("CreateEventA", "SetEvent", "WaitForSingleObject", "ResetEvent",
+                        "CreateMutexA", "ReleaseMutex", "CreateSemaphoreA",
+                        "ReleaseSemaphore"))
 
         # Verify ExitProcess forwards 32-bit exit code even with dirty upper RAX.
         e_exit = Env(self.pe, self.stubs, self.off, command_line_page=self.command_line_page)
@@ -1722,6 +1808,38 @@ class MemtestAndStubTests(unittest.TestCase):
         self.assertEqual(e.call_stub("CloseHandle", rcx=manual)[0], 1)
         self.assertEqual(e.call_stub("CloseHandle", rcx=manual)[0], 0)
         self.assertEqual(e.k.last_error, 6)
+
+    def test_mutex_and_semaphore_stub_semantics_and_last_error(self):
+        e = self.env()
+        self.assertEqual(e.call_stub("CreateMutexA", rcx=0, rdx=0,
+                                     r8=0x40007000, r9=0)[0], 0)
+        self.assertEqual(e.k.last_error, 87)
+        # R9 is not a CreateMutexA parameter and must not be inspected.
+        mutex = e.call_stub("CreateMutexA", rcx=0, rdx=1,
+                            r8=0, r9=0xDEADBEEF)[0]
+        self.assertEqual(mutex, 0x100)
+        self.assertEqual(e.call_stub("WaitForSingleObject",
+                                     rcx=mutex, rdx=0)[0], 0)
+        self.assertEqual(e.call_stub("ReleaseMutex", rcx=mutex)[0], 1)
+        self.assertEqual(e.call_stub("ReleaseMutex", rcx=mutex)[0], 1)
+
+        sem = e.call_stub("CreateSemaphoreA", rcx=0, rdx=1, r8=3, r9=0)[0]
+        self.assertEqual(sem, 0x101)
+        self.assertEqual(e.call_stub("CreateSemaphoreA", rcx=0, rdx=1,
+                                     r8=3, r9=0x40007000)[0], 0)
+        self.assertEqual(e.k.last_error, 87)
+        self.assertEqual(e.call_stub("WaitForSingleObject",
+                                     rcx=sem, rdx=0)[0], 0)
+        self.assertEqual(e.call_stub("WaitForSingleObject",
+                                     rcx=sem, rdx=0)[0], 258)
+        previous = 0x40007400
+        self.assertEqual(e.call_stub("ReleaseSemaphore",
+                                     rcx=sem, rdx=2, r8=previous)[0], 1)
+        self.assertEqual(struct.unpack("<I", bytes(e.uc.mem_read(previous, 4)))[0], 0)
+        self.assertEqual(e.call_stub("ReleaseSemaphore",
+                                     rcx=sem, rdx=3, r8=0)[0], 0)
+        self.assertEqual(e.k.last_error, 87)
+
 
 
 if __name__ == "__main__":

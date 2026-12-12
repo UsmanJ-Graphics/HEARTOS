@@ -24,6 +24,7 @@ namespace Process
     constexpr int32_t EVENT_WAIT_OBJECT_0 = 0;
     constexpr int32_t EVENT_WAIT_TIMEOUT = 258;
     constexpr uint32_t EVENT_WAIT_INFINITE = 0xFFFFFFFFu;
+    constexpr uint32_t SYNCHRONIZATION_WAIT_FAILED = 0xFFFFFFFFu;
     constexpr int32_t PROTECT_TERMINATION_EXIT_CODE =
         HEARTOS_EXIT_PROTECT_TERMINATED;
     constexpr int32_t USER_FAULT_EXIT_CODE = HEARTOS_EXIT_USER_FAULT;
@@ -94,6 +95,14 @@ namespace Process
     int32_t reset_local_event(uint32_t handle);
     int32_t close_local_event(uint32_t handle);
     int32_t try_wait_local_event(uint32_t handle);
+    /* Fixed-capacity per-process unnamed local mutex/semaphore objects. */
+    int32_t create_local_mutex(bool initially_owned);
+    int32_t release_local_mutex(uint32_t handle);
+    int32_t create_local_semaphore(uint32_t initial_count,
+                                   uint32_t maximum_count);
+    int32_t release_local_semaphore(uint32_t handle, uint32_t release_count,
+                                    uint32_t* previous_count);
+    int32_t try_wait_synchronization_object(uint32_t handle);
     uint64_t current_id();
     void record_current_cpu_tick();
     uint64_t current_cpu_ticks();

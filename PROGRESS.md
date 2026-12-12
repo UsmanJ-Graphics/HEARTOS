@@ -287,17 +287,20 @@ unchanged (`0xB80..0xBC0` inside the stub page), keeping integer/global atoms
 and `DeleteAtom` unsupported, and verified via `make test-local-atom`,
 `test-winapi-compat`, `test-pe64`, `test-pe-loader`, `test-elf64-disk`,
 `ATOMTEST.EXE` (`4096` bytes), and Unicorn ABI/semantic tests.
-This Phase 17 increment adds only unnamed, process-private Win64 events
-(`CreateEventA`, `SetEvent`, `ResetEvent`, `WaitForSingleObject`, and event
-`CloseHandle`) using a 16-entry kernel table and syscall IDs 54–57. Host tests
-cover auto/manual reset, initial signal state, capacity/reuse, invalid handles,
-process isolation, cleanup, import resolution, fixed offsets, and tail-jump
-targets. Named events, cross-process sharing, and user-mode thread wakeups are
-not implemented; an infinite wait on an unsignaled event can block forever.
-This small synchronization subset does not imply that baap_programming.exe or
-general Windows applications can run. QEMU boot and ring-3 event execution
-remain pending; the host tests do not exercise IDT/syscall dispatch or confirm
-that the guest app can call these stubs successfully.
+This Phase 17 increment adds unnamed, process-private Win64 events and the
+bounded mutex/semaphore compatibility slice
+(`CreateEventA`, `SetEvent`, `ResetEvent`, `CreateMutexA`, `ReleaseMutex`,
+`CreateSemaphoreA`, `ReleaseSemaphore`, `WaitForSingleObject`, and object
+`CloseHandle`) using explicit types in the existing 16-slot kernel table and
+syscall IDs 54–61. Host and Unicorn tests cover event reset modes, mutex
+recursive ownership, owner-only release, semaphore count bounds and overflow,
+optional previous-count output, process isolation, cleanup, import resolution,
+fixed offsets, and branch targets. Named objects, cross-process sharing,
+abandoned-mutex recovery, and user-mode thread creation/wakeups are not
+implemented; WaitForMultipleObjects and the target application's other missing
+imports and runtime features remain unsupported. This small synchronization
+subset does not imply that baap programming.exe or general Windows applications
+can run. QEMU boot and ring-3 synchronization execution remain pending.
 
 ## Progress estimate
 

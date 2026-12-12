@@ -192,6 +192,13 @@ values. Wait returns `0` when signaled, `258` on timeout, or a negative errno
 for invalid handles. `0xFFFFFFFF` waits indefinitely. This API currently has
 no user-thread wait queue or cross-process sharing; an infinite wait on an
 unsignaled event can therefore block its caller indefinitely.
+The event table is also used for unnamed local mutexes and semaphores:
+`CREATE_MUTEX` (58), `RELEASE_MUTEX` (59), `CREATE_SEMAPHORE` (60), and
+`RELEASE_SEMAPHORE` (61). `WAIT_SINGLE_OBJECT` (57) dispatches by explicit
+object type. Mutex ownership is tied to the scheduler thread ID and recursion
+is thread-local; semaphores enforce initial/max counts and bounded increments.
+Abandoned-mutex recovery, cross-process handles, and user-mode thread creation
+are not implemented.
 `GET_PATH_KIND` (number `41`) takes a bounded NUL-terminated absolute VFS path
 in `RDI` and returns `1` for an existing file or `2` for an existing
 directory. Missing or invalid paths return a negative errno-style result.

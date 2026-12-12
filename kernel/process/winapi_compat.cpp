@@ -171,6 +171,14 @@ namespace WinAPI
             offset = SET_FILE_POINTER_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "CreateEventA"))
             offset = CREATE_EVENT_A_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "CreateMutexA"))
+            offset = CREATE_MUTEX_A_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "ReleaseMutex"))
+            offset = RELEASE_MUTEX_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "CreateSemaphoreA"))
+            offset = CREATE_SEMAPHORE_A_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "ReleaseSemaphore"))
+            offset = RELEASE_SEMAPHORE_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "SetFilePointerEx"))
             offset = SET_FILE_POINTER_EX_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetFileSizeEx"))
@@ -577,6 +585,47 @@ namespace WinAPI
             0xE9, 0, 0, 0, 0                          // .fail: jmp tail_err_ret0
         };
         constexpr uint32_t CREATE_EVENT_A_ERRNO_JMP_OFFSET = 36;
+        /* CreateMutexA/ReleaseMutex: unnamed mutexes, owned by the current
+           scheduler thread and recursive for that thread. */
+        static const uint8_t create_mutex_a[] = {
+            0x57, 0x56,                               // preserve rdi,rsi
+            0x48, 0x85, 0xC9,                         // test rcx,attributes
+            0x75, 0x15,                               // jne param_fail
+            0x4D, 0x85, 0xC0,                         // test r8,name (3rd argument)
+            0x75, 0x10,                               // jne param_fail
+            0x48, 0x89, 0xD6,                         // mov rsi,rdx(initial owner)
+            0x6A, 0x3A, 0x58,                         // push CREATE_MUTEX(58); pop rax
+            0xCD, 0x80,
+            0x5E, 0x5F,
+            0x48, 0x85, 0xC0,
+            0x78, 0x04,
+            0xC3,
+            0xBF, 0x57, 0, 0, 0,
+            0xB8, 0x30, 0, 0, 0,
+            0xCD, 0x80,
+            0x5E, 0x5F,
+            0x31, 0xC0,
+            0xC3
+        };
+        static const uint8_t release_mutex[] = {
+            0x57,
+            0x48, 0x89, 0xCF,
+            0x6A, 0x3B, 0x58,
+            0xCD, 0x80,
+            0x5F,
+            0x48, 0x85, 0xC0,
+            0x78, 0x04,
+            0x6A, 0x01, 0x58,
+            0xC3,
+            0x48, 0x83, 0xF8, 0xFF,
+            0x74, 0x04,
+            0xE9, 0, 0, 0, 0,
+            0xBF, 0x20, 0x01, 0, 0,
+            0xB8, 0x30, 0, 0, 0,
+            0xCD, 0x80,
+            0x31, 0xC0,
+            0xC3
+        };
         /* SetEvent/ResetEvent: return TRUE on syscall success, FALSE and a
            translated thread-local last-error on failure. */
         static const uint8_t set_event[] = {
@@ -621,6 +670,42 @@ namespace WinAPI
             0xE9, 0, 0, 0, 0                          // .fail: jmp tail_err_ret_dword_m1
         };
         constexpr uint32_t WAIT_FOR_SINGLE_OBJECT_ERRNO_JMP_OFFSET = 20;
+        static const uint8_t create_semaphore_a[] = {
+            0x57, 0x56,
+            0x48, 0x85, 0xC9,
+            0x75, 0x18,
+            0x4D, 0x85, 0xC9,
+            0x75, 0x13,
+            0x48, 0x89, 0xD6,
+            0x4C, 0x89, 0xC2,
+            0x6A, 0x3C, 0x58,
+            0xCD, 0x80,
+            0x5E, 0x5F,
+            0x48, 0x85, 0xC0,
+            0x78, 0x04,
+            0xC3,
+            0xBF, 0x57, 0, 0, 0,                         // mov edi,87
+            0xB8, 0x30, 0, 0, 0,                         // mov eax,SET_LAST_ERROR
+            0xCD, 0x80,
+            0x5E, 0x5F,
+            0x31, 0xC0,
+            0xC3
+        };
+        static const uint8_t release_semaphore[] = {
+            0x57, 0x56,
+            0x48, 0x89, 0xCF,
+            0x48, 0x89, 0xD6,
+            0x4C, 0x89, 0xC2,                         // mov rdx,r8 (previous-count pointer)
+            0x6A, 0x3D, 0x58,
+            0xCD, 0x80,
+            0x5E, 0x5F,
+            0x48, 0x85, 0xC0,
+            0x78, 0x04,
+            0x6A, 0x01, 0x58,
+            0xC3,
+            0xE9, 0, 0, 0, 0
+        };
+        constexpr uint32_t RELEASE_SEMAPHORE_ERRNO_JMP_OFFSET = 27;
         /* SetFilePointer(handle, low, NULL, origin): bounded 32-bit seek.
            Non-null high pointer or unsupported origin sets
            ERROR_INVALID_PARAMETER (87); syscall errno is translated via
@@ -1292,6 +1377,18 @@ namespace WinAPI
                           sizeof(wait_for_single_object) <=
                       SET_FILE_POINTER_EX_OFFSET,
                       "event stub outside slot");
+        static_assert(sizeof(create_mutex_a) <=
+                      RELEASE_MUTEX_OFFSET - CREATE_MUTEX_A_OFFSET,
+                      "mutex create stub overlap");
+        static_assert(sizeof(release_mutex) <=
+                      CREATE_SEMAPHORE_A_OFFSET - RELEASE_MUTEX_OFFSET,
+                      "mutex release stub overlap");
+        static_assert(sizeof(create_semaphore_a) <=
+                      RELEASE_SEMAPHORE_OFFSET - CREATE_SEMAPHORE_A_OFFSET,
+                      "semaphore create stub overlap");
+        static_assert(sizeof(release_semaphore) <=
+                      GET_FILE_ATTRIBUTES_W_OFFSET - RELEASE_SEMAPHORE_OFFSET,
+                      "semaphore release stub overlap");
         static_assert(sizeof(set_file_pointer_ex) <=
                       CRT_MEMCPY_OFFSET - SET_FILE_POINTER_EX_OFFSET,
                       "stub overlap");
@@ -1411,6 +1508,14 @@ namespace WinAPI
                   sizeof(query_performance_frequency));
         copy_code(page, WAIT_FOR_SINGLE_OBJECT_OFFSET,
                   wait_for_single_object, sizeof(wait_for_single_object));
+        copy_code(page, CREATE_MUTEX_A_OFFSET, create_mutex_a,
+                  sizeof(create_mutex_a));
+        copy_code(page, RELEASE_MUTEX_OFFSET, release_mutex,
+                  sizeof(release_mutex));
+        copy_code(page, CREATE_SEMAPHORE_A_OFFSET, create_semaphore_a,
+                  sizeof(create_semaphore_a));
+        copy_code(page, RELEASE_SEMAPHORE_OFFSET, release_semaphore,
+                  sizeof(release_semaphore));
         copy_code(page, CRT_MEMCPY_OFFSET, crt_memcpy, sizeof(crt_memcpy));
         copy_code(page, CRT_MEMMOVE_OFFSET, crt_memmove, sizeof(crt_memmove));
         copy_code(page, CRT_MEMSET_OFFSET, crt_memset, sizeof(crt_memset));
@@ -1517,6 +1622,13 @@ namespace WinAPI
                                 WAIT_FOR_SINGLE_OBJECT_OFFSET +
                                     WAIT_FOR_SINGLE_OBJECT_ERRNO_JMP_OFFSET,
                                 5, TAIL_ERR_RET_DWORD_M1_OFFSET) ||
+            !patch_rel32_branch(page,
+                                RELEASE_MUTEX_OFFSET + 25,
+                                5, TAIL_ERR_RET0_OFFSET) ||
+            !patch_rel32_branch(page,
+                                RELEASE_SEMAPHORE_OFFSET +
+                                    RELEASE_SEMAPHORE_ERRNO_JMP_OFFSET,
+                                5, TAIL_ERR_RET0_OFFSET) ||
             !patch_rel32_branch(page,
                                 SET_FILE_POINTER_OFFSET +
                                     SET_FILE_POINTER_ERRNO_JMP_OFFSET,

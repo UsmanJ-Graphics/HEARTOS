@@ -276,6 +276,16 @@ finite, and `INFINITE` timeouts; finite waits use the 100 Hz PIT (rounded up to
 Win32 contract implies. Because HeartOS does not yet provide user-mode thread
 creation or cross-process handle sharing, this is not a general synchronization
 implementation and cannot wake the same process from another user thread.
+The same 16-slot table now has explicit mutex and semaphore object types:
+`CreateMutexA`, `ReleaseMutex`, `CreateSemaphoreA`, and `ReleaseSemaphore`
+with `WaitForSingleObject` dispatching to events, mutexes, and semaphores.
+These APIs accept only unnamed objects and null security attributes. Mutexes
+use the scheduler thread ID, support recursive acquisition by the owner, and
+reject release by another thread. Semaphores validate initial and maximum
+counts and reject releases that would exceed the maximum or overflow. Optional
+`lpPreviousCount` output is validated and copied safely. Abandoned mutex
+recovery is not implemented. Waits remain bounded by the 100 Hz PIT timeout
+behavior; cross-process handles and user-mode thread creation remain unsupported.
 `make test-local-atom` exercises the real process event table on simulated RAM;
 `make test-winapi-compat` checks import binding, fixed code offsets, syscall
 numbers, and generated branch targets. Neither host test runs the syscall

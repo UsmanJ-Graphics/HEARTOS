@@ -1193,6 +1193,70 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         return 0;
     }
 
+    if (number == Syscall::CREATE_MUTEX)
+    {
+        const int32_t handle = Process::create_local_mutex(argument2 != 0);
+        number = static_cast<uint64_t>(static_cast<int64_t>(handle));
+        return 0;
+    }
+
+    if (number == Syscall::RELEASE_MUTEX)
+    {
+        if (argument1 > UINT32_MAX)
+        {
+            number = EINVAL_VALUE;
+            return 0;
+        }
+        const int32_t result = Process::release_local_mutex(
+            static_cast<uint32_t>(argument1));
+        number = static_cast<uint64_t>(static_cast<int64_t>(result));
+        return 0;
+    }
+
+    if (number == Syscall::CREATE_SEMAPHORE)
+    {
+        if (argument2 > UINT32_MAX || argument3 > UINT32_MAX)
+        {
+            number = EINVAL_VALUE;
+            return 0;
+        }
+        const int32_t handle = Process::create_local_semaphore(
+            static_cast<uint32_t>(argument2),
+            static_cast<uint32_t>(argument3));
+        number = static_cast<uint64_t>(static_cast<int64_t>(handle));
+        return 0;
+    }
+
+    if (number == Syscall::RELEASE_SEMAPHORE)
+    {
+        if (argument1 > UINT32_MAX || argument2 > UINT32_MAX)
+        {
+            number = EINVAL_VALUE;
+            return 0;
+        }
+        uint32_t previous = 0;
+        const uint32_t handle = static_cast<uint32_t>(argument1);
+        const uint32_t release_count = static_cast<uint32_t>(argument2);
+        const bool has_previous = argument3 != 0;
+        if (has_previous &&
+            !Memory::Virtual::user_range_writable(argument3, sizeof(previous)))
+        {
+            number = EFAULT_VALUE;
+            return 0;
+        }
+        const int32_t result = Process::release_local_semaphore(
+            handle, release_count, has_previous ? &previous : nullptr);
+        if (result == 0 && has_previous &&
+            !Memory::Virtual::copy_to_user(argument3, &previous,
+                                            sizeof(previous)))
+        {
+            number = EFAULT_VALUE;
+            return 0;
+        }
+        number = static_cast<uint64_t>(static_cast<int64_t>(result));
+        return 0;
+    }
+
     if (number == Syscall::SET_EVENT || number == Syscall::RESET_EVENT)
     {
         if (argument1 > UINT32_MAX)
@@ -1217,7 +1281,7 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         }
         const uint32_t handle = static_cast<uint32_t>(argument1);
         const uint32_t timeout_ms = static_cast<uint32_t>(argument2);
-        int32_t wait_result = Process::try_wait_local_event(handle);
+        int32_t wait_result = Process::try_wait_synchronization_object(handle);
         if (wait_result < 0 ||
             wait_result == Process::EVENT_WAIT_OBJECT_0 ||
             timeout_ms == 0)
@@ -1229,7 +1293,7 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         const uint64_t start = Interrupts::timer_ticks();
         for (;;)
         {
-            wait_result = Process::try_wait_local_event(handle);
+            wait_result = Process::try_wait_synchronization_object(handle);
             if (wait_result < 0 ||
                 wait_result == Process::EVENT_WAIT_OBJECT_0)
             {

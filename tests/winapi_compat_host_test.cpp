@@ -683,6 +683,10 @@ int main()
             {"SetEvent", Process::WinAPI::SET_EVENT_OFFSET},
             {"ResetEvent", Process::WinAPI::RESET_EVENT_OFFSET},
             {"WaitForSingleObject", Process::WinAPI::WAIT_FOR_SINGLE_OBJECT_OFFSET},
+            {"CreateMutexA", Process::WinAPI::CREATE_MUTEX_A_OFFSET},
+            {"ReleaseMutex", Process::WinAPI::RELEASE_MUTEX_OFFSET},
+            {"CreateSemaphoreA", Process::WinAPI::CREATE_SEMAPHORE_A_OFFSET},
+            {"ReleaseSemaphore", Process::WinAPI::RELEASE_SEMAPHORE_OFFSET},
         };
         for (const EventCase& c : cases)
         {
@@ -698,7 +702,7 @@ int main()
             }
         }
         Process::PE64::Import unsupported{};
-        std::strcpy(unsupported.name, "CreateMutexA");
+        std::strcpy(unsupported.name, "WaitForMultipleObjects");
         uint64_t unsupported_addr = 0;
         Process::WinAPI::Error unsupported_error{};
         if (Process::WinAPI::resolve_import(kbase, unsupported,
@@ -717,6 +721,10 @@ int main()
             page[Process::WinAPI::SET_EVENT_OFFSET + 5] != 0x37 ||
             page[Process::WinAPI::RESET_EVENT_OFFSET + 5] != 0x38 ||
             page[Process::WinAPI::WAIT_FOR_SINGLE_OBJECT_OFFSET + 8] != 0x39 ||
+            page[Process::WinAPI::CREATE_MUTEX_A_OFFSET] != 0x57 ||
+            page[Process::WinAPI::RELEASE_MUTEX_OFFSET + 5] != 0x3B ||
+            page[Process::WinAPI::CREATE_SEMAPHORE_A_OFFSET + 19] != 0x3C ||
+            page[Process::WinAPI::RELEASE_SEMAPHORE_OFFSET + 12] != 0x3D ||
             !check_rel32_target(page,
                 Process::WinAPI::CREATE_EVENT_A_OFFSET + 36, 5, 0xE9,
                 tail_err_ret0) ||
@@ -728,7 +736,13 @@ int main()
                 tail_err_ret0) ||
             !check_rel32_target(page,
                 Process::WinAPI::WAIT_FOR_SINGLE_OBJECT_OFFSET + 20, 5, 0xE9,
-                tail_err_ret_dword_m1))
+                tail_err_ret_dword_m1) ||
+            !check_rel32_target(page,
+                Process::WinAPI::RELEASE_MUTEX_OFFSET + 25, 5, 0xE9,
+                tail_err_ret0) ||
+            !check_rel32_target(page,
+                Process::WinAPI::RELEASE_SEMAPHORE_OFFSET + 27, 5, 0xE9,
+                tail_err_ret0))
         {
             std::fputs("FAIL: event stub ABI bytes or error branch targets\n", stderr);
             return 1;

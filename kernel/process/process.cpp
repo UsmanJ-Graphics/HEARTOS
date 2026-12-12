@@ -20,6 +20,7 @@ namespace
     constexpr uint64_t USER_HEAP_BASE = 0x7000000000ULL;
     constexpr int32_t ENOENT_VALUE = -2;
     constexpr int32_t ESRCH_VALUE = -3;
+    constexpr int32_t EPERM_VALUE = -1;
     constexpr int32_t EBADF_VALUE = -9;
     constexpr int32_t ENOMEM_VALUE = -12;
     constexpr int32_t EINVAL_VALUE = -22;
@@ -38,11 +39,24 @@ namespace
         char name[Process::MAX_LOCAL_ATOM_NAME_LENGTH + 1];
     };
 
-    struct ProcessEvent
+    enum class SyncObjectType : uint8_t
+    {
+        Empty,
+        Event,
+        Mutex,
+        Semaphore
+    };
+
+    struct ProcessSyncObject
     {
         bool used;
+        SyncObjectType type;
         bool manual_reset;
         bool signaled;
+        uint64_t owner_thread_id;
+        uint32_t recursion_count;
+        uint32_t count;
+        uint32_t maximum_count;
     };
 
     struct UserAllocation
@@ -76,7 +90,7 @@ namespace
             MAX_PROCESS_FILE_DESCRIPTORS];
         UserAllocation user_allocations[MAX_USER_ALLOCATIONS];
         LocalAtom local_atoms[Process::MAX_LOCAL_ATOMS];
-        ProcessEvent local_events[Process::MAX_PROCESS_EVENTS];
+        ProcessSyncObject local_events[Process::MAX_PROCESS_EVENTS];
     };
 
     static char ascii_lower(char ch)
@@ -2061,21 +2075,23 @@ namespace Process
             return ENOMEM_VALUE;
         }
 
-        process->local_events[free_slot] = {true, manual_reset, initial_state};
+        process->local_events[free_slot] = {
+            true, SyncObjectType::Event, manual_reset, initial_state,
+            0, 0, 0, 0};
         restore_interrupts(interrupt_flags);
         return static_cast<int32_t>(FIRST_EVENT_HANDLE + free_slot);
     }
 
-    static ProcessEvent* lookup_process_event(ProcessControlBlock* process,
-                                              uint32_t handle)
+    static ProcessSyncObject* lookup_process_object(ProcessControlBlock* process,
+                                                    uint32_t handle)
     {
         if (!process || handle < Process::FIRST_EVENT_HANDLE ||
             handle - Process::FIRST_EVENT_HANDLE >=
                 Process::MAX_PROCESS_EVENTS)
             return nullptr;
-        ProcessEvent& event = process->local_events[
+        ProcessSyncObject& object = process->local_events[
             handle - Process::FIRST_EVENT_HANDLE];
-        return event.used ? &event : nullptr;
+        return object.used ? &object : nullptr;
     }
 
     int32_t set_local_event(uint32_t handle)
@@ -2090,8 +2106,13 @@ namespace Process
             restore_interrupts(interrupt_flags);
             return ESRCH_VALUE;
         }
-        ProcessEvent* const event = lookup_process_event(process, handle);
+        ProcessSyncObject* const event = lookup_process_object(process, handle);
         if (!event)
+        {
+            restore_interrupts(interrupt_flags);
+            return EBADF_VALUE;
+        }
+        if (event->type != SyncObjectType::Event)
         {
             restore_interrupts(interrupt_flags);
             return EBADF_VALUE;
@@ -2113,8 +2134,13 @@ namespace Process
             restore_interrupts(interrupt_flags);
             return ESRCH_VALUE;
         }
-        ProcessEvent* const event = lookup_process_event(process, handle);
+        ProcessSyncObject* const event = lookup_process_object(process, handle);
         if (!event)
+        {
+            restore_interrupts(interrupt_flags);
+            return EBADF_VALUE;
+        }
+        if (event->type != SyncObjectType::Event)
         {
             restore_interrupts(interrupt_flags);
             return EBADF_VALUE;
@@ -2136,7 +2162,7 @@ namespace Process
             restore_interrupts(interrupt_flags);
             return ESRCH_VALUE;
         }
-        ProcessEvent* const event = lookup_process_event(process, handle);
+        ProcessSyncObject* const event = lookup_process_object(process, handle);
         if (!event)
         {
             restore_interrupts(interrupt_flags);
@@ -2147,7 +2173,37 @@ namespace Process
         return 0;
     }
 
-    int32_t try_wait_local_event(uint32_t handle)
+    int32_t create_local_mutex(bool initially_owned)
+    {
+        if (!process_table_initialized)
+            return ESRCH_VALUE;
+        const uint64_t interrupt_flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(
+            Scheduler::current_process_id());
+        if (!process || process->state == State::Exited ||
+            !process->user_mode || !process->untrusted_application)
+        {
+            restore_interrupts(interrupt_flags);
+            return ESRCH_VALUE;
+        }
+        for (size_t index = 0; index < MAX_PROCESS_EVENTS; ++index)
+        {
+            if (!process->local_events[index].used)
+            {
+                const uint64_t owner = initially_owned
+                    ? Scheduler::current_thread_id() : 0;
+                process->local_events[index] = {
+                    true, SyncObjectType::Mutex, false, !initially_owned,
+                    owner, initially_owned ? 1u : 0u, 0, 0};
+                restore_interrupts(interrupt_flags);
+                return static_cast<int32_t>(FIRST_EVENT_HANDLE + index);
+            }
+        }
+        restore_interrupts(interrupt_flags);
+        return ENOMEM_VALUE;
+    }
+
+    int32_t release_local_mutex(uint32_t handle)
     {
         if (!process_table_initialized)
             return ESRCH_VALUE;
@@ -2159,21 +2215,174 @@ namespace Process
             restore_interrupts(interrupt_flags);
             return ESRCH_VALUE;
         }
-        ProcessEvent* const event = lookup_process_event(process, handle);
-        if (!event)
+        ProcessSyncObject* const mutex = lookup_process_object(process, handle);
+        if (!mutex || mutex->type != SyncObjectType::Mutex)
         {
             restore_interrupts(interrupt_flags);
             return EBADF_VALUE;
         }
-        if (!event->signaled)
+        if (mutex->owner_thread_id != Scheduler::current_thread_id())
         {
             restore_interrupts(interrupt_flags);
-            return EVENT_WAIT_TIMEOUT;
+            return EPERM_VALUE;
         }
-        if (!event->manual_reset)
-            event->signaled = false;
+        if (mutex->recursion_count > 1)
+        {
+            --mutex->recursion_count;
+        }
+        else
+        {
+            mutex->recursion_count = 0;
+            mutex->owner_thread_id = 0;
+            mutex->signaled = true;
+        }
         restore_interrupts(interrupt_flags);
-        return EVENT_WAIT_OBJECT_0;
+        return 0;
+    }
+
+    int32_t create_local_semaphore(uint32_t initial_count,
+                                   uint32_t maximum_count)
+    {
+        if (maximum_count == 0 || initial_count > maximum_count)
+            return EINVAL_VALUE;
+        if (!process_table_initialized)
+            return ESRCH_VALUE;
+        const uint64_t interrupt_flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(
+            Scheduler::current_process_id());
+        if (!process || process->state == State::Exited ||
+            !process->user_mode || !process->untrusted_application)
+        {
+            restore_interrupts(interrupt_flags);
+            return ESRCH_VALUE;
+        }
+        for (size_t index = 0; index < MAX_PROCESS_EVENTS; ++index)
+        {
+            if (!process->local_events[index].used)
+            {
+                process->local_events[index] = {
+                    true, SyncObjectType::Semaphore, false,
+                    initial_count != 0, 0, 0, initial_count, maximum_count};
+                restore_interrupts(interrupt_flags);
+                return static_cast<int32_t>(FIRST_EVENT_HANDLE + index);
+            }
+        }
+        restore_interrupts(interrupt_flags);
+        return ENOMEM_VALUE;
+    }
+
+    int32_t release_local_semaphore(uint32_t handle, uint32_t release_count,
+                                    uint32_t* previous_count)
+    {
+        if (release_count == 0)
+            return EINVAL_VALUE;
+        if (!process_table_initialized)
+            return ESRCH_VALUE;
+        const uint64_t interrupt_flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(
+            Scheduler::current_process_id());
+        if (!process || process->state == State::Exited)
+        {
+            restore_interrupts(interrupt_flags);
+            return ESRCH_VALUE;
+        }
+        ProcessSyncObject* const semaphore =
+            lookup_process_object(process, handle);
+        if (!semaphore || semaphore->type != SyncObjectType::Semaphore)
+        {
+            restore_interrupts(interrupt_flags);
+            return EBADF_VALUE;
+        }
+        if (release_count > semaphore->maximum_count ||
+            semaphore->count > semaphore->maximum_count - release_count)
+        {
+            restore_interrupts(interrupt_flags);
+            return EINVAL_VALUE;
+        }
+        if (previous_count)
+            *previous_count = semaphore->count;
+        semaphore->count += release_count;
+        semaphore->signaled = semaphore->count != 0;
+        restore_interrupts(interrupt_flags);
+        return 0;
+    }
+
+    int32_t try_wait_synchronization_object(uint32_t handle)
+    {
+        if (!process_table_initialized)
+            return ESRCH_VALUE;
+        const uint64_t interrupt_flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(
+            Scheduler::current_process_id());
+        if (!process || process->state == State::Exited)
+        {
+            restore_interrupts(interrupt_flags);
+            return ESRCH_VALUE;
+        }
+        ProcessSyncObject* const object = lookup_process_object(process, handle);
+        if (!object)
+        {
+            restore_interrupts(interrupt_flags);
+            return EBADF_VALUE;
+        }
+        if (object->type == SyncObjectType::Event)
+        {
+            if (!object->signaled)
+            {
+                restore_interrupts(interrupt_flags);
+                return EVENT_WAIT_TIMEOUT;
+            }
+            if (!object->manual_reset)
+                object->signaled = false;
+            restore_interrupts(interrupt_flags);
+            return EVENT_WAIT_OBJECT_0;
+        }
+        if (object->type == SyncObjectType::Mutex)
+        {
+            const uint64_t thread_id = Scheduler::current_thread_id();
+            if (object->owner_thread_id == 0)
+            {
+                object->owner_thread_id = thread_id;
+                object->recursion_count = 1;
+                object->signaled = false;
+            }
+            else if (object->owner_thread_id == thread_id)
+            {
+                if (object->recursion_count == UINT32_MAX)
+                {
+                    restore_interrupts(interrupt_flags);
+                    return EINVAL_VALUE;
+                }
+                ++object->recursion_count;
+            }
+            else
+            {
+                restore_interrupts(interrupt_flags);
+                return EVENT_WAIT_TIMEOUT;
+            }
+            restore_interrupts(interrupt_flags);
+            return EVENT_WAIT_OBJECT_0;
+        }
+        if (object->type == SyncObjectType::Semaphore)
+        {
+            if (object->count == 0)
+            {
+                object->signaled = false;
+                restore_interrupts(interrupt_flags);
+                return EVENT_WAIT_TIMEOUT;
+            }
+            --object->count;
+            object->signaled = object->count != 0;
+            restore_interrupts(interrupt_flags);
+            return EVENT_WAIT_OBJECT_0;
+        }
+        restore_interrupts(interrupt_flags);
+        return EBADF_VALUE;
+    }
+
+    int32_t try_wait_local_event(uint32_t handle)
+    {
+        return try_wait_synchronization_object(handle);
     }
 
     bool self_test()
