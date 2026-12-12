@@ -1098,6 +1098,155 @@ static void test_low_user_large_page_split_and_isolation()
     finish_case(k);
 }
 
+static void test_low_user_hardening_tlb_reserved_and_direct_map()
+{
+    // 1. Inactive vs active CR3 INVLPG behavior when splitting/coalescing low
+    // 2 MiB leaves, plus cloning/isolation of supervisor PML4[510] & PML4[511].
+    {
+        Kernel k = boot_kernel(true);
+        const uint64_t high_pdpt = take();
+        for (uint64_t g = 0; g < 4; ++g)
+            table(high_pdpt)[g] = table(k.pdpt)[g];
+        table(k.root)[510] = high_pdpt | P | W | OWNED;
+        table(k.root)[511] = k.pdpt | P | W;
+        const std::vector<uint64_t> high_pdpt_before = snapshot(high_pdpt);
+        const uint64_t before = avail();
+
+        V::AddressSpace s{};
+        CHECK(V::create_address_space(&s));
+        const uint64_t* s_root = table(s.root_physical_address);
+        CHECK((s_root[510] & MASK) == high_pdpt);
+        CHECK(!(s_root[510] & (OWNED | US)));
+        CHECK((s_root[511] & MASK) == k.pdpt);
+        CHECK(!(s_root[511] & (OWNED | US)));
+
+        const uint64_t code = take();
+        const uint64_t data = take();
+        // Direct-map & higher-half slots cannot be mapped or queried as user pages.
+        CHECK(!V::map_user_page(&s, 0xFFFFFF0000100000ULL, code, V::USER_PAGE_READ_WRITE));
+        CHECK(!V::map_user_page(&s, 0xFFFFFFFF80100000ULL, code, V::USER_PAGE_READ_WRITE));
+        uint64_t pa = 0;
+        CHECK(!V::translate_user_in_address_space(&s, 0xFFFFFF0000100000ULL, &pa));
+        V::UserPagePermissions perms = 0;
+        CHECK(!V::user_page_permissions_in_address_space(&s, 0xFFFFFF0000100000ULL, &perms));
+
+        // Inactive CR3 map/unmap collapsing PT -> 2M and PD -> orig_pdpt0 must emit 0 invlpgs.
+        const unsigned invlpg_inactive = HT::hardware.invlpg_count;
+        CHECK(V::map_user_page(&s, 0x400000ULL, code, V::USER_PAGE_READ_EXECUTE));
+        CHECK(V::unmap_user_page(&s, 0x400000ULL));
+        CHECK(HT::hardware.invlpg_count == invlpg_inactive);
+
+        // Active CR3 map/unmap must invalidate the virtual address, never a low PA.
+        CHECK(V::map_user_page(&s, 0x400000ULL, code, V::USER_PAGE_READ_EXECUTE));
+        CHECK(V::activate_address_space(&s));
+        const unsigned invlpg_active = HT::hardware.invlpg_count;
+        CHECK(V::map_user_page(&s, 0x401000ULL, data, V::USER_PAGE_READ_WRITE));
+        CHECK(HT::hardware.invlpg_count == invlpg_active + 1 &&
+              HT::hardware.last_invlpg == 0x401000ULL);
+        CHECK(V::unmap_user_page(&s, 0x400000ULL));
+        CHECK(HT::hardware.invlpg_count == invlpg_active + 2 &&
+              HT::hardware.last_invlpg == 0x400000ULL);
+        const unsigned invlpg_before_collapse = HT::hardware.invlpg_count;
+        CHECK(V::unmap_user_page(&s, 0x401000ULL));
+        CHECK(HT::hardware.invlpg_count >= invlpg_before_collapse + 1 &&
+              HT::hardware.last_invlpg == 0x401000ULL);
+        CHECK(table(clone_root_pdpt(s))[0] == k.pdpt_before[0]);
+
+        const V::AddressSpace original_k{k.root};
+        CHECK(V::activate_address_space(&original_k));
+        CHECK(Memory::Physical::free_page(code));
+        CHECK(Memory::Physical::free_page(data));
+        CHECK(V::destroy_address_space(&s));
+        CHECK(avail() == before);
+        CHECK(unchanged(high_pdpt, high_pdpt_before));
+        CHECK(Memory::Physical::free_page(high_pdpt));
+        finish_case(k);
+    }
+
+    // 2. Direct map_user_page defense-in-depth rejects < 1 GiB reserved/MMIO/RSDP pages.
+    {
+        begin_case();
+        boot.kernel_base = 0x410000ULL;
+        boot.kernel_size = PAGE;
+        boot.framebuffer.base = 0x420000ULL;
+        boot.framebuffer.size = PAGE;
+        boot.rsdp = 0x430000ULL;
+        HeartOSMemoryMap* map = reinterpret_cast<HeartOSMemoryMap*>(
+            Memory::phys_to_ptr(MAP_ADDRESS));
+        map[0] = {7, 0, FIRST_MANAGED, 0, (0x440000ULL - FIRST_MANAGED) / PAGE, 0};
+        map[1] = {11, 0, 0x440000ULL, 0, 2, 0}; // EfiMemoryMappedIO
+        map[2] = {7, 0, 0x442000ULL, 0, (RAM_BYTES - 0x442000ULL) / PAGE, 0};
+        boot.memory_map_size = 3 * sizeof(HeartOSMemoryMap);
+        CHECK(Memory::Physical::initialize(&boot));
+
+        Kernel k = make_tables();
+        set_cpu(true, 0x500);
+        HT::hardware.cr3 = k.root;
+        CHECK(V::initialize());
+
+        V::AddressSpace s{};
+        CHECK(V::create_address_space(&s));
+        const uint64_t frame = take();
+        const uint64_t before = avail();
+        const std::vector<uint64_t> pdpt_before = snapshot(clone_root_pdpt(s));
+        CHECK(!V::map_user_page(&s, 0x410000ULL, frame, V::USER_PAGE_READ_WRITE));
+        CHECK(!V::map_user_page(&s, 0x420000ULL, frame, V::USER_PAGE_READ_WRITE));
+        CHECK(!V::map_user_page(&s, 0x430000ULL, frame, V::USER_PAGE_READ_WRITE));
+        CHECK(!V::map_user_page(&s, 0x440000ULL, frame, V::USER_PAGE_READ_WRITE));
+        CHECK(avail() == before);
+        CHECK(unchanged(clone_root_pdpt(s), pdpt_before));
+
+        CHECK(Memory::Physical::free_page(frame));
+        CHECK(V::destroy_address_space(&s));
+        CHECK(unchanged(k.pdpt, k.pdpt_before));
+        CHECK(unchanged(k.pd0, k.pd0_before));
+        CHECK(unchanged(k.pd5, k.pd5_before));
+        CHECK(Memory::Physical::free_page(k.root));
+        CHECK(Memory::Physical::free_page(k.pdpt));
+        CHECK(Memory::Physical::free_page(k.pd0));
+        CHECK(Memory::Physical::free_page(k.pd5));
+        CHECK(avail() == TOTAL_PAGES - 4);
+    }
+
+    // 3. Splitting & coalescing when firmware maps [0, 1 GiB) as a 1 GiB leaf.
+    {
+        begin_case();
+        const uint64_t root = take();
+        const uint64_t pdpt = take();
+        table(root)[0] = pdpt | P | W;
+        table(pdpt)[0] = 0x0ULL | P | W | PS; // 1 GiB leaf at pdpt[0]
+        const std::vector<uint64_t> pdpt_before = snapshot(pdpt);
+
+        set_cpu(true, 0x500);
+        HT::hardware.cr3 = root;
+        CHECK(V::initialize());
+
+        V::AddressSpace s{};
+        CHECK(V::create_address_space(&s));
+        const uint64_t code = take();
+        const uint64_t before = avail();
+
+        CHECK(V::map_user_page(&s, 0x400000ULL, code, V::USER_PAGE_READ_EXECUTE));
+        CHECK(avail() == before - 2); // cloned pd + split pt for 2 MiB block
+        uint64_t pa = 0;
+        CHECK(V::translate_user_in_address_space(&s, 0x400000ULL, &pa) && pa == code);
+        CHECK(!V::translate_user_in_address_space(&s, 0x401000ULL, &pa));
+        CHECK(V::translate_in_address_space(&s, 0x401000ULL, &pa) && pa == 0x401000ULL);
+        CHECK(V::translate_in_address_space(&s, 0x10000ULL, &pa) && pa == 0x10000ULL);
+
+        CHECK(V::unmap_user_page(&s, 0x400000ULL));
+        CHECK(avail() == before);
+        CHECK(table(clone_root_pdpt(s))[0] == pdpt_before[0]);
+
+        CHECK(V::destroy_address_space(&s));
+        CHECK(Memory::Physical::free_page(code));
+        CHECK(unchanged(pdpt, pdpt_before));
+        CHECK(Memory::Physical::free_page(root));
+        CHECK(Memory::Physical::free_page(pdpt));
+        CHECK(avail() == TOTAL_PAGES);
+    }
+}
+
 static void test_real_self_tests_on_simulated_ram()
 {
     // The kernel's own boot self-tests run against the simulated root. The
@@ -1132,6 +1281,7 @@ int main()
     test_user_mapping_requires_nx();
     test_allocation_exhaustion_and_rollback();
     test_low_user_large_page_split_and_isolation();
+    test_low_user_hardening_tlb_reserved_and_direct_map();
     test_real_self_tests_on_simulated_ram();
 
     Memory::host_phys_base = nullptr;

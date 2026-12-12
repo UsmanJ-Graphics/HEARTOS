@@ -398,6 +398,73 @@ static void test_reserved_ranges_and_descriptor_edge_cases()
     CHECK(Memory::host_irq_depth == 0);
 }
 
+static void test_low_user_range_and_overlapping_non_conventional()
+{
+    build_boot_info(false);
+    boot.kernel_base = 0x200000ULL;
+    boot.kernel_size = 0x20000ULL;
+    boot.framebuffer.base = 0x430000ULL;
+    boot.framebuffer.size = PAGE;
+    boot.rsdp = 0x440000ULL;
+
+    // Firmware bug / overlap case: a large EfiConventionalMemory descriptor
+    // covers [0x400000, 0x500000), while smaller reserved & MMIO descriptors
+    // overlap subranges inside it. Non-conventional must win cleanly.
+    const HeartOSMemoryMap overlap_map[] = {
+        {7, 0, FIRST_MANAGED, 0, (0x600000ULL - FIRST_MANAGED) / PAGE, 0},
+        {0, 0, 0x410000ULL,   0, 4, 0},   // EfiReservedMemoryType
+        {11, 0, 0x420000ULL,  0, 2, 0},   // EfiMemoryMappedIO
+    };
+    install_map(overlap_map, sizeof(overlap_map) / sizeof(overlap_map[0]));
+    CHECK(Memory::Physical::initialize(&boot));
+
+    const uint64_t expected_pages =
+        (0x600000ULL - FIRST_MANAGED) / PAGE - (0x20000ULL / PAGE) - 4 - 2 - 1;
+    CHECK(Memory::Physical::total_pages() == expected_pages);
+    CHECK(Memory::Physical::available_pages() == expected_pages);
+
+    // Overlapped non-conventional pages must never be handed out or accepted on free.
+    CHECK(!Memory::Physical::free_page(0x410000ULL));
+    CHECK(!Memory::Physical::free_page(0x413000ULL));
+    CHECK(!Memory::Physical::free_page(0x420000ULL));
+    CHECK(!Memory::Physical::free_page(0x430000ULL));
+    CHECK(Memory::Physical::available_pages() == expected_pages);
+
+    std::vector<uint64_t> pages;
+    CHECK(alloc_all(pages) == expected_pages);
+    for (uint64_t p : pages)
+    {
+        CHECK(!range_overlaps(p, 0x410000ULL, 4 * PAGE));
+        CHECK(!range_overlaps(p, 0x420000ULL, 2 * PAGE));
+        CHECK(!range_overlaps(p, boot.framebuffer.base, boot.framebuffer.size));
+        CHECK(!range_overlaps(p, boot.kernel_base, boot.kernel_size));
+    }
+    for (uint64_t p : pages)
+        CHECK(Memory::Physical::free_page(p));
+
+    // Low-user placement validation & reserved-range detection.
+    CHECK(Memory::Physical::is_low_user_range_safe(0x400000ULL, 0x10000ULL));
+    CHECK(!Memory::Physical::is_low_user_range_reserved(0x400000ULL, 0x10000ULL));
+    CHECK(!Memory::Physical::is_low_user_range_safe(0x400000ULL, 0x11000ULL));
+    CHECK(Memory::Physical::is_low_user_range_reserved(0x400000ULL, 0x11000ULL));
+    CHECK(!Memory::Physical::is_low_user_range_safe(0x420000ULL, PAGE));
+    CHECK(Memory::Physical::is_low_user_range_reserved(0x420000ULL, PAGE));
+    CHECK(!Memory::Physical::is_low_user_range_safe(0x430000ULL, PAGE));
+    CHECK(Memory::Physical::is_low_user_range_reserved(0x430000ULL, PAGE));
+    CHECK(!Memory::Physical::is_low_user_range_safe(0x440000ULL, PAGE));
+    CHECK(Memory::Physical::is_low_user_range_reserved(0x440000ULL, PAGE));
+    CHECK(!Memory::Physical::is_low_user_range_safe(0x3FF000ULL, 2 * PAGE));
+    CHECK(Memory::Physical::is_low_user_range_reserved(0x3FF000ULL, 2 * PAGE));
+    CHECK(!Memory::Physical::is_low_user_range_safe(0x40000000ULL, PAGE));
+    CHECK(Memory::Physical::is_low_user_range_reserved(0x40000000ULL, PAGE));
+
+    build_boot_info(true);
+    CHECK(Memory::Physical::initialize(&boot));
+    CHECK(Memory::Physical::total_pages() == EXPECTED_TOTAL);
+    CHECK(Memory::Physical::available_pages() == EXPECTED_TOTAL);
+    CHECK(Memory::host_irq_depth == 0);
+}
+
 static void test_heap_basics_and_invalid_frees()
 {
     CHECK(Memory::Heap::initialize());
@@ -592,6 +659,7 @@ int main()
     test_physical_random_stress();
     test_physical_calls_are_guarded();
     test_reserved_ranges_and_descriptor_edge_cases();
+    test_low_user_range_and_overlapping_non_conventional();
     test_heap_basics_and_invalid_frees();
     test_heap_coalescing();
     test_heap_random_stress_with_pattern_checks();

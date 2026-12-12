@@ -221,29 +221,39 @@ added noncontiguous page-safe bounds checking via `PE64::FileView` so
 temporary file storage is freed before ring-3 entry and rolled back on every
 error path.
 
-The `< 4 GiB` (`0x400000`) PE32+ increment adds supervisor-only high physical
+The `< 4 GiB` (`0x400000`) PE32+ increment and its isolation audit add supervisor-only high physical
 direct-map access via `PML4[510]` (`PHYS_DIRECT_MAP_BASE =
-0xFFFFFF0000000000ULL`), `Memory::Physical::is_low_user_range_safe` (enforcing
+0xFFFFFF0000000000ULL`, with rollback if `Virtual::initialize()` direct-map
+self-translation fails), `Memory::Physical::is_low_user_range_safe` (enforcing
 the `[0, 0x400000)` guard, `EfiConventionalMemory`, and zero overlap with
-kernel, boot stack, boot info, memory map, RSDP, or framebuffer), and private
-`pdpt[0]` cloning with `2 MiB` large-page splitting/reclaim in
-`Memory::Virtual` so shared kernel tables and non-user sibling pages stay
-supervisor-only. `PE64::inspect`, `apply_relocations`, and `PE64::launch` now
-accept `[0x400000, 0x40000000)` alongside `[0x100000000, 0x8000000000)` and
-refuse to relocate images lacking valid `DIR64` `.reloc` entries. Boot
-self-tests in `kernel/process/process.cpp` and `kernel/core/kernel_main.cpp`
-now also exercise low-address (`0x400000`) ring-3 execution/syscall exit,
-ring-3 protected-memory read fault isolation at `RIP ~ 0x400000` (reading
-`0x100000` kernel memory and `0x401000` split-sibling supervisor memory), and
-launching a non-relocatable `0x400000` PE32+ disk fixture (`LOWBASE.EXE` via
-`scripts/build_lowbase_pe64.py` on `prepare-ahci-launcher-disk`). Host tests
-(`virtual_memory_host_test`, `pe64_host_test`, `pe_loader_host_test`,
+kernel, boot stack, boot info, memory map, RSDP, framebuffer, or overlapping
+non-conventional UEFI descriptors), `Memory::Physical::is_low_user_range_reserved`
+enforced inside `Virtual::map_user_page` for `< 1 GiB`, private `pdpt[0]` cloning
+with `2 MiB`/`1 GiB` large-page splitting/reclaim and active-CR3
+`invlpg(virtual_address)` invalidation in `Memory::Virtual`, and capped low-window
+placement search (`MAX_LOW_WINDOW_CANDIDATES = 64`) in `pe_loader.cpp` so
+relocatable images fall back to `>= 4 GiB` past `>8 MiB` low reserved holes.
+`PE64::inspect`, `apply_relocations`, and `PE64::launch` accept `[0x400000,
+0x40000000)` alongside `[0x100000000, 0x8000000000)` and refuse to relocate
+images lacking valid `DIR64` `.reloc` entries. Boot self-tests in
+`kernel/process/process.cpp` and `kernel/core/kernel_main.cpp` exercise
+low-address (`0x400000`) ring-3 execution/syscall exit, ring-3 protected-memory
+read fault isolation at `RIP ~ 0x400000` (reading `0x100000` kernel memory,
+`0x401000` split-sibling supervisor memory, and `0xFFFFFF0000100000`
+`PML4[510]` direct-map memory), and launching a non-relocatable `0x400000` PE32+
+disk fixture (`LOWBASE.EXE` via `scripts/build_lowbase_pe64.py` on
+`prepare-ahci-launcher-disk`). Host tests (`memory_host_test`,
+`virtual_memory_host_test`, `pe64_host_test`, `pe_loader_host_test`,
 `elf64_disk_host_test`) verify noncontiguous >256 KiB / 17-section loading,
-non-relocatable `0x400000` placement, collision rejection, large-page splitting,
-and OOM/I/O-error reclamation on simulated RAM, while real QEMU execution is
-still required on a Linux/QEMU host and `baap programming.exe` / general Windows
-applications remain blocked (`145` imports above the `64`-import limit, missing
-DLL loading, and unsupported CRT/threads/TLS/SEH/runtime features).
+non-relocatable `0x400000` placement, overlapping non-conventional descriptor
+rejection, `PML4[510]`/`PML4[511]` isolation, active-only `invlpg` on `2 MiB`
+coalescing, `1 GiB` leaf split/coalesce, `>8 MiB` low-hole fallback, and
+OOM/I/O-error reclamation on simulated RAM (single-CPU scope; IRQ-save
+spinlocks do not establish SMP safety without AP startup and TLB shootdown).
+Real QEMU execution is still required on a Linux/QEMU host, and `baap
+programming.exe` / general Windows applications remain blocked (`145` imports
+above the `64`-import limit, missing DLL loading, and unsupported
+CRT/threads/TLS/SEH/runtime features).
 
 ## Progress estimate
 

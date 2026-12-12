@@ -138,6 +138,11 @@ namespace
         0x48, 0x8B, 0x00,                         /* mov rax, [rax] (#PF on supervisor 4K split sibling) */
         0x0F, 0x0B
     };
+    const uint8_t user_fault_direct_map_read_code[] = {
+        0x48, 0xB8, 0x00, 0x00, 0x10, 0x00, 0x00, 0xFF, 0xFF, 0xFF, /* mov rax, 0xFFFFFF0000100000 */
+        0x48, 0x8B, 0x00,                                           /* mov rax, [rax] (#PF on PML4[510] direct map) */
+        0x0F, 0x0B
+    };
     constexpr size_t USER_IPC_TARGET_OFFSET = 45;
     constexpr size_t USER_IPC_PEER_TARGET_OFFSET = 12;
     const uint8_t user_ipc_sender_code[] = {
@@ -903,6 +908,12 @@ namespace
                 low_code_va, low_code_va + 0x2000ULL,
                 user_fault_low_sibling_read_code,
                 sizeof(user_fault_low_sibling_read_code), nullptr, 0,
+                Process::UserProcessKind::FaultSelfTest,
+                Process::USER_FAULT_EXIT_CODE) &&
+            run_user_code_case_at(
+                low_code_va, low_code_va + 0x2000ULL,
+                user_fault_direct_map_read_code,
+                sizeof(user_fault_direct_map_read_code), nullptr, 0,
                 Process::UserProcessKind::FaultSelfTest,
                 Process::USER_FAULT_EXIT_CODE);
     }

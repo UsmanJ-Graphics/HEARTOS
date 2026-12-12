@@ -17,6 +17,11 @@ namespace Memory
         uint64_t available_pages();
         uint64_t total_pages();
         /* True when [virtual_base, virtual_base + size) is inside the
+           bounded low-user window [4 MiB, 1 GiB) and every page overlaps a
+           reserved range (kernel, stack, framebuffer, memory map, boot info,
+           RSDP, or non-conventional EFI memory descriptor). */
+        bool is_low_user_range_reserved(uint64_t virtual_base, uint64_t size);
+        /* True when [virtual_base, virtual_base + size) is inside the
            bounded low-user window [4 MiB, 1 GiB) and every page maps clean
            EFI_CONVENTIONAL_MEMORY disjoint from kernel/boot/firmware ranges. */
         bool is_low_user_range_safe(uint64_t virtual_base, uint64_t size);

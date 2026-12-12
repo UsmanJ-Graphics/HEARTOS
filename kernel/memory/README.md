@@ -26,7 +26,14 @@ reclaimed. To prevent low `0x400000` user mappings from shadowing kernel
 physical dereferences when a child CR3 is active, `Virtual::initialize()`
 installs a supervisor-only 4 GiB direct-map alias at `PML4[510]`
 (`PHYS_DIRECT_MAP_BASE = 0xFFFFFF0000000000ULL`), which `Memory::phys_to_ptr`
-uses for physical access while leaving kernel mappings supervisor-only. User mappings carry the x86 user
+uses for physical access while leaving kernel mappings supervisor-only (rolling
+back `PML4[510]` if direct-map self-verification fails). `Physical::initialize()`
+and `is_low_user_range_safe` reject any page overlapped by a non-conventional UEFI
+descriptor even when an `EfiConventionalMemory` entry also covers it,
+`Virtual::map_user_page` independently enforces `is_low_user_range_reserved` on
+`< 1 GiB` mappings, and `unmap_user_page` invalidates the target `virtual_address`
+only when the edited address space is active (including when split `4 KiB`/`2 MiB`
+subtrees collapse back to the shared leaf). User mappings carry the x86 user
 permission bit while shared kernel mappings remain supervisor-only. User-page
 permissions enforce read/write/execute policy with x86 NX. Initialization
 checks CPUID extended leaf `0x80000001`, EDX bit 20, then sets EFER.NXE only
@@ -122,7 +129,12 @@ The test exercises the real `initialize`, `map_page`, `unmap_page`,
   unknown permission sets, and `user_range_writable` across page boundaries;
 - allocation exhaustion with rollback at each table level for `map_page`,
   `create_address_space`, and `map_user_page`, plus return of the simulated
-  active root and the physical-page count to their starting values.
+  active root and the physical-page count to their starting values;
+- low-user `[0x400000, 0x40000000)` hardening: overlapping non-conventional
+  UEFI descriptor rejection, direct `map_user_page` refusal over kernel,
+  framebuffer, RSDP, and MMIO ranges, supervisor-only `PML4[510]`/`PML4[511]`
+  cloning and `destroy_address_space` preservation, active-only `invlpg` on
+  `2 MiB` leaf re-coalescing, and `1 GiB` `pdpt[0]` large-page split/coalesce.
 
 `copy_to_user` and `copy_from_user` are not exercised on success because they
 dereference user virtual addresses. The host test calls them only on paths that

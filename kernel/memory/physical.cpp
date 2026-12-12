@@ -103,7 +103,45 @@ namespace
                page_address + Memory::Physical::PAGE_SIZE <= end;
     }
 
+    static bool descriptor_overlaps_page(
+        const HeartOSMemoryMap* descriptor,
+        uint64_t page_address)
+    {
+        if (descriptor->number_of_pages == 0)
+            return false;
+        uint64_t start = 0;
+        uint64_t end = 0;
+        if (!descriptor_bounds(descriptor, &start, &end))
+            return true;
+        return start < page_address + Memory::Physical::PAGE_SIZE &&
+               page_address < end;
+    }
+
     static bool is_conventional_page(uint64_t page_address)
+    {
+        const HeartOSBootInfo* boot = active_boot_info;
+        const uint64_t descriptor_size = boot->memory_map_descriptor_size;
+        bool found_conventional = false;
+
+        for (uint64_t offset = 0; offset < boot->memory_map_size;
+             offset += descriptor_size)
+        {
+            const HeartOSMemoryMap* const descriptor =
+                descriptor_at(boot, offset);
+            if (descriptor->type == EFI_CONVENTIONAL_MEMORY)
+            {
+                if (descriptor_contains_page(descriptor, page_address))
+                    found_conventional = true;
+            }
+            else if (descriptor_overlaps_page(descriptor, page_address))
+            {
+                return false;
+            }
+        }
+        return found_conventional;
+    }
+
+    static bool overlaps_non_conventional_descriptor(uint64_t page_address)
     {
         const HeartOSBootInfo* boot = active_boot_info;
         const uint64_t descriptor_size = boot->memory_map_descriptor_size;
@@ -111,8 +149,13 @@ namespace
         for (uint64_t offset = 0; offset < boot->memory_map_size;
              offset += descriptor_size)
         {
-            if (descriptor_contains_page(descriptor_at(boot, offset), page_address))
+            const HeartOSMemoryMap* const descriptor =
+                descriptor_at(boot, offset);
+            if (descriptor->type != EFI_CONVENTIONAL_MEMORY &&
+                descriptor_overlaps_page(descriptor, page_address))
+            {
                 return true;
+            }
         }
         return false;
     }
@@ -232,7 +275,8 @@ namespace Memory
                      address < region_end;
                      address += PAGE_SIZE)
                 {
-                    if (is_reserved(address))
+                    if (is_reserved(address) ||
+                        overlaps_non_conventional_descriptor(address))
                         continue;
 
                     const uint32_t frame = static_cast<uint32_t>(address / PAGE_SIZE);
@@ -325,6 +369,37 @@ namespace Memory
             return allocator_initialized ? managed_page_count : 0;
         }
 
+        bool is_low_user_range_reserved(uint64_t virtual_base, uint64_t size)
+        {
+            constexpr uint64_t LOW_USER_MIN = 0x400000ULL;
+            constexpr uint64_t LOW_USER_LIMIT = 0x40000000ULL;
+            IrqSpinLockGuard lock_guard(allocator_lock);
+            if (!allocator_initialized || !active_boot_info ||
+                virtual_base < LOW_USER_MIN ||
+                virtual_base >= LOW_USER_LIMIT ||
+                size == 0 ||
+                size > LOW_USER_LIMIT - virtual_base ||
+                (virtual_base & (PAGE_SIZE - 1)) != 0 ||
+                (size & (PAGE_SIZE - 1)) != 0)
+            {
+                return true;
+            }
+
+            const HeartOSBootInfo* const boot = active_boot_info;
+            const uint64_t range_end = virtual_base + size;
+            for (uint64_t page = virtual_base; page < range_end;
+                 page += PAGE_SIZE)
+            {
+                if (is_reserved(page) ||
+                    (boot->rsdp != 0 && overlaps(page, boot->rsdp, PAGE_SIZE)) ||
+                    overlaps_non_conventional_descriptor(page))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         bool is_low_user_range_safe(uint64_t virtual_base, uint64_t size)
         {
             constexpr uint64_t LOW_USER_MIN = 0x400000ULL;
@@ -347,7 +422,7 @@ namespace Memory
                  page += PAGE_SIZE)
             {
                 if (is_reserved(page) ||
-                    overlaps(page, boot->rsdp, PAGE_SIZE) ||
+                    (boot->rsdp != 0 && overlaps(page, boot->rsdp, PAGE_SIZE)) ||
                     !is_conventional_page(page))
                 {
                     return false;

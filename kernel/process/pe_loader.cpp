@@ -385,9 +385,12 @@ namespace
         if (candidate_stride < span)
             return false;
 
+        constexpr size_t MAX_LOW_WINDOW_CANDIDATES =
+            PE_MAX_BASE_CANDIDATES / 2;
         const bool has_relocations =
             plan.relocation_size != 0 && plan.relocation_count != 0;
         uint64_t candidate = plan.preferred_base;
+        size_t low_attempts = 0;
         for (size_t index = 0; index < PE_MAX_BASE_CANDIDATES; ++index)
         {
             uint64_t candidate_end = 0;
@@ -419,7 +422,9 @@ namespace
 
             if (candidate < Process::PE64::LOW_USER_MAX_ADDRESS)
             {
-                if (candidate >= Process::PE64::LOW_USER_MAX_ADDRESS -
+                ++low_attempts;
+                if (low_attempts >= MAX_LOW_WINDOW_CANDIDATES ||
+                    candidate >= Process::PE64::LOW_USER_MAX_ADDRESS -
                                      candidate_stride)
                 {
                     candidate = Process::PE64::HIGH_USER_MIN_ADDRESS;

@@ -380,14 +380,17 @@ namespace
     }
 
     static bool release_owned_empty_table(volatile uint64_t* parent_entry,
-                                          volatile uint64_t* child)
+                                          volatile uint64_t* child,
+                                          uint64_t virtual_address,
+                                          bool active_space)
     {
         const uint64_t entry = *parent_entry;
         if (!(entry & OWNED_TABLE) || !table_is_empty(child))
             return true;
 
         *parent_entry = 0;
-        invalidate(Memory::ptr_to_phys(const_cast<uint64_t*>(child)));
+        if (active_space)
+            invalidate(virtual_address);
         if (Memory::Physical::free_page(entry & ADDRESS_MASK))
             return true;
 
@@ -486,6 +489,8 @@ namespace Memory
                 }
             }
 
+            const uint64_t saved_direct_entry =
+                pml4[PHYS_DIRECT_MAP_PML4_INDEX];
             pml4[PHYS_DIRECT_MAP_PML4_INDEX] =
                 high_pdpt_phys | PRESENT | WRITABLE;
             hw_write_cr3(root);
@@ -495,6 +500,8 @@ namespace Memory
                            &direct_translated) ||
                 direct_translated != 0x10000)
             {
+                pml4[PHYS_DIRECT_MAP_PML4_INDEX] = saved_direct_entry;
+                hw_write_cr3(root);
                 paging_initialized = false;
                 root_table_address = 0;
                 return false;
@@ -625,11 +632,15 @@ namespace Memory
             *pt_entry = 0;
             invalidate(virtual_address);
 
-            const bool pt_released = release_owned_empty_table(pd_entry, pt);
+            const bool active_kernel_root = current_cr3() == root_table_address;
+            const bool pt_released = release_owned_empty_table(
+                pd_entry, pt, virtual_address, active_kernel_root);
             const bool pd_released = pt_released &&
-                release_owned_empty_table(pdpt_entry, pd);
+                release_owned_empty_table(pdpt_entry, pd, virtual_address,
+                                          active_kernel_root);
             const bool pdpt_released = pd_released &&
-                release_owned_empty_table(pml4_entry, pdpt);
+                release_owned_empty_table(pml4_entry, pdpt, virtual_address,
+                                          active_kernel_root);
             return pt_released && pd_released && pdpt_released;
         }
 
@@ -909,6 +920,11 @@ namespace Memory
 
             if (pdpt_index == 0)
             {
+                if (Memory::Physical::is_low_user_range_reserved(
+                        virtual_address, PAGE_SIZE))
+                {
+                    return false;
+                }
                 const uint64_t saved_pdpt0 = pdpt[0];
                 uint64_t created_pd = 0;
                 bool cloned_pd = false;
@@ -1126,6 +1142,8 @@ namespace Memory
             {
                 if (!(*pdpt_entry & OWNED_TABLE) || !(*pd_entry & OWNED_TABLE))
                     return false;
+                const bool active_space =
+                    current_cr3() == address_space->root_physical_address;
 
                 volatile uint64_t* const kernel_root =
                     table_at(root_table_address);
@@ -1162,7 +1180,7 @@ namespace Memory
                         (base_2m +
                          static_cast<uint64_t>(pt_index) * PAGE_SIZE) |
                         PRESENT | (orig_pde & (WRITABLE | NO_EXECUTE));
-                    if (current_cr3() == address_space->root_physical_address)
+                    if (active_space)
                         invalidate(virtual_address);
 
                     bool any_user_pte = false;
@@ -1179,8 +1197,8 @@ namespace Memory
                     {
                         const uint64_t saved_pde = *pd_entry;
                         *pd_entry = orig_pde;
-                        invalidate(Memory::ptr_to_phys(
-                            const_cast<uint64_t*>(pt)));
+                        if (active_space)
+                            invalidate(virtual_address);
                         if (!Memory::Physical::free_page(
                                 saved_pde & ADDRESS_MASK))
                         {
@@ -1192,9 +1210,11 @@ namespace Memory
                 else
                 {
                     *pt_entry = 0;
-                    if (current_cr3() == address_space->root_physical_address)
+                    if (active_space)
                         invalidate(virtual_address);
-                    if (!release_owned_empty_table(pd_entry, pt))
+                    if (!release_owned_empty_table(pd_entry, pt,
+                                                   virtual_address,
+                                                   active_space))
                         return false;
                 }
 
@@ -1213,8 +1233,8 @@ namespace Memory
                     {
                         const uint64_t saved_pdpt0 = *pdpt_entry;
                         *pdpt_entry = orig_pdpt0;
-                        invalidate(Memory::ptr_to_phys(
-                            const_cast<uint64_t*>(pd)));
+                        if (active_space)
+                            invalidate(virtual_address);
                         if (!Memory::Physical::free_page(
                                 saved_pdpt0 & ADDRESS_MASK))
                         {
@@ -1222,7 +1242,9 @@ namespace Memory
                             return false;
                         }
                     }
-                    else if (!release_owned_empty_table(pdpt_entry, pd))
+                    else if (!release_owned_empty_table(pdpt_entry, pd,
+                                                        virtual_address,
+                                                        active_space))
                     {
                         return false;
                     }
@@ -1230,13 +1252,17 @@ namespace Memory
                 return true;
             }
 
+            const bool active_space =
+                current_cr3() == address_space->root_physical_address;
             *pt_entry = 0;
-            if (current_cr3() == address_space->root_physical_address)
+            if (active_space)
                 invalidate(virtual_address);
 
-            const bool pt_released = release_owned_empty_table(pd_entry, pt);
+            const bool pt_released = release_owned_empty_table(
+                pd_entry, pt, virtual_address, active_space);
             const bool pd_released = pt_released &&
-                release_owned_empty_table(pdpt_entry, pd);
+                release_owned_empty_table(pdpt_entry, pd, virtual_address,
+                                          active_space);
             return pt_released && pd_released;
         }
 

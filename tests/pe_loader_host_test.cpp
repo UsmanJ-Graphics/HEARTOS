@@ -634,6 +634,32 @@ int main()
         CHECK(avail() == free_res);
     }
 
+    // 11. A >8 MiB reserved hole at 0x400000 rejects non-relocatable 0x400000
+    // PE cleanly and rebases relocatable 0x400000 PE to >= 4 GiB instead of
+    // exhausting all candidates inside the low window.
+    {
+        BootOptions large_low_hole{};
+        large_low_hole.kernel_base = 0x100000ULL;
+        large_low_hole.kernel_size = 0xB00000ULL; // [0x100000, 0xC00000) covers 8 MiB at 0x400000
+        init_kernel_vm(large_low_hole);
+        VFS::set_read_only_file_streamer(test_file_streamer);
+        const uint64_t free_now = avail();
+
+        CHECK(!Process::PE64::launch("/LOWBASE_NORELOC.EXE", "", &exit_code));
+        CHECK(avail() == free_now);
+
+        g_child = {};
+        g_child.pre_launch_free = free_now;
+        g_child.image_pages = 3;
+        g_child.min_used_pages = 9;
+        g_child.max_used_pages = 20;
+        g_child.check_low_guard = true;
+        CHECK(Process::PE64::launch("/LOWBASE_RELOC.EXE", "", &exit_code));
+        CHECK(g_child.entry == 0x100001000ULL);
+        CHECK(g_child.verified_child);
+        CHECK(avail() == free_now);
+    }
+
     (void)kt;
     Memory::host_phys_base = nullptr;
 

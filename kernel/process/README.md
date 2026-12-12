@@ -108,9 +108,10 @@ framebuffer, or non-conventional memory collision, or `[0x100000000,
 `< 0x400000` and `[0x40000000, 0x100000000)` closed to ring 3), builds a
 Windows-style entry stack, and waits for process exit. Non-relocatable images
 (such as `0x400000` binaries without valid `.reloc` DIR64 fixups) run only at
-their preferred base when safe and free; relocatable images can use a bounded
-search for a free 64 KiB-aligned placement, jumping from the top of the safe
-low window to `>= 4 GiB`. Instead of pinning a multi-megabyte static PE
+their preferred base when safe and free; relocatable images try at most 64
+64 KiB-aligned candidates inside the safe low window before falling back to
+`>= 4 GiB`, so a large reserved hole cannot exhaust the search inside `< 1 GiB`.
+Instead of pinning a multi-megabyte static PE
 buffer in kernel `.bss`, `PE64::launch` streams disk-backed PE files via
 `VFS::load_file_stream` / `FAT32::stream_file_result` into transient 4 KiB
 physical pages up to a 4 MiB cap (`PE_MAX_FILE_SIZE`, 1024 pages, preserving a
@@ -121,12 +122,13 @@ inspection, mapping, or launch failure. The RAM VFS's own cached files remain
 limited to 4096 bytes. Host tests (`make test-pe64`, `make test-pe-loader`,
 `make test-virtual-memory`, `make test-elf64-disk`) cover noncontiguous
 `>256 KiB` / 17-section PE loading, non-relocatable `0x400000` image placement,
-low-window collision rejection, `2 MiB` large-page splitting, and rollback on
-simulated RAM; `scripts/build_lowbase_pe64.py` stages a non-relocatable
-`0x400000` `LOWBASE.EXE` fixture on `prepare-ahci-launcher-disk`, and boot
-self-tests in `process.cpp` / `kernel_main.cpp` exercise low-address (`0x400000`)
-ring-3 execution, protected kernel/sibling read `#PF` termination at `RIP ~
-0x400000`, and `/LOWBASE.EXE` launch during UEFI QEMU boot. Real OVMF
+low-window collision and `>8 MiB` reserved-hole fallback, `2 MiB`/`1 GiB`
+large-page splitting, and rollback on simulated RAM; `scripts/build_lowbase_pe64.py`
+stages a non-relocatable `0x400000` `LOWBASE.EXE` fixture on
+`prepare-ahci-launcher-disk`, and boot self-tests in `process.cpp` /
+`kernel_main.cpp` exercise low-address (`0x400000`) ring-3 execution,
+protected kernel, split-sibling, and `PML4[510]` direct-map read `#PF`
+termination at `RIP ~ 0x400000`, and `/LOWBASE.EXE` launch during UEFI QEMU boot. Real OVMF
 paging, ring-3 privilege separation, and AHCI hardware reads still require UEFI
 QEMU execution, and larger targets such as `baap programming.exe` or general
 desktop Windows applications remain blocked by 145 imports (`> 64`), missing
