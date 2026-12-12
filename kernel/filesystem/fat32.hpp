@@ -6,6 +6,8 @@
 namespace FAT32
 {
     constexpr size_t MAX_WRITE_SIZE = 4096;
+    using FileChunkSink = bool (*)(size_t offset, const uint8_t* data,
+                                   size_t length, void* context);
     using SectorReader = bool (*)(uint64_t lba, uint8_t* destination);
     using SectorWriter = bool (*)(uint64_t lba, const uint8_t* source);
     using SectorFlusher = bool (*)();
@@ -58,6 +60,11 @@ namespace FAT32
     FileReadResult read_file_result(
         SectorReader read_sector, const Volume* volume, const char* path,
         uint8_t* destination, size_t destination_capacity, size_t* bytes_read);
+    /* Streams a case-insensitive FAT32 file sector-by-sector up to max_bytes. */
+    FileReadResult stream_file_result(
+        SectorReader read_sector, const Volume* volume, const char* path,
+        size_t max_bytes, FileChunkSink sink, void* context,
+        size_t* bytes_read);
 
     /* Lists one directory; valid ASCII LFNs are preferred over 8.3 aliases. */
     bool list_directory(SectorReader read_sector, const Volume* volume,

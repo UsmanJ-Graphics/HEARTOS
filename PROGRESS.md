@@ -212,6 +212,20 @@ user supplied a subsequent QEMU UEFI boot log with zero boot errors/warnings
 and `hrun memtest.exe marker-123` exiting 0. This verifies boot and the default
 fixture path; the exhaustive per-stub ABI checks remain host/Unicorn coverage.
 
+Stage 1 PE32+ loader capacity work replaced the 256 KiB static `.bss`
+`pe_file_buffer` in `kernel/process/pe_loader.cpp` with streamed sector reads
+(`VFS::load_file_stream` / `FAT32::stream_file_result`) backed by transient
+4 KiB physical pages up to a bounded 4 MiB limit (1024 pages, retaining a
+64-page free-memory reserve), raised `PE64::MAX_SECTIONS` from 16 to 32, and
+added noncontiguous page-safe bounds checking via `PE64::FileView` so
+temporary file storage is freed before ring-3 entry and rolled back on every
+error path. Host tests (`test-pe64`, `test-pe-loader`, `test-elf64-disk`)
+verify >256 KiB / 17-section PE parsing, streaming, and OOM/I/O-error page
+reclamation against simulated RAM, while `baap programming.exe` and general
+Windows applications remain unsupported (`0x400000` low base without `.reloc`,
+145 imports above the 64-import limit, threads/TLS/SEH/runtime gaps) and
+real hardware behavior still requires a rebuilt UEFI QEMU boot.
+
 ## Progress estimate
 
 - **Full HeartOS vision: about 28%.** This is a scope-weighted estimate, not a

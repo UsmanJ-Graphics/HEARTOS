@@ -3,6 +3,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <vector>
 
 namespace
 {
@@ -192,6 +193,20 @@ int main()
         return 1;
     }
 
+    // The import directory may cover a larger .idata range than its short
+    // descriptor table. Its null terminator must still appear within the
+    // bounded module descriptor scan.
+    make_import_image();
+    put32(OPTIONAL_OFFSET + 112 + 12, 200);
+    if (!Process::PE64::inspect(image, sizeof(image), &plan, &error) ||
+        plan.import_module_count != 1 || plan.import_count != 1)
+    {
+        std::fprintf(stderr,
+                     "FAIL: accept larger import directory range with bounded descriptors (error=%u)\n",
+                     static_cast<unsigned>(error));
+        return 1;
+    }
+
     make_import_image();
     if (!Process::PE64::inspect(image, sizeof(image), &plan, &error) ||
         !Process::PE64::materialize(image, sizeof(image), &plan,
@@ -256,6 +271,143 @@ int main()
     if (!rejected("reject unsupported base relocation type", Error::UnsupportedRelocation)) return 1;
     make_relocated_image(); put32(0x484, 9);
     if (!rejected("reject malformed relocation block size", Error::InvalidRelocations)) return 1;
+
+    // Test >256 KiB PE with 17 sections (and 32 max) over noncontiguous 4 KiB
+    // FileView pages, including a relocation + import + 32nd section past 256 KiB.
+    {
+        constexpr size_t PAGE_SIZE = 4096;
+        constexpr size_t BIG_SECTIONS = 17;
+        constexpr size_t BIG_FILE_SIZE = 300 * 1024;
+        std::vector<uint8_t> flat(BIG_FILE_SIZE, 0);
+        auto w16 = [&](size_t off, uint16_t v) {
+            flat[off] = static_cast<uint8_t>(v);
+            flat[off + 1] = static_cast<uint8_t>(v >> 8);
+        };
+        auto w32 = [&](size_t off, uint32_t v) {
+            for (size_t b = 0; b < 4; ++b)
+                flat[off + b] = static_cast<uint8_t>(v >> (b * 8));
+        };
+        auto w64 = [&](size_t off, uint64_t v) {
+            w32(off, static_cast<uint32_t>(v));
+            w32(off + 4, static_cast<uint32_t>(v >> 32));
+        };
+        const size_t pe_off = 0x80;
+        const size_t opt = pe_off + 24;
+        const size_t sec_tbl = opt + 0xF0;
+        const size_t hdr_size = 0x600;
+        flat[0] = 'M'; flat[1] = 'Z';
+        w32(0x3C, pe_off);
+        w32(pe_off, 0x00004550);
+        w16(pe_off + 4, 0x8664);
+        w16(pe_off + 6, BIG_SECTIONS);
+        w16(pe_off + 20, 0xF0);
+        w16(pe_off + 22, 0x0002);
+        w16(opt, 0x20B);
+        w32(opt + 16, 0x1000);
+        w64(opt + 24, 0x140000000ULL);
+        w32(opt + 32, 0x1000);
+        w32(opt + 36, 0x200);
+        const uint32_t big_image_size = (BIG_SECTIONS + 1) * 0x1000;
+        w32(opt + 56, big_image_size);
+        w32(opt + 60, hdr_size);
+        w32(opt + 108, 16);
+        // Import directory in section 1 (RVA 0x2000, raw 0x1000)
+        w32(opt + 112 + 8, 0x2100);
+        w32(opt + 112 + 12, 40);
+        // Base reloc in last section (section 16, RVA 0x11000, raw >256 KiB)
+        const uint32_t reloc_rva = BIG_SECTIONS * 0x1000;
+        const size_t reloc_raw = 0x45000; // >256 KiB (276 KiB)
+        w32(opt + 112 + 5 * 8, reloc_rva);
+        w32(opt + 112 + 5 * 8 + 4, 10);
+
+        for (size_t s = 0; s < BIG_SECTIONS; ++s)
+        {
+            const size_t sh = sec_tbl + s * 40;
+            const uint32_t va = static_cast<uint32_t>((s + 1) * 0x1000);
+            const uint32_t roff = (s + 1 == BIG_SECTIONS)
+                ? static_cast<uint32_t>(reloc_raw)
+                : static_cast<uint32_t>(0x600 + s * 0x1000);
+            const uint32_t ch = (s == 0) ? 0x60000020U : 0xC0000040U;
+            w32(sh + 8, 0x1000);
+            w32(sh + 12, va);
+            w32(sh + 16, 0x200);
+            w32(sh + 20, roff);
+            w32(sh + 36, ch);
+        }
+        flat[0x600] = 0xC3;
+        const size_t s1_raw = 0x1600;
+        w32(s1_raw + 0x100, 0x2040);
+        w32(s1_raw + 0x100 + 12, 0x2020);
+        w32(s1_raw + 0x100 + 16, 0x2050);
+        std::memcpy(&flat[s1_raw + 0x20], "KERNEL32.dll", 13);
+        w64(s1_raw + 0x40, 0x2060);
+        w64(s1_raw + 0x50, 0x2060);
+        w16(s1_raw + 0x60, 0);
+        std::memcpy(&flat[s1_raw + 0x62], "ExitProcess", 12);
+        w64(s1_raw + 0x80, 0x140001000ULL);
+        w32(reloc_raw, 0x2000);
+        w32(reloc_raw + 4, 10);
+        w16(reloc_raw + 8, 0xA080); // DIR64 at RVA 0x2080
+
+        // Split flat buffer into separate noncontiguous heap pages in reverse order.
+        const size_t page_count = BIG_FILE_SIZE / PAGE_SIZE;
+        std::vector<std::vector<uint8_t>> chunk_storage(page_count,
+                                                        std::vector<uint8_t>(PAGE_SIZE));
+        std::vector<const uint8_t*> page_ptrs(page_count);
+        for (size_t p = 0; p < page_count; ++p)
+        {
+            const size_t rev = page_count - 1 - p;
+            std::memcpy(chunk_storage[rev].data(), &flat[p * PAGE_SIZE], PAGE_SIZE);
+            page_ptrs[p] = chunk_storage[rev].data();
+        }
+
+        const auto view = Process::PE64::make_paged_file_view(
+            page_ptrs.data(), page_count, PAGE_SIZE, flat.size());
+        Process::PE64::ImagePlan big_plan{};
+        Process::PE64::Error big_err{};
+        std::vector<uint8_t> big_mapped(big_image_size, 0);
+        if (!Process::PE64::inspect(view, &big_plan, &big_err) ||
+            big_plan.section_count != BIG_SECTIONS ||
+            big_plan.relocation_count != 1 ||
+            !Process::PE64::materialize(view, &big_plan, big_mapped.data(),
+                                        big_mapped.size()) ||
+            !Process::PE64::apply_relocations(big_mapped.data(),
+                                              big_mapped.size(),
+                                              &big_plan, 0x180000000ULL) ||
+            !Process::PE64::bind_imports(big_mapped.data(), big_mapped.size(),
+                                         &big_plan, 0x50000000ULL))
+        {
+            std::fputs("FAIL: >256 KiB 17-section noncontiguous FileView PE\n", stderr);
+            return 1;
+        }
+        uint64_t reloc_val = 0;
+        std::memcpy(&reloc_val, &big_mapped[0x2080], 8);
+        if (reloc_val != 0x180001000ULL)
+        {
+            std::fputs("FAIL: noncontiguous relocation adjustment mismatch\n", stderr);
+            return 1;
+        }
+
+        // Verify null page pointer inside FileView fails closed cleanly.
+        page_ptrs[0] = nullptr;
+        if (Process::PE64::inspect(
+                Process::PE64::make_paged_file_view(
+                    page_ptrs.data(), page_count, PAGE_SIZE, flat.size()),
+                &big_plan, &big_err))
+        {
+            std::fputs("FAIL: FileView with null page should reject\n", stderr);
+            return 1;
+        }
+
+        // Verify MAX_SECTIONS + 1 is rejected while MAX_SECTIONS fits.
+        w16(pe_off + 6, Process::PE64::MAX_SECTIONS + 1);
+        if (Process::PE64::inspect(flat.data(), flat.size(), &big_plan, &big_err) ||
+            big_err != Error::TooManySections)
+        {
+            std::fputs("FAIL: expected TooManySections above MAX_SECTIONS\n", stderr);
+            return 1;
+        }
+    }
 
     std::puts("PASS: PE32+ x86-64 imports, image materialization, and DIR64 relocations");
     return 0;

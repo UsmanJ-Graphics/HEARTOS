@@ -25,6 +25,18 @@ namespace
     FAT32::SectorFlusher guarded_flush = nullptr;
     FAT32::Volume guarded_write_volume{};
 
+    static VFS::ReadOnlyLoadResult map_fat32_load_result(
+        FAT32::FileReadResult result)
+    {
+        if (result == FAT32::FileReadResult::NotFound)
+            return VFS::ReadOnlyLoadResult::NotFound;
+        if (result == FAT32::FileReadResult::TooLarge)
+            return VFS::ReadOnlyLoadResult::TooLarge;
+        if (result == FAT32::FileReadResult::Error)
+            return VFS::ReadOnlyLoadResult::Error;
+        return VFS::ReadOnlyLoadResult::Loaded;
+    }
+
     static VFS::ReadOnlyLoadResult load_vfs_file(
         const char* path, uint8_t* destination, size_t capacity,
         size_t* file_size)
@@ -40,14 +52,31 @@ namespace
         const FAT32::FileReadResult result = FAT32::read_file_result(
             vfs_sector_reader, &vfs_volume, path, destination, capacity,
             &bytes_read);
-        if (result == FAT32::FileReadResult::NotFound)
-            return VFS::ReadOnlyLoadResult::NotFound;
-        if (result == FAT32::FileReadResult::TooLarge)
-            return VFS::ReadOnlyLoadResult::TooLarge;
-        if (result == FAT32::FileReadResult::Error)
+        const VFS::ReadOnlyLoadResult mapped = map_fat32_load_result(result);
+        if (mapped == VFS::ReadOnlyLoadResult::Loaded)
+            *file_size = bytes_read;
+        return mapped;
+    }
+
+    static VFS::ReadOnlyLoadResult stream_vfs_file(
+        const char* path, size_t max_bytes, VFS::FileChunkSink sink,
+        void* context, size_t* file_size)
+    {
+        if (!path || !sink || !file_size || !vfs_sector_reader ||
+            !vfs_volume.mounted || path[0] != '/')
+        {
             return VFS::ReadOnlyLoadResult::Error;
-        *file_size = bytes_read;
-        return VFS::ReadOnlyLoadResult::Loaded;
+        }
+        *file_size = 0;
+
+        size_t bytes_read = 0;
+        const FAT32::FileReadResult result = FAT32::stream_file_result(
+            vfs_sector_reader, &vfs_volume, path, max_bytes, sink, context,
+            &bytes_read);
+        const VFS::ReadOnlyLoadResult mapped = map_fat32_load_result(result);
+        if (mapped == VFS::ReadOnlyLoadResult::Loaded)
+            *file_size = bytes_read;
+        return mapped;
     }
 
     static bool list_vfs_directory(
@@ -1112,14 +1141,36 @@ namespace
         return true;
     }
 
-    static FAT32::FileReadResult read_file_entry(
-        FAT32::SectorReader read_sector, const FAT32::Volume* volume,
-        const DirectoryEntry& file, uint8_t* destination,
-        size_t destination_capacity, size_t* bytes_read)
+    struct ContiguousCopyContext
     {
+        uint8_t* destination;
+        size_t capacity;
+    };
+
+    static bool copy_chunk_to_contiguous_buffer(size_t offset,
+                                                const uint8_t* data,
+                                                size_t length, void* context)
+    {
+        ContiguousCopyContext* const copy =
+            static_cast<ContiguousCopyContext*>(context);
+        if (!copy || !copy->destination || offset > copy->capacity ||
+            length > copy->capacity - offset)
+            return false;
+        for (size_t index = 0; index < length; ++index)
+            copy->destination[offset + index] = data[index];
+        return true;
+    }
+
+    static FAT32::FileReadResult stream_file_entry(
+        FAT32::SectorReader read_sector, const FAT32::Volume* volume,
+        const DirectoryEntry& file, size_t max_bytes,
+        FAT32::FileChunkSink sink, void* context, size_t* bytes_read)
+    {
+        if (!sink || !bytes_read)
+            return FAT32::FileReadResult::Error;
         if (file.attributes & 0x10U)
             return FAT32::FileReadResult::NotFound;
-        if (file.size > destination_capacity)
+        if (file.size > max_bytes)
             return FAT32::FileReadResult::TooLarge;
         if (file.size != 0 && !valid_cluster(volume, file.first_cluster))
             return FAT32::FileReadResult::Error;
@@ -1149,8 +1200,8 @@ namespace
                 }
                 const uint32_t count = remaining < SECTOR_SIZE
                     ? remaining : SECTOR_SIZE;
-                for (uint32_t index = 0; index < count; ++index)
-                    destination[*bytes_read + index] = sector[index];
+                if (!sink(*bytes_read, sector, count, context))
+                    return FAT32::FileReadResult::Error;
                 *bytes_read += count;
                 remaining -= count;
             }
@@ -1167,6 +1218,20 @@ namespace
             cluster = next;
         }
         return FAT32::FileReadResult::Error;
+    }
+
+    static FAT32::FileReadResult read_file_entry(
+        FAT32::SectorReader read_sector, const FAT32::Volume* volume,
+        const DirectoryEntry& file, uint8_t* destination,
+        size_t destination_capacity, size_t* bytes_read)
+    {
+        if (destination_capacity != 0 && !destination)
+            return FAT32::FileReadResult::Error;
+        ContiguousCopyContext context{destination, destination_capacity};
+        return stream_file_entry(read_sector, volume, file,
+                                 destination_capacity,
+                                 copy_chunk_to_contiguous_buffer, &context,
+                                 bytes_read);
     }
 
     static bool list_directory_cluster(
@@ -1253,6 +1318,7 @@ namespace FAT32
         vfs_sector_reader = read_sector;
         vfs_volume = *volume;
         VFS::set_read_only_file_loader(load_vfs_file);
+        VFS::set_read_only_file_streamer(stream_vfs_file);
         VFS::set_read_only_directory_lister(list_vfs_directory);
         return true;
     }
@@ -1438,6 +1504,29 @@ namespace FAT32
             return FileReadResult::Error;
         return read_file_entry(read_sector, volume, file, destination,
                                destination_capacity, bytes_read);
+    }
+
+    FileReadResult stream_file_result(
+        SectorReader read_sector, const Volume* volume, const char* path,
+        size_t max_bytes, FileChunkSink sink, void* context, size_t* bytes_read)
+    {
+        if (bytes_read)
+            *bytes_read = 0;
+        if (!read_sector || !volume || !volume->mounted || !path || !sink ||
+            !bytes_read || max_bytes == 0)
+        {
+            return FileReadResult::Error;
+        }
+
+        DirectoryEntry file{};
+        const EntryLookupResult lookup = find_path_entry(
+            read_sector, volume, path, &file);
+        if (lookup == EntryLookupResult::NotFound)
+            return FileReadResult::NotFound;
+        if (lookup == EntryLookupResult::Error)
+            return FileReadResult::Error;
+        return stream_file_entry(read_sector, volume, file, max_bytes, sink,
+                                 context, bytes_read);
     }
 
     bool rewrite_file(

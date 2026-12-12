@@ -230,6 +230,57 @@ int main(int argc, char** argv)
         }
     }
 
+    // Verify VFS::load_file_stream matches contiguous VFS::load_file and honors
+    // TooLarge + sink abort without exceeding max_bytes.
+    struct StreamCapture
+    {
+        uint8_t bytes[VFS::MAX_FILE_SIZE];
+        size_t total;
+        size_t fail_at_calls;
+        size_t calls;
+    } capture{};
+    auto capture_sink = [](size_t offset, const uint8_t* data, size_t length,
+                           void* ctx) -> bool
+    {
+        StreamCapture* c = static_cast<StreamCapture*>(ctx);
+        ++c->calls;
+        if (c->fail_at_calls != 0 && c->calls >= c->fail_at_calls)
+            return false;
+        if (offset > sizeof(c->bytes) || length > sizeof(c->bytes) - offset)
+            return false;
+        memcpy(c->bytes + offset, data, length);
+        if (offset + length > c->total)
+            c->total = offset + length;
+        return true;
+    };
+    size_t streamed_size = 0;
+    if (VFS::load_file_stream("/MEMTEST.EXE", sizeof(capture.bytes),
+                              capture_sink, &capture, &streamed_size) !=
+            VFS::FileLoadResult::Loaded ||
+        streamed_size != image_size || capture.total != image_size ||
+        memcmp(capture.bytes, image, image_size) != 0)
+    {
+        std::cerr << "VFS::load_file_stream mismatch for MEMTEST.EXE\n";
+        return 1;
+    }
+    size_t ignored_size = 0;
+    if (VFS::load_file_stream("/MEMTEST.EXE", image_size - 1,
+                              capture_sink, &capture, &ignored_size) !=
+        VFS::FileLoadResult::TooLarge)
+    {
+        std::cerr << "VFS::load_file_stream did not reject oversized file\n";
+        return 1;
+    }
+    capture = {};
+    capture.fail_at_calls = 2;
+    if (VFS::load_file_stream("/MEMTEST.EXE", sizeof(capture.bytes),
+                              capture_sink, &capture, &ignored_size) !=
+        VFS::FileLoadResult::Error)
+    {
+        std::cerr << "VFS::load_file_stream did not abort on sink failure\n";
+        return 1;
+    }
+
     std::cout << "PASS: FAT32 VFS loads ELF and PE fixtures; console, CRT, command-line, timing, memory, and read-only file APIs bind to the Win64 shim\n";
     return 0;
 }

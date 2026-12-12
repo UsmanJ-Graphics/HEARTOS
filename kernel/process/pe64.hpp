@@ -8,7 +8,7 @@ namespace Process
 {
 namespace PE64
 {
-    constexpr size_t MAX_SECTIONS = 16;
+    constexpr size_t MAX_SECTIONS = 32;
     constexpr size_t MAX_IMPORT_MODULES = 8;
     constexpr size_t MAX_IMPORTS = 64;
     constexpr size_t MAX_RELOCATIONS = 256;
@@ -89,11 +89,41 @@ namespace PE64
         Relocation relocations[MAX_RELOCATIONS];
     };
 
+    /* Read-only view over either one contiguous buffer or noncontiguous 4 KiB
+       physical/host pages, keeping bounds checks explicit across page splits. */
+    struct FileView
+    {
+        const uint8_t* contiguous;
+        const uint8_t* const* pages;
+        size_t page_count;
+        size_t page_size;
+        size_t total_size;
+    };
+
+    inline FileView make_file_view(const uint8_t* bytes, size_t size)
+    {
+        return FileView{bytes, nullptr, 0, 0, size};
+    }
+
+    inline FileView make_paged_file_view(const uint8_t* const* pages,
+                                         size_t page_count, size_t page_size,
+                                         size_t total_size)
+    {
+        return FileView{nullptr, pages, page_count, page_size, total_size};
+    }
+
+    bool copy_from_file_view(const FileView& view, size_t offset,
+                             void* destination, size_t length);
+
     /* Safely inspects PE32+ x86-64 layout, imports, and DIR64 relocations. */
+    bool inspect(const FileView& view, ImagePlan* plan,
+                 Error* error = nullptr);
     bool inspect(const uint8_t* image, size_t image_size, ImagePlan* plan,
                  Error* error = nullptr);
 
     /* Builds an in-memory RVA-layout image and applies DIR64 base relocations. */
+    bool materialize(const FileView& view, const ImagePlan* plan,
+                     uint8_t* mapped_image, size_t mapped_capacity);
     bool materialize(const uint8_t* file, size_t file_size,
                      const ImagePlan* plan, uint8_t* mapped_image,
                      size_t mapped_capacity);

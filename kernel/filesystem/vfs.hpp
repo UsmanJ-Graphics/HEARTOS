@@ -31,9 +31,14 @@ namespace VFS
 
     using FileLoadResult = ReadOnlyLoadResult;
 
+    using FileChunkSink = bool (*)(size_t offset, const uint8_t* data,
+                                   size_t length, void* context);
     using ReadOnlyFileLoader = ReadOnlyLoadResult (*)(
         const char* path, uint8_t* buffer, size_t capacity,
         size_t* file_size);
+    using ReadOnlyFileStreamer = ReadOnlyLoadResult (*)(
+        const char* path, size_t max_bytes, FileChunkSink sink,
+        void* context, size_t* file_size);
     using DirectoryEntryVisitor = bool (*)(const char* name,
                                            bool is_directory,
                                            void* context);
@@ -59,6 +64,8 @@ namespace VFS
     bool initialize();
     /* Installs an optional, read-only file source used when RAM lookup misses. */
     void set_read_only_file_loader(ReadOnlyFileLoader loader);
+    /* Installs an optional chunked reader for larger bounded loads (e.g. PE). */
+    void set_read_only_file_streamer(ReadOnlyFileStreamer streamer);
     /* Installs an optional read-only provider for directory entries. */
     void set_read_only_directory_lister(ReadOnlyDirectoryLister lister);
     /* Writes NUL-delimited root entries; directory names end in '/'. */
@@ -71,6 +78,10 @@ namespace VFS
     /* Loads a bounded file into a kernel buffer without creating a VFS handle. */
     FileLoadResult load_file(const char* path, uint8_t* destination,
                              size_t capacity, size_t* file_size);
+    /* Streams a bounded file in sequential chunks without one contiguous buffer. */
+    FileLoadResult load_file_stream(const char* path, size_t max_bytes,
+                                    FileChunkSink sink, void* context,
+                                    size_t* file_size);
     int64_t read(Handle handle, void* buffer, size_t length);
     int64_t write(Handle handle, const void* buffer, size_t length);
     int32_t seek(Handle handle, size_t offset);

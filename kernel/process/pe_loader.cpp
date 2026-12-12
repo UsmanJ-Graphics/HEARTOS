@@ -5,6 +5,7 @@
 #include "winapi_compat.hpp"
 #include "../core/logger.hpp"
 #include "../filesystem/vfs.hpp"
+#include "../memory/phys_access.hpp"
 #include "../memory/physical.hpp"
 #include "../memory/virtual.hpp"
 
@@ -15,9 +16,12 @@ namespace
 {
     constexpr size_t PE_MAX_IMAGE_PAGES =
         Process::PE64::MAX_IMAGE_SIZE / Memory::Virtual::PAGE_SIZE;
-    /* Disk-backed EXEs can be larger than RAM-VFS files. Keep this source
-       buffer bounded while preparing a larger PE compatibility target. */
-    constexpr size_t PE_MAX_FILE_SIZE = 256 * 1024;
+    /* Stream disk-backed EXEs into transient 4 KiB physical frames (capped at
+       4 MiB) rather than pinning megabytes inside permanent kernel .bss. */
+    constexpr size_t PE_MAX_FILE_SIZE = 4 * 1024 * 1024;
+    constexpr size_t PE_MAX_FILE_PAGES =
+        PE_MAX_FILE_SIZE / Memory::Virtual::PAGE_SIZE;
+    constexpr size_t PE_MIN_FREE_PAGES_RESERVE = 64;
     constexpr size_t PE_STACK_PAGES = 4;
     constexpr size_t PE_MAX_OWNED_PAGES = PE_MAX_IMAGE_PAGES + 2 + PE_STACK_PAGES;
     constexpr size_t PE_MAX_BASE_CANDIDATES = 128;
@@ -30,13 +34,94 @@ namespace
         bool mapped;
     };
 
-    uint8_t pe_file_buffer[PE_MAX_FILE_SIZE];
+    uint64_t pe_file_pages[PE_MAX_FILE_PAGES];
+    const uint8_t* pe_file_page_ptrs[PE_MAX_FILE_PAGES];
+    size_t pe_file_page_count = 0;
     uint8_t pe_stub_page[Process::WinAPI::STUB_PAGE_SIZE];
     uint8_t pe_command_line_page[Process::WinAPI::STUB_PAGE_SIZE];
     Process::PE64::ImagePlan pe_plan;
     OwnedPage pe_owned_pages[PE_MAX_OWNED_PAGES];
     uint8_t pe_launch_lock = 0;
     bool pe_launcher_poisoned = false;
+
+    class FilePageGuard
+    {
+    public:
+        ~FilePageGuard() { release(); }
+
+        void release()
+        {
+            while (pe_file_page_count != 0)
+            {
+                --pe_file_page_count;
+                if (pe_file_pages[pe_file_page_count] != 0)
+                    Memory::Physical::free_page(
+                        pe_file_pages[pe_file_page_count]);
+                pe_file_pages[pe_file_page_count] = 0;
+                pe_file_page_ptrs[pe_file_page_count] = nullptr;
+            }
+        }
+    };
+
+    struct FileStreamContext
+    {
+        bool out_of_memory;
+    };
+
+    bool write_pe_file_chunk(size_t offset, const uint8_t* data, size_t length,
+                             void* context)
+    {
+        FileStreamContext* const stream =
+            static_cast<FileStreamContext*>(context);
+        if (!stream || (!data && length != 0) ||
+            offset > PE_MAX_FILE_SIZE || length > PE_MAX_FILE_SIZE - offset)
+            return false;
+        if (length == 0)
+            return true;
+
+        size_t cursor = offset;
+        size_t remaining = length;
+        const uint8_t* input = data;
+        while (remaining != 0)
+        {
+            const size_t page_index = cursor / Memory::Virtual::PAGE_SIZE;
+            const size_t page_offset = cursor % Memory::Virtual::PAGE_SIZE;
+            if (page_index >= PE_MAX_FILE_PAGES)
+                return false;
+            while (pe_file_page_count <= page_index)
+            {
+                if (pe_file_page_count >= PE_MAX_FILE_PAGES ||
+                    Memory::Physical::available_pages() <=
+                        PE_MIN_FREE_PAGES_RESERVE)
+                {
+                    stream->out_of_memory = true;
+                    return false;
+                }
+                const uint64_t physical = Memory::Physical::allocate_page();
+                if (!physical)
+                {
+                    stream->out_of_memory = true;
+                    return false;
+                }
+                pe_file_pages[pe_file_page_count] = physical;
+                pe_file_page_ptrs[pe_file_page_count] =
+                    Memory::phys_to_ptr(physical);
+                ++pe_file_page_count;
+            }
+
+            const size_t page_remaining = Memory::Virtual::PAGE_SIZE -
+                page_offset;
+            const size_t chunk = remaining < page_remaining
+                ? remaining : page_remaining;
+            uint8_t* const page = Memory::phys_to_ptr(pe_file_pages[page_index]);
+            for (size_t i = 0; i < chunk; ++i)
+                page[page_offset + i] = input[i];
+            input += chunk;
+            cursor += chunk;
+            remaining -= chunk;
+        }
+        return true;
+    }
 
     class LaunchGuard
     {
@@ -76,10 +161,38 @@ namespace
     void copy_to_physical(uint64_t destination, const uint8_t* source,
                           size_t length)
     {
-        volatile uint8_t* output = reinterpret_cast<volatile uint8_t*>(
-            static_cast<uintptr_t>(destination));
+        volatile uint8_t* output = Memory::phys_to_ptr(destination);
         for (size_t i = 0; i < length; ++i)
             output[i] = source[i];
+    }
+
+    bool copy_view_to_child(Memory::Virtual::AddressSpace* address_space,
+                            uint64_t destination,
+                            const Process::PE64::FileView& view,
+                            size_t source_offset, size_t length)
+    {
+        while (length != 0)
+        {
+            uint64_t physical = 0;
+            if (!Memory::Virtual::translate_user_in_address_space(
+                    address_space, destination, &physical, false))
+                return false;
+            const size_t page_remaining = Memory::Virtual::PAGE_SIZE -
+                static_cast<size_t>(destination &
+                    (Memory::Virtual::PAGE_SIZE - 1));
+            uint8_t chunk_buffer[256];
+            size_t chunk = length < page_remaining ? length : page_remaining;
+            if (chunk > sizeof(chunk_buffer))
+                chunk = sizeof(chunk_buffer);
+            if (!Process::PE64::copy_from_file_view(
+                    view, source_offset, chunk_buffer, chunk))
+                return false;
+            copy_to_physical(physical, chunk_buffer, chunk);
+            destination += chunk;
+            source_offset += chunk;
+            length -= chunk;
+        }
+        return true;
     }
 
     bool copy_to_child(Memory::Virtual::AddressSpace* address_space,
@@ -303,9 +416,7 @@ namespace
                     (Memory::Virtual::PAGE_SIZE - 1));
             const size_t chunk = length < page_remaining
                 ? length : page_remaining;
-            const volatile uint8_t* input =
-                reinterpret_cast<const volatile uint8_t*>(
-                    static_cast<uintptr_t>(physical));
+            const volatile uint8_t* input = Memory::phys_to_ptr(physical);
             for (size_t index = 0; index < chunk; ++index)
                 bytes[index] = input[index];
             source += chunk;
@@ -381,14 +492,23 @@ namespace PE64
         if (pe_launcher_poisoned)
             return launch_error("PE launcher stopped after an unsafe wait failure.");
 
+        FilePageGuard file_pages_guard;
+        FileStreamContext stream_context{};
         size_t file_size = 0;
-        const VFS::FileLoadResult file_result = VFS::load_file(
-            absolute_path, pe_file_buffer, sizeof(pe_file_buffer), &file_size);
+        const VFS::FileLoadResult file_result = VFS::load_file_stream(
+            absolute_path, PE_MAX_FILE_SIZE, write_pe_file_chunk,
+            &stream_context, &file_size);
         if (file_result == VFS::FileLoadResult::TooLarge)
-            return launch_error("PE executable exceeds the 256 KiB load limit.");
+            return launch_error("PE executable exceeds the 4 MiB load limit.");
+        if (stream_context.out_of_memory)
+            return launch_error("PE loader ran out of physical pages while reading the executable.");
         if (file_result != VFS::FileLoadResult::Loaded || file_size == 0)
             return launch_error("PE launcher could not read the requested VFS file.");
-        if (!inspect(pe_file_buffer, file_size, &pe_plan))
+        const Process::PE64::FileView file_view =
+            Process::PE64::make_paged_file_view(
+                pe_file_page_ptrs, pe_file_page_count,
+                Memory::Virtual::PAGE_SIZE, file_size);
+        if (!inspect(file_view, &pe_plan))
             return launch_error("PE launcher rejected the PE32+ image.");
 
         Memory::Virtual::AddressSpace address_space{};
@@ -451,8 +571,8 @@ namespace PE64
             }
         }
 
-        if (!copy_to_child(&address_space, image_base, pe_file_buffer,
-                           pe_plan.headers_size))
+        if (!copy_view_to_child(&address_space, image_base, file_view, 0,
+                                pe_plan.headers_size))
         {
             release_image(&address_space, owned_count);
             return launch_error("PE launcher could not copy image headers.");
@@ -461,14 +581,15 @@ namespace PE64
         {
             const Section& section = pe_plan.sections[i];
             if (section.raw_size != 0 &&
-                !copy_to_child(&address_space,
-                    image_base + section.virtual_address,
-                    pe_file_buffer + section.raw_offset, section.raw_size))
+                !copy_view_to_child(&address_space,
+                    image_base + section.virtual_address, file_view,
+                    section.raw_offset, section.raw_size))
             {
                 release_image(&address_space, owned_count);
                 return launch_error("PE launcher could not copy an image section.");
             }
         }
+        file_pages_guard.release();
 
         if (!relocate_child_image(&address_space, image_base, pe_plan))
         {

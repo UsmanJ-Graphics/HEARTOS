@@ -37,7 +37,7 @@ UEFI_USB_IMAGE:=$(BUILD)/heartos-uefi-usb.img
 AHCI_TEST_DISK:=$(BUILD)/heartos-ahci-test.img
 AHCI_LAUNCHER_DISK:=$(BUILD)/heartos-launcher-test.img
 
-.PHONY: all bios uefi usb-image run run-vga run-uefi run-uefi-existing-test-disk require-existing-test-disk clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-pe64 test-winapi-compat test-vfs-seek test-memory test-nx-permissions test-user-process-policy test-virtual-memory test-shell-path test-shell-hai check-shell-hai-production test-shell-config test-shell-config-persist test-elf64-disk test-valve-manager test-valve-authorization test-heart-state-machine test-heart-instincts test-heart-protection-flow test-heart-ai test-heart-ai-model-bounds test-heart-ai-bridge heart-ai-bridge-freestanding test-heart-ai-training train-heart-ai test-cpu-accounting test-telemetry-sample test-gui-transition test-reproducible-fixtures test-capability-probe test-overwrite-pointer-probe test-syscall-buffer-probe test-heart-self-test-history test-ring3-selftest-code
+.PHONY: all bios uefi usb-image run run-vga run-uefi run-uefi-existing-test-disk require-existing-test-disk clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-pe64 test-pe-loader test-winapi-compat test-vfs-seek test-memory test-nx-permissions test-user-process-policy test-virtual-memory test-shell-path test-shell-hai check-shell-hai-production test-shell-config test-shell-config-persist test-elf64-disk test-valve-manager test-valve-authorization test-heart-state-machine test-heart-instincts test-heart-protection-flow test-heart-ai test-heart-ai-model-bounds test-heart-ai-bridge heart-ai-bridge-freestanding test-heart-ai-training train-heart-ai test-cpu-accounting test-telemetry-sample test-gui-transition test-reproducible-fixtures test-capability-probe test-overwrite-pointer-probe test-syscall-buffer-probe test-heart-self-test-history test-ring3-selftest-code
 
 all: bios uefi
 
@@ -170,7 +170,7 @@ $(BUILD)/pe64.o: kernel/process/pe64.cpp kernel/process/pe64.hpp kernel/memory/u
 $(BUILD)/winapi_compat.o: kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/pe64.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/pe_loader.o: kernel/process/pe_loader.cpp kernel/process/pe_loader.hpp kernel/process/pe64.hpp kernel/process/winapi_compat.hpp kernel/process/process.hpp kernel/filesystem/vfs.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp kernel/memory/user_permissions.hpp | $(BUILD)
+$(BUILD)/pe_loader.o: kernel/process/pe_loader.cpp kernel/process/pe_loader.hpp kernel/process/pe64.hpp kernel/process/winapi_compat.hpp kernel/process/process.hpp kernel/filesystem/vfs.hpp kernel/memory/phys_access.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp kernel/memory/user_permissions.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/elf_loader.o: kernel/process/elf_loader.cpp kernel/process/elf_loader.hpp kernel/process/elf64.hpp kernel/process/process.hpp kernel/core/logger.hpp kernel/filesystem/vfs.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp kernel/memory/user_permissions.hpp include/heartos_syscall.h | $(BUILD)
@@ -386,6 +386,16 @@ $(BUILD)/pe64_host_test: tests/pe64_host_test.cpp kernel/process/pe64.cpp kernel
 test-pe64: $(BUILD)/pe64_host_test
 	$(BUILD)/pe64_host_test
 
+$(BUILD)/pe_loader_host_test: tests/pe_loader_host_test.cpp kernel/process/pe_loader.cpp kernel/process/pe_loader.hpp kernel/process/pe64.cpp kernel/process/pe64.hpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/filesystem/vfs.cpp kernel/filesystem/vfs.hpp kernel/memory/virtual.cpp kernel/memory/virtual.hpp kernel/memory/physical.cpp kernel/memory/physical.hpp kernel/memory/phys_access.hpp kernel/memory/critical_section.hpp kernel/memory/nx.hpp kernel/memory/user_permissions.hpp | $(BUILD)
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \
+		tests/pe_loader_host_test.cpp kernel/process/pe_loader.cpp \
+		kernel/process/pe64.cpp kernel/process/winapi_compat.cpp \
+		kernel/filesystem/vfs.cpp kernel/memory/virtual.cpp \
+		kernel/memory/physical.cpp -o $@
+
+test-pe-loader: $(BUILD)/pe_loader_host_test
+	$(BUILD)/pe_loader_host_test
+
 $(BUILD)/winapi_compat_host_test: tests/winapi_compat_host_test.cpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/pe64.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. $< kernel/process/winapi_compat.cpp -o $@
 
@@ -533,6 +543,7 @@ test:
 	$(MAKE) test-fat32-copy
 	$(MAKE) test-elf64
 	$(MAKE) test-pe64
+	$(MAKE) test-pe-loader
 	$(MAKE) test-winapi-compat
 	$(MAKE) test-vfs-seek
 	$(MAKE) test-memory

@@ -1,0 +1,430 @@
+// Host test for the real PE32+ loader in kernel/process/pe_loader.cpp.
+//
+// Links the unmodified pe_loader.cpp, pe64.cpp, winapi_compat.cpp, vfs.cpp,
+// virtual.cpp, and physical.cpp against a simulated 16 MiB RAM buffer via
+// Memory::phys_to_ptr and Memory::Virtual::HostTest (CR3/INVLPG/CPUID/EFER).
+// Process::create_user_process, Process::wait_for_process, Log::error, and the
+// VFS read-only stream source are host test doubles. This verifies the real
+// transient-page file loading, bounds enforcement, and error rollback paths,
+// without claiming QEMU/OVMF/AHCI hardware execution.
+
+#include "kernel/core/logger.hpp"
+#include "kernel/filesystem/vfs.hpp"
+#include "kernel/memory/nx.hpp"
+#include "kernel/memory/phys_access.hpp"
+#include "kernel/memory/physical.hpp"
+#include "kernel/memory/user_permissions.hpp"
+#include "kernel/memory/virtual.hpp"
+#include "kernel/process/pe64.hpp"
+#include "kernel/process/pe_loader.hpp"
+#include "kernel/process/process.hpp"
+#include "kernel/process/winapi_compat.hpp"
+
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+namespace
+{
+    namespace V = Memory::Virtual;
+    namespace HT = Memory::Virtual::HostTest;
+
+    constexpr uint64_t PAGE = 0x1000;
+    constexpr uint64_t RAM_BYTES = 16ULL * 1024 * 1024;
+    constexpr uint64_t FIRST_MANAGED = 0x100000;
+    constexpr uint64_t MAP_ADDRESS = 0x2000;
+    constexpr uint64_t TOTAL_PAGES = (RAM_BYTES - FIRST_MANAGED) / PAGE;
+    constexpr uint64_t MIB2 = 0x200000ULL;
+    constexpr uint64_t P = 1ULL;
+    constexpr uint64_t W = 1ULL << 1;
+    constexpr uint64_t PS = 1ULL << 7;
+    constexpr uint64_t MASK = 0x000FFFFFFFFFF000ULL;
+
+    int failures = 0;
+
+    void check(bool condition, const char* message, int line)
+    {
+        if (!condition)
+        {
+            std::fprintf(stderr, "FAIL (line %d): %s\n", line, message);
+            ++failures;
+        }
+    }
+#define CHECK(condition) check((condition), #condition, __LINE__)
+
+    uint64_t* table(uint64_t physical)
+    {
+        return reinterpret_cast<uint64_t*>(Memory::phys_to_ptr(physical & MASK));
+    }
+
+    uint64_t avail() { return Memory::Physical::available_pages(); }
+
+    HeartOSBootInfo boot{};
+
+    struct KernelTables
+    {
+        uint64_t root = 0;
+        uint64_t pdpt = 0;
+        uint64_t pd0 = 0;
+    };
+
+    KernelTables init_kernel_vm()
+    {
+        std::memset(Memory::host_phys_base, 0xA5, RAM_BYTES);
+        std::memset(&boot, 0, sizeof(boot));
+        boot.magic = HEARTOS_BOOT_MAGIC;
+        boot.version = HEARTOS_BOOT_VERSION;
+        boot.size = sizeof(boot);
+        boot.boot_protocol = HEARTOS_BOOT_PROTOCOL_UEFI;
+        boot.memory_map = MAP_ADDRESS;
+        boot.memory_map_descriptor_size = sizeof(HeartOSMemoryMap);
+        boot.memory_map_descriptor_version = 1;
+        boot.memory_map_size = sizeof(HeartOSMemoryMap);
+        HeartOSMemoryMap* map = reinterpret_cast<HeartOSMemoryMap*>(
+            Memory::phys_to_ptr(MAP_ADDRESS));
+        map[0] = {7, 0, FIRST_MANAGED, 0, TOTAL_PAGES, 0};
+        CHECK(Memory::Physical::initialize(&boot));
+        HT::reset_state();
+
+        KernelTables k;
+        k.root = Memory::Physical::allocate_page();
+        k.pdpt = Memory::Physical::allocate_page();
+        k.pd0 = Memory::Physical::allocate_page();
+        CHECK(k.root != 0 && k.pdpt != 0 && k.pd0 != 0);
+        table(k.root)[0] = k.pdpt | P | W;
+        table(k.pdpt)[0] = k.pd0 | P | W;
+        for (uint64_t i = 0; i < 8; ++i)
+            table(k.pd0)[i] = (i * MIB2) | P | W | PS;
+
+        HT::hardware.cpuid_max_extended_leaf = V::CPUID_EXTENDED_FEATURES_LEAF;
+        HT::hardware.cpuid_extended_edx = V::CPUID_NX_EDX_BIT;
+        HT::hardware.efer = 0x500;
+        HT::hardware.cr3 = k.root;
+        CHECK(V::initialize());
+        CHECK(V::nx_enabled());
+        CHECK(VFS::initialize());
+        return k;
+    }
+
+    std::vector<uint64_t> squeeze(uint64_t keep)
+    {
+        std::vector<uint64_t> taken;
+        while (avail() > keep)
+        {
+            const uint64_t page = Memory::Physical::allocate_page();
+            if (!page)
+            {
+                CHECK(false);
+                break;
+            }
+            taken.push_back(page);
+        }
+        return taken;
+    }
+
+    void give_back(std::vector<uint64_t>& pages)
+    {
+        for (uint64_t page : pages)
+            CHECK(Memory::Physical::free_page(page));
+        pages.clear();
+    }
+
+    struct CaptureChild
+    {
+        V::AddressSpace space{};
+        uint64_t entry = 0;
+        uint64_t stack_top = 0;
+        uint64_t avail_at_launch = 0;
+        bool active = false;
+        bool fail_create = false;
+        uint64_t pre_launch_free = 0;
+        bool verified_child = false;
+    } g_child;
+
+    std::vector<uint8_t> g_large_pe;
+    std::vector<uint8_t> g_bad_pe;
+    std::vector<uint8_t> g_lowbase_pe;
+    std::vector<uint8_t> g_too_many_imports_pe;
+    size_t g_ioerr_chunks = 0;
+
+    std::vector<uint8_t> build_large_17_section_pe(uint64_t preferred_base)
+    {
+        constexpr size_t SECTIONS = 17;
+        constexpr size_t LAST_VIRTUAL_PAGES = 80;
+        constexpr size_t FILE_BYTES = 300 * 1024;
+        std::vector<uint8_t> img(FILE_BYTES, 0);
+        auto w16 = [&](size_t off, uint16_t v) {
+            img[off] = static_cast<uint8_t>(v);
+            img[off + 1] = static_cast<uint8_t>(v >> 8);
+        };
+        auto w32 = [&](size_t off, uint32_t v) {
+            for (size_t b = 0; b < 4; ++b)
+                img[off + b] = static_cast<uint8_t>(v >> (b * 8));
+        };
+        auto w64 = [&](size_t off, uint64_t v) {
+            w32(off, static_cast<uint32_t>(v));
+            w32(off + 4, static_cast<uint32_t>(v >> 32));
+        };
+        const size_t pe_off = 0x80;
+        const size_t opt = pe_off + 24;
+        const size_t sec_tbl = opt + 0xF0;
+        const size_t hdr_size = 0x600;
+        img[0] = 'M'; img[1] = 'Z';
+        w32(0x3C, pe_off);
+        w32(pe_off, 0x00004550);
+        w16(pe_off + 4, 0x8664);
+        w16(pe_off + 6, SECTIONS);
+        w16(pe_off + 20, 0xF0);
+        w16(pe_off + 22, 0x0002);
+        w16(opt, 0x20B);
+        w32(opt + 16, 0x1000);
+        w64(opt + 24, preferred_base);
+        w32(opt + 32, 0x1000);
+        w32(opt + 36, 0x200);
+        w32(opt + 56, static_cast<uint32_t>((SECTIONS + LAST_VIRTUAL_PAGES) * 0x1000));
+        w32(opt + 60, hdr_size);
+        w32(opt + 108, 16);
+        w32(opt + 112 + 8, 0x2100);
+        w32(opt + 112 + 12, 40);
+        const uint32_t reloc_rva = static_cast<uint32_t>(SECTIONS * 0x1000);
+        const size_t reloc_raw = 0x45000; // > 256 KiB
+        w32(opt + 112 + 5 * 8, reloc_rva);
+        w32(opt + 112 + 5 * 8 + 4, 10);
+
+        for (size_t s = 0; s < SECTIONS; ++s)
+        {
+            const size_t sh = sec_tbl + s * 40;
+            const uint32_t va = static_cast<uint32_t>((s + 1) * 0x1000);
+            const uint32_t vsize = (s + 1 == SECTIONS)
+                ? static_cast<uint32_t>(LAST_VIRTUAL_PAGES * 0x1000)
+                : 0x1000U;
+            const uint32_t roff = (s + 1 == SECTIONS)
+                ? static_cast<uint32_t>(reloc_raw)
+                : static_cast<uint32_t>(0x600 + s * 0x1000);
+            const uint32_t ch = (s == 0) ? 0x60000020U : 0xC0000040U;
+            w32(sh + 8, vsize);
+            w32(sh + 12, va);
+            w32(sh + 16, 0x200);
+            w32(sh + 20, roff);
+            w32(sh + 36, ch);
+        }
+        img[0x600] = 0xC3; // ret in .text
+        const size_t s1_raw = 0x1600;
+        w32(s1_raw + 0x100, 0x2040);
+        w32(s1_raw + 0x100 + 12, 0x2020);
+        w32(s1_raw + 0x100 + 16, 0x2050);
+        std::memcpy(&img[s1_raw + 0x20], "KERNEL32.dll", 13);
+        w64(s1_raw + 0x40, 0x2060);
+        w64(s1_raw + 0x50, 0x2060);
+        w16(s1_raw + 0x60, 0);
+        std::memcpy(&img[s1_raw + 0x62], "ExitProcess", 12);
+        w64(s1_raw + 0x80, preferred_base + 0x1000ULL);
+        w32(reloc_raw, 0x2000);
+        w32(reloc_raw + 4, 10);
+        w16(reloc_raw + 8, 0xA080);
+        return img;
+    }
+
+    VFS::ReadOnlyLoadResult test_file_streamer(const char* path, size_t max_bytes,
+                                             VFS::FileChunkSink sink,
+                                             void* context, size_t* file_size)
+    {
+        if (!path || !sink || !file_size)
+            return VFS::ReadOnlyLoadResult::Error;
+        *file_size = 0;
+
+        const std::vector<uint8_t>* src = nullptr;
+        if (std::strcmp(path, "/LARGE17.EXE") == 0)
+            src = &g_large_pe;
+        else if (std::strcmp(path, "/BADPE.EXE") == 0)
+            src = &g_bad_pe;
+        else if (std::strcmp(path, "/LOWBASE.EXE") == 0)
+            src = &g_lowbase_pe;
+        else if (std::strcmp(path, "/TOOBIG.EXE") == 0)
+        {
+            if (max_bytes < 4 * 1024 * 1024 + 512)
+                return VFS::ReadOnlyLoadResult::TooLarge;
+            return VFS::ReadOnlyLoadResult::Error;
+        }
+        else if (std::strcmp(path, "/IOERR.EXE") == 0)
+        {
+            const size_t total = g_large_pe.size();
+            if (total > max_bytes)
+                return VFS::ReadOnlyLoadResult::TooLarge;
+            size_t offset = 0;
+            size_t chunks = 0;
+            while (offset < total)
+            {
+                const size_t count = (total - offset < 512) ? (total - offset) : 512;
+                if (++chunks >= 20)
+                    return VFS::ReadOnlyLoadResult::Error;
+                g_ioerr_chunks = chunks;
+                if (!sink(offset, g_large_pe.data() + offset, count, context))
+                    return VFS::ReadOnlyLoadResult::Error;
+                offset += count;
+            }
+            return VFS::ReadOnlyLoadResult::Error;
+        }
+        else
+            return VFS::ReadOnlyLoadResult::NotFound;
+
+        if (src->size() > max_bytes)
+            return VFS::ReadOnlyLoadResult::TooLarge;
+        size_t offset = 0;
+        while (offset < src->size())
+        {
+            const size_t count = (src->size() - offset < 512)
+                ? (src->size() - offset) : 512;
+            if (!sink(offset, src->data() + offset, count, context))
+                return VFS::ReadOnlyLoadResult::Error;
+            offset += count;
+        }
+        *file_size = src->size();
+        return VFS::ReadOnlyLoadResult::Loaded;
+    }
+}
+
+namespace Log
+{
+    void error(const char* message) { (void)message; }
+}
+
+namespace Process
+{
+    bool create_user_process(Memory::Virtual::AddressSpace* address_space,
+                             uint64_t user_entry, uint64_t user_stack_top,
+                             uint64_t* process_id, UserProcessKind kind)
+    {
+        if (g_child.fail_create || !address_space || !process_id ||
+            kind != UserProcessKind::Application)
+            return false;
+
+        g_child.space = *address_space;
+        g_child.entry = user_entry;
+        g_child.stack_top = user_stack_top;
+        g_child.avail_at_launch = avail();
+        g_child.active = true;
+        *process_id = 42;
+
+        // Verify transient file buffer pages (75 pages for 300 KiB) are already
+        // freed BEFORE entering ring 3: child uses 97 image + 1 stub + 1 cmd +
+        // 4 stack = 103 owned pages plus a few page-table pages (< 120 total;
+        // retaining the 75 file pages would exceed 178).
+        const uint64_t used_by_child = g_child.pre_launch_free - g_child.avail_at_launch;
+        CHECK(used_by_child >= 103 && used_by_child < 120);
+
+        // Verify bound IAT ExitProcess stub address in the mapped child image.
+        const uint64_t image_base = user_entry - 0x1000ULL;
+        const uint64_t stub_base = image_base + 97 * 0x1000ULL;
+        uint64_t phys_iat = 0;
+        if (V::translate_user_in_address_space(&g_child.space,
+                                               image_base + 0x2050, &phys_iat,
+                                               true))
+        {
+            uint64_t bound = 0;
+            std::memcpy(&bound, Memory::phys_to_ptr(phys_iat), sizeof(bound));
+            g_child.verified_child =
+                (bound == stub_base + Process::WinAPI::EXIT_PROCESS_OFFSET);
+        }
+        return true;
+    }
+
+    bool wait_for_process(uint64_t process_id, int32_t* exit_code)
+    {
+        if (!g_child.active || process_id != 42)
+            return false;
+        if (exit_code)
+            *exit_code = 77;
+        const bool destroyed = V::destroy_address_space(&g_child.space);
+        g_child.active = false;
+        return destroyed;
+    }
+}
+
+int main()
+{
+    std::vector<uint8_t> backing(RAM_BYTES + PAGE);
+    const uintptr_t raw = reinterpret_cast<uintptr_t>(backing.data());
+    uint8_t* const ram = reinterpret_cast<uint8_t*>((raw + PAGE - 1) &
+                                                    ~uintptr_t(PAGE - 1));
+    Memory::host_phys_base = ram;
+
+    const KernelTables kt = init_kernel_vm();
+    VFS::set_read_only_file_streamer(test_file_streamer);
+
+    g_large_pe = build_large_17_section_pe(0x140000000ULL);
+    g_bad_pe = g_large_pe;
+    g_bad_pe[0] = 'X';
+    g_lowbase_pe = build_large_17_section_pe(0x400000ULL);
+
+    const uint64_t baseline_free = avail();
+    int32_t exit_code = 0;
+
+    // 1. Load and "run" a >256 KiB (300 KiB), 17-section relocatable PE32+.
+    g_child = {};
+    g_child.pre_launch_free = baseline_free;
+    CHECK(Process::PE64::launch("/LARGE17.EXE", "", &exit_code));
+    CHECK(exit_code == 77);
+    CHECK(g_child.verified_child);
+    CHECK(avail() == baseline_free);
+
+    // 2. Partial allocation OOM during file stream -> 0 leaked pages.
+    {
+        // Leave reserve + 5 pages free so streaming fails mid-file.
+        auto held = squeeze(69);
+        const uint64_t before = avail();
+        CHECK(!Process::PE64::launch("/LARGE17.EXE", "", &exit_code));
+        CHECK(avail() == before);
+        give_back(held);
+        CHECK(avail() == baseline_free);
+    }
+
+    // 3. Mid-stream disk I/O read failure after 19 sectors -> 0 leaked pages.
+    g_ioerr_chunks = 0;
+    CHECK(!Process::PE64::launch("/IOERR.EXE", "", &exit_code));
+    CHECK(g_ioerr_chunks >= 10);
+    CHECK(avail() == baseline_free);
+
+    // 4. Malformed >256 KiB PE rejected by PE64::inspect -> 0 leaked pages.
+    CHECK(!Process::PE64::launch("/BADPE.EXE", "", &exit_code));
+    CHECK(avail() == baseline_free);
+
+    // 5. >4 MiB file rejected as TooLarge -> 0 leaked pages.
+    CHECK(!Process::PE64::launch("/TOOBIG.EXE", "", &exit_code));
+    CHECK(avail() == baseline_free);
+
+    // 6. Stage 1 preserves USER_MIN_ADDRESS floor: 0x400000 PE still fails cleanly.
+    CHECK(!Process::PE64::launch("/LOWBASE.EXE", "", &exit_code));
+    CHECK(avail() == baseline_free);
+
+    // 7. OOM after file load succeeds (mid child map_owned_page) -> both
+    // transient file pages and partial child pages/tables roll back completely.
+    {
+        // Reserve 64 + 75 transient file pages + 6 child pages = 145 free, which
+        // suffices to finish streaming (70 left) but fails mid child map (103+ needed).
+        auto held = squeeze(145);
+        const uint64_t before = avail();
+        g_child = {};
+        g_child.pre_launch_free = before;
+        CHECK(!Process::PE64::launch("/LARGE17.EXE", "", &exit_code));
+        CHECK(avail() == before);
+        give_back(held);
+        CHECK(avail() == baseline_free);
+    }
+
+    // 8. create_user_process failure also rolls back all owned pages and AS.
+    g_child = {};
+    g_child.fail_create = true;
+    CHECK(!Process::PE64::launch("/LARGE17.EXE", "", &exit_code));
+    CHECK(avail() == baseline_free);
+
+    (void)kt;
+    Memory::host_phys_base = nullptr;
+
+    if (failures != 0)
+        return 1;
+    std::puts("PASS: PE32+ transient-page loader loads >256 KiB 17-section PE and cleans up on all failure paths");
+    return 0;
+}

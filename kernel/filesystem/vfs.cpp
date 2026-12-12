@@ -36,6 +36,7 @@ namespace
     File files[VFS::MAX_FILES];
     OpenFile handles[VFS::MAX_HANDLES];
     VFS::ReadOnlyFileLoader read_only_file_loader = nullptr;
+    VFS::ReadOnlyFileStreamer read_only_file_streamer = nullptr;
     VFS::ReadOnlyDirectoryLister read_only_directory_lister = nullptr;
     uint32_t next_generation = 1;
     bool initialized = false;
@@ -361,6 +362,13 @@ namespace VFS
         restore_interrupts(saved_flags);
     }
 
+    void set_read_only_file_streamer(ReadOnlyFileStreamer streamer)
+    {
+        const uint64_t saved_flags = save_and_disable_interrupts();
+        read_only_file_streamer = streamer;
+        restore_interrupts(saved_flags);
+    }
+
     void set_read_only_directory_lister(ReadOnlyDirectoryLister lister)
     {
         const uint64_t saved_flags = save_and_disable_interrupts();
@@ -633,6 +641,74 @@ namespace VFS
         if (result != FileLoadResult::Loaded)
             return result;
         if (loaded_size > capacity)
+            return FileLoadResult::TooLarge;
+        *file_size = loaded_size;
+        return FileLoadResult::Loaded;
+    }
+
+    FileLoadResult load_file_stream(const char* path, size_t max_bytes,
+                                    FileChunkSink sink, void* context,
+                                    size_t* file_size)
+    {
+        size_t path_length = 0;
+        if (!sink || !file_size || max_bytes == 0 ||
+            !valid_path(path, &path_length))
+        {
+            return FileLoadResult::Error;
+        }
+        *file_size = 0;
+
+        uint64_t saved_flags = save_and_disable_interrupts();
+        if (!initialized)
+        {
+            restore_interrupts(saved_flags);
+            return FileLoadResult::Error;
+        }
+        const int file_index = find_file(path);
+        if (file_index >= 0)
+        {
+            const size_t ram_size = files[file_index].size;
+            if (ram_size > max_bytes)
+            {
+                restore_interrupts(saved_flags);
+                return FileLoadResult::TooLarge;
+            }
+            size_t offset = 0;
+            restore_interrupts(saved_flags);
+            while (offset < ram_size)
+            {
+                uint8_t chunk[256];
+                saved_flags = save_and_disable_interrupts();
+                const int locked_index = find_file(path);
+                if (locked_index < 0 || files[locked_index].size != ram_size)
+                {
+                    restore_interrupts(saved_flags);
+                    return FileLoadResult::Error;
+                }
+                const size_t remaining = ram_size - offset;
+                const size_t count = remaining < sizeof(chunk)
+                    ? remaining : sizeof(chunk);
+                for (size_t i = 0; i < count; ++i)
+                    chunk[i] = files[locked_index].bytes[offset + i];
+                restore_interrupts(saved_flags);
+                if (!sink(offset, chunk, count, context))
+                    return FileLoadResult::Error;
+                offset += count;
+            }
+            *file_size = ram_size;
+            return FileLoadResult::Loaded;
+        }
+        const ReadOnlyFileStreamer streamer = read_only_file_streamer;
+        restore_interrupts(saved_flags);
+        if (!streamer)
+            return FileLoadResult::NotFound;
+
+        size_t loaded_size = 0;
+        const FileLoadResult result = streamer(path, max_bytes, sink, context,
+                                               &loaded_size);
+        if (result != FileLoadResult::Loaded)
+            return result;
+        if (loaded_size > max_bytes)
             return FileLoadResult::TooLarge;
         *file_size = loaded_size;
         return FileLoadResult::Loaded;

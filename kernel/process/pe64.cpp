@@ -36,6 +36,49 @@ namespace
                static_cast<uint64_t>(read_u32(bytes + 4)) << 32;
     }
 
+    bool view_valid(const Process::PE64::FileView& view)
+    {
+        if (view.contiguous)
+            return view.pages == nullptr;
+        if (!view.pages || view.page_size == 0)
+            return false;
+        if (view.total_size == 0)
+            return true;
+        const size_t required_pages =
+            (view.total_size - 1) / view.page_size + 1;
+        return view.page_count >= required_pages;
+    }
+
+    bool read_view_u16(const Process::PE64::FileView& view, size_t offset,
+                       uint16_t* value)
+    {
+        uint8_t bytes[2];
+        if (!value || !Process::PE64::copy_from_file_view(view, offset, bytes, 2))
+            return false;
+        *value = read_u16(bytes);
+        return true;
+    }
+
+    bool read_view_u32(const Process::PE64::FileView& view, size_t offset,
+                       uint32_t* value)
+    {
+        uint8_t bytes[4];
+        if (!value || !Process::PE64::copy_from_file_view(view, offset, bytes, 4))
+            return false;
+        *value = read_u32(bytes);
+        return true;
+    }
+
+    bool read_view_u64(const Process::PE64::FileView& view, size_t offset,
+                       uint64_t* value)
+    {
+        uint8_t bytes[8];
+        if (!value || !Process::PE64::copy_from_file_view(view, offset, bytes, 8))
+            return false;
+        *value = read_u64(bytes);
+        return true;
+    }
+
     bool fail(Process::PE64::Error value, Process::PE64::Error* error)
     {
         if (error)
@@ -78,7 +121,7 @@ namespace
         return false;
     }
 
-    bool read_c_string(const uint8_t* image, size_t image_size,
+    bool read_c_string(const Process::PE64::FileView& view,
                        const Process::PE64::ImagePlan& plan, uint32_t rva,
                        char* output, size_t capacity)
     {
@@ -89,10 +132,12 @@ namespace
             if (rva > UINT32_MAX - i)
                 return false;
             size_t offset = 0;
-            if (!rva_to_file_offset(image_size, plan,
-                                    rva + static_cast<uint32_t>(i), 1, &offset))
+            uint8_t byte = 0;
+            if (!rva_to_file_offset(view.total_size, plan,
+                                    rva + static_cast<uint32_t>(i), 1, &offset) ||
+                !Process::PE64::copy_from_file_view(view, offset, &byte, 1))
                 return false;
-            const char value = static_cast<char>(image[offset]);
+            const char value = static_cast<char>(byte);
             output[i] = value;
             if (value == '\0')
                 return i != 0;
@@ -101,7 +146,7 @@ namespace
         return false;
     }
 
-    bool parse_imports(const uint8_t* image, size_t image_size,
+    bool parse_imports(const Process::PE64::FileView& view,
                        Process::PE64::ImagePlan* plan)
     {
         if (plan->import_rva == 0)
@@ -109,9 +154,14 @@ namespace
         /* Each IMAGE_IMPORT_DESCRIPTOR is exactly 20 bytes. */
         if (plan->import_size < 20)
             return false;
-        const size_t descriptor_count = plan->import_size / 20;
-        if (descriptor_count > Process::PE64::MAX_IMPORT_MODULES + 1)
-            return false;
+        /* The PE import-directory size may cover the containing .idata range,
+           not just the descriptor array. Scan only the bounded maximum number
+           of descriptors and require its null terminator within that range. */
+        const size_t directory_descriptors = plan->import_size / 20;
+        const size_t descriptor_count =
+            directory_descriptors < Process::PE64::MAX_IMPORT_MODULES + 1
+                ? directory_descriptors
+                : Process::PE64::MAX_IMPORT_MODULES + 1;
         bool terminated = false;
         for (size_t descriptor_index = 0;
              descriptor_index < descriptor_count; ++descriptor_index)
@@ -121,11 +171,13 @@ namespace
             if (descriptor_rva64 > UINT32_MAX)
                 return false;
             size_t descriptor_offset = 0;
-            if (!rva_to_file_offset(image_size, *plan,
+            uint8_t descriptor[20];
+            if (!rva_to_file_offset(view.total_size, *plan,
                                     static_cast<uint32_t>(descriptor_rva64),
-                                    20, &descriptor_offset))
+                                    20, &descriptor_offset) ||
+                !Process::PE64::copy_from_file_view(view, descriptor_offset,
+                                                    descriptor, 20))
                 return false;
-            const uint8_t* descriptor = image + descriptor_offset;
             const uint32_t original_thunk = read_u32(descriptor);
             const uint32_t name_rva = read_u32(descriptor + 12);
             const uint32_t first_thunk = read_u32(descriptor + 16);
@@ -142,7 +194,7 @@ namespace
             Process::PE64::ImportModule& module =
                 plan->import_modules[module_index];
             module.first_import = plan->import_count;
-            if (!read_c_string(image, image_size, *plan, name_rva,
+            if (!read_c_string(view, *plan, name_rva,
                                module.name, sizeof(module.name)))
                 return false;
 
@@ -160,14 +212,15 @@ namespace
                     return false;
                 size_t lookup_offset = 0;
                 size_t iat_offset = 0;
-                if (!rva_to_file_offset(image_size, *plan,
+                uint64_t thunk = 0;
+                if (!rva_to_file_offset(view.total_size, *plan,
                                         static_cast<uint32_t>(lookup_rva64),
                                         8, &lookup_offset) ||
-                    !rva_to_file_offset(image_size, *plan,
+                    !rva_to_file_offset(view.total_size, *plan,
                                         static_cast<uint32_t>(iat_rva64),
-                                        8, &iat_offset))
+                                        8, &iat_offset) ||
+                    !read_view_u64(view, lookup_offset, &thunk))
                     return false;
-                const uint64_t thunk = read_u64(image + lookup_offset);
                 if (thunk == 0)
                 {
                     module.import_count = plan->import_count -
@@ -194,10 +247,10 @@ namespace
                     if (thunk > UINT32_MAX)
                         return false;
                     size_t hint_offset = 0;
-                    if (!rva_to_file_offset(image_size, *plan,
+                    if (!rva_to_file_offset(view.total_size, *plan,
                                             static_cast<uint32_t>(thunk), 2,
                                             &hint_offset) ||
-                        !read_c_string(image, image_size, *plan,
+                        !read_c_string(view, *plan,
                                        static_cast<uint32_t>(thunk) + 2,
                                        import.name, sizeof(import.name)))
                         return false;
@@ -211,7 +264,7 @@ namespace
         return terminated;
     }
 
-    bool parse_relocations(const uint8_t* image, size_t image_size,
+    bool parse_relocations(const Process::PE64::FileView& view,
                            Process::PE64::ImagePlan* plan,
                            Process::PE64::Error* error)
     {
@@ -224,11 +277,12 @@ namespace
                 static_cast<uint64_t>(plan->relocation_rva) + consumed > UINT32_MAX)
                 return fail(Process::PE64::Error::InvalidRelocations, error);
             size_t block_offset = 0;
-            if (!rva_to_file_offset(image_size, *plan,
+            uint8_t block[8];
+            if (!rva_to_file_offset(view.total_size, *plan,
                     plan->relocation_rva + static_cast<uint32_t>(consumed),
-                    8, &block_offset))
+                    8, &block_offset) ||
+                !Process::PE64::copy_from_file_view(view, block_offset, block, 8))
                 return fail(Process::PE64::Error::InvalidRelocations, error);
-            const uint8_t* block = image + block_offset;
             const uint32_t page_rva = read_u32(block);
             const uint32_t block_size = read_u32(block + 4);
             if ((page_rva & 0xFFF) != 0 || page_rva >= plan->image_size ||
@@ -244,10 +298,11 @@ namespace
                 if (entry_rva64 > UINT32_MAX)
                     return fail(Process::PE64::Error::InvalidRelocations, error);
                 size_t entry_offset = 0;
-                if (!rva_to_file_offset(image_size, *plan,
-                        static_cast<uint32_t>(entry_rva64), 2, &entry_offset))
+                uint16_t item = 0;
+                if (!rva_to_file_offset(view.total_size, *plan,
+                        static_cast<uint32_t>(entry_rva64), 2, &entry_offset) ||
+                    !read_view_u16(view, entry_offset, &item))
                     return fail(Process::PE64::Error::InvalidRelocations, error);
-                const uint16_t item = read_u16(image + entry_offset);
                 const uint8_t type = static_cast<uint8_t>(item >> 12);
                 if (type == 0) /* IMAGE_REL_BASED_ABSOLUTE padding */
                     continue;
@@ -275,13 +330,53 @@ namespace Process
 {
 namespace PE64
 {
-    bool inspect(const uint8_t* image, size_t image_size, ImagePlan* plan,
-                 Error* error)
+    bool copy_from_file_view(const FileView& view, size_t offset,
+                             void* destination, size_t length)
+    {
+        if (!view_valid(view) || offset > view.total_size ||
+            length > view.total_size - offset)
+            return false;
+        if (length == 0)
+            return true;
+        if (!destination)
+            return false;
+
+        uint8_t* output = static_cast<uint8_t*>(destination);
+        if (view.contiguous)
+        {
+            for (size_t i = 0; i < length; ++i)
+                output[i] = view.contiguous[offset + i];
+            return true;
+        }
+
+        size_t remaining = length;
+        size_t cursor = offset;
+        while (remaining != 0)
+        {
+            const size_t page_index = cursor / view.page_size;
+            const size_t page_offset = cursor % view.page_size;
+            if (page_index >= view.page_count || !view.pages[page_index])
+                return false;
+            const size_t page_remaining = view.page_size - page_offset;
+            const size_t chunk = remaining < page_remaining
+                ? remaining : page_remaining;
+            const uint8_t* const page = view.pages[page_index];
+            for (size_t i = 0; i < chunk; ++i)
+                output[i] = page[page_offset + i];
+            output += chunk;
+            cursor += chunk;
+            remaining -= chunk;
+        }
+        return true;
+    }
+
+    bool inspect(const FileView& view, ImagePlan* plan, Error* error)
     {
         if (error)
             *error = Error::None;
-        if (!image || !plan)
+        if (!view_valid(view) || !plan)
             return fail(Error::InvalidArgument, error);
+        const size_t image_size = view.total_size;
         /* Keep the freestanding kernel parser independent of libc memset. */
         volatile uint8_t* plan_bytes =
             reinterpret_cast<volatile uint8_t*>(plan);
@@ -289,18 +384,28 @@ namespace PE64
             plan_bytes[i] = 0;
         if (image_size < DOS_HEADER_SIZE)
             return fail(Error::TruncatedDosHeader, error);
-        if (image[0] != 'M' || image[1] != 'Z')
+        uint8_t dos_magic[2];
+        if (!copy_from_file_view(view, 0, dos_magic, 2))
+            return fail(Error::InvalidArgument, error);
+        if (dos_magic[0] != 'M' || dos_magic[1] != 'Z')
             return fail(Error::InvalidDosSignature, error);
 
-        const uint32_t pe_offset = read_u32(image + 0x3C);
+        uint32_t pe_offset = 0;
+        if (!read_view_u32(view, 0x3C, &pe_offset))
+            return fail(Error::InvalidPEOffset, error);
         if (pe_offset < DOS_HEADER_SIZE || pe_offset > image_size)
             return fail(Error::InvalidPEOffset, error);
         if (image_size - pe_offset < 4 + COFF_HEADER_SIZE)
             return fail(Error::TruncatedPEHeader, error);
-        if (read_u32(image + pe_offset) != 0x00004550)
+        uint32_t pe_signature = 0;
+        if (!read_view_u32(view, pe_offset, &pe_signature) ||
+            pe_signature != 0x00004550)
             return fail(Error::InvalidPESignature, error);
 
-        const uint8_t* coff = image + pe_offset + 4;
+        uint8_t coff[COFF_HEADER_SIZE];
+        if (!copy_from_file_view(view, static_cast<size_t>(pe_offset) + 4,
+                                 coff, COFF_HEADER_SIZE))
+            return fail(Error::TruncatedPEHeader, error);
         if (read_u16(coff) != IMAGE_FILE_MACHINE_AMD64)
             return fail(Error::UnsupportedMachine, error);
         const uint16_t section_count = read_u16(coff + 2);
@@ -312,7 +417,10 @@ namespace PE64
             optional_offset > image_size ||
             optional_size > image_size - optional_offset)
             return fail(Error::TruncatedPEHeader, error);
-        const uint8_t* optional = image + optional_offset;
+        uint8_t optional[PE32_PLUS_FIXED_SIZE];
+        if (!copy_from_file_view(view, optional_offset, optional,
+                                 PE32_PLUS_FIXED_SIZE))
+            return fail(Error::TruncatedPEHeader, error);
         if (read_u16(optional) != IMAGE_NT_OPTIONAL_HDR64_MAGIC)
             return fail(Error::UnsupportedOptionalHeader, error);
         if ((characteristics & IMAGE_FILE_EXECUTABLE_IMAGE) == 0 ||
@@ -356,13 +464,21 @@ namespace PE64
         plan->headers_size = headers_size;
         if (directory_count > 1)
         {
-            plan->import_rva = read_u32(optional + PE32_PLUS_FIXED_SIZE + 8);
-            plan->import_size = read_u32(optional + PE32_PLUS_FIXED_SIZE + 12);
+            if (!read_view_u32(view, optional_offset + PE32_PLUS_FIXED_SIZE + 8,
+                               &plan->import_rva) ||
+                !read_view_u32(view, optional_offset + PE32_PLUS_FIXED_SIZE + 12,
+                               &plan->import_size))
+                return fail(Error::TruncatedPEHeader, error);
         }
         if (directory_count > 5)
         {
-            plan->relocation_rva = read_u32(optional + PE32_PLUS_FIXED_SIZE + 5 * 8);
-            plan->relocation_size = read_u32(optional + PE32_PLUS_FIXED_SIZE + 5 * 8 + 4);
+            if (!read_view_u32(view,
+                               optional_offset + PE32_PLUS_FIXED_SIZE + 5 * 8,
+                               &plan->relocation_rva) ||
+                !read_view_u32(view,
+                               optional_offset + PE32_PLUS_FIXED_SIZE + 5 * 8 + 4,
+                               &plan->relocation_size))
+                return fail(Error::TruncatedPEHeader, error);
         }
         if ((plan->import_rva == 0) != (plan->import_size == 0) ||
             (plan->relocation_rva == 0) != (plan->relocation_size == 0) ||
@@ -377,8 +493,11 @@ namespace PE64
         bool entry_is_executable = false;
         for (uint16_t i = 0; i < section_count; ++i)
         {
-            const uint8_t* header = image + section_table +
-                                    static_cast<size_t>(i) * SECTION_HEADER_SIZE;
+            uint8_t header[SECTION_HEADER_SIZE];
+            if (!copy_from_file_view(
+                    view, section_table + static_cast<size_t>(i) * SECTION_HEADER_SIZE,
+                    header, SECTION_HEADER_SIZE))
+                return fail(Error::InvalidSectionTable, error);
             const uint32_t virtual_size = read_u32(header + 8);
             const uint32_t virtual_address = read_u32(header + 12);
             const uint32_t raw_size = read_u32(header + 16);
@@ -434,11 +553,17 @@ namespace PE64
         if (entry_rva == 0 || entry_rva >= image_size_field ||
             !entry_is_executable)
             return fail(Error::InvalidEntryPoint, error);
-        if (!parse_imports(image, image_size, plan))
+        if (!parse_imports(view, plan))
             return fail(Error::InvalidHeader, error);
-        if (!parse_relocations(image, image_size, plan, error))
+        if (!parse_relocations(view, plan, error))
             return false;
         return true;
+    }
+
+    bool inspect(const uint8_t* image, size_t image_size, ImagePlan* plan,
+                 Error* error)
+    {
+        return inspect(make_file_view(image, image_size), plan, error);
     }
 
     bool page_permissions(const ImagePlan* plan, uint32_t page_rva,
@@ -471,35 +596,43 @@ namespace PE64
         return true;
     }
 
-    bool materialize(const uint8_t* file, size_t file_size,
-                     const ImagePlan* plan, uint8_t* mapped_image,
-                     size_t mapped_capacity)
+    bool materialize(const FileView& view, const ImagePlan* plan,
+                     uint8_t* mapped_image, size_t mapped_capacity)
     {
-        if (!file || !plan || !mapped_image ||
+        if (!view_valid(view) || !plan || !mapped_image ||
             mapped_capacity < plan->image_size ||
             plan->image_size > MAX_IMAGE_SIZE ||
-            plan->headers_size > file_size)
+            plan->headers_size > view.total_size)
             return false;
         for (size_t i = 0; i < plan->image_size; ++i)
             mapped_image[i] = 0;
-        for (size_t i = 0; i < plan->headers_size; ++i)
-            mapped_image[i] = file[i];
+        if (!copy_from_file_view(view, 0, mapped_image, plan->headers_size))
+            return false;
         for (size_t section_index = 0;
              section_index < plan->section_count; ++section_index)
         {
             const Section& section = plan->sections[section_index];
             if (section.raw_size == 0)
                 continue;
-            if (section.raw_offset > file_size ||
-                section.raw_size > file_size - section.raw_offset ||
+            if (section.raw_offset > view.total_size ||
+                section.raw_size > view.total_size - section.raw_offset ||
                 section.virtual_address > plan->image_size ||
                 section.raw_size > plan->image_size - section.virtual_address)
                 return false;
-            for (size_t i = 0; i < section.raw_size; ++i)
-                mapped_image[section.virtual_address + i] =
-                    file[section.raw_offset + i];
+            if (!copy_from_file_view(view, section.raw_offset,
+                                     mapped_image + section.virtual_address,
+                                     section.raw_size))
+                return false;
         }
         return true;
+    }
+
+    bool materialize(const uint8_t* file, size_t file_size,
+                     const ImagePlan* plan, uint8_t* mapped_image,
+                     size_t mapped_capacity)
+    {
+        return materialize(make_file_view(file, file_size), plan, mapped_image,
+                           mapped_capacity);
     }
 
     bool relocate_value(uint64_t value, uint64_t preferred_base,

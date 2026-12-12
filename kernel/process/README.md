@@ -98,13 +98,26 @@ and a warning, and PROTECT termination is always a warning. The policy lives in
 This is a single-CPU change: it does not add SMP safety, orphan reparenting, or release of a mutex
 held by an exiting thread.
 
-The PE32+ loader validates bounded AMD64 executable headers, sections, imports,
-and DIR64 relocations; it maps supported images into a ring-3 process, builds a
-Windows-style entry stack, and waits for process exit. Relocatable images can
-use a bounded search for a free 64 KiB-aligned image base. Disk-backed PE files
-are now accepted up to a 256 KiB source limit; this limit increase still needs
-a kernel build and QEMU run. The RAM VFS's own files remain limited to 4096
-bytes.
+The PE32+ loader validates bounded AMD64 executable headers, up to 32 sections
+(`MAX_SECTIONS`), up to 64 imports (`MAX_IMPORTS`), and DIR64 relocations; it
+maps supported images into a ring-3 process (requiring `image_base >=
+0x100000000` and `W^X` page permissions), builds a Windows-style entry stack,
+and waits for process exit. Relocatable images can use a bounded search for a
+free 64 KiB-aligned image base. Instead of pinning a multi-megabyte static PE
+buffer in kernel `.bss`, `PE64::launch` streams disk-backed PE files via
+`VFS::load_file_stream` / `FAT32::stream_file_result` into transient 4 KiB
+physical pages up to a 4 MiB cap (`PE_MAX_FILE_SIZE`, 1024 pages, preserving a
+64-page free-frame safety reserve), inspects and copies sections across
+noncontiguous pages through `PE64::FileView`, and releases all transient file
+pages before entering ring 3 as well as on every partial allocation, read,
+inspection, mapping, or launch failure. The RAM VFS's own cached files remain
+limited to 4096 bytes. Host tests (`make test-pe64`, `make test-pe-loader`,
+`make test-elf64-disk`) cover noncontiguous >256 KiB / 17-section PE loading
+and rollback on simulated RAM; `PE64::launch` still requires UEFI QEMU execution
+for real OVMF paging and AHCI hardware reads, and larger targets such as
+`baap programming.exe` or general desktop Windows applications remain
+blocked by low `< 4 GiB` image bases, 64-import bounds, missing dynamic DLLs,
+and missing runtime/OS subsystems.
 
 The current shim resolves its supported exports from `KERNEL32.dll`,
 `KERNELBASE.dll`, and `api-ms-win-core-*` API-set contracts (plus minimal
