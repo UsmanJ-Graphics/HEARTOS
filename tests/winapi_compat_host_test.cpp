@@ -538,6 +538,76 @@ int main()
         return 1;
     }
 
+    // Stub-page overflow and boundary checks: STUB_PAGE_SIZE (4096) bounds,
+    // module path overflow inside fixed stub-page data slots, RIP-relative
+    // command-line reachability, and stub_page + offset overflow.
+    {
+        uint8_t bounded[Process::WinAPI::STUB_PAGE_SIZE + 1]{};
+        bounded[Process::WinAPI::STUB_PAGE_SIZE] = 0x5A;
+        if (!Process::WinAPI::build_stub_page(
+                bounded, Process::WinAPI::STUB_PAGE_SIZE, 0x140000000ULL,
+                "/TEST.EXE", 0x50000000ULL, 0x50001000ULL) ||
+            bounded[Process::WinAPI::STUB_PAGE_SIZE] != 0x5A ||
+            Process::WinAPI::build_stub_page(nullptr,
+                                             Process::WinAPI::STUB_PAGE_SIZE) ||
+            Process::WinAPI::build_stub_page(
+                bounded, Process::WinAPI::STUB_PAGE_SIZE - 1) ||
+            !Process::WinAPI::build_stub_page(
+                bounded, Process::WinAPI::STUB_PAGE_SIZE, 0x140000000ULL,
+                ("/" + std::string(188, 'A')).c_str(), 0x50000000ULL,
+                0x50001000ULL) ||
+            Process::WinAPI::build_stub_page(
+                bounded, Process::WinAPI::STUB_PAGE_SIZE, 0x140000000ULL,
+                ("/" + std::string(190, 'A')).c_str(), 0x50000000ULL,
+                0x50001000ULL) ||
+            Process::WinAPI::build_stub_page(
+                bounded, Process::WinAPI::STUB_PAGE_SIZE, 0x140000000ULL,
+                "/TEST.EXE", 0x50000000ULL, 0ULL) ||
+            Process::WinAPI::build_stub_page(
+                bounded, Process::WinAPI::STUB_PAGE_SIZE, 0x140000000ULL,
+                "/TEST.EXE", 0x50000000ULL, 0x50000000ULL + 0x90000000ULL) ||
+            Process::WinAPI::build_stub_page(
+                bounded, Process::WinAPI::STUB_PAGE_SIZE, 0x140000000ULL,
+                "/TEST.EXE", 0xFFFFFFFFFFFFF000ULL, 0xFFFFFFFFFFFFE000ULL) ==
+                false)
+        {
+            std::fputs("FAIL: stub-page boundary checks\n", stderr);
+            return 1;
+        }
+        // Explicitly test >2 GiB negative distance and high address wraparound.
+        if (Process::WinAPI::build_stub_page(
+                bounded, Process::WinAPI::STUB_PAGE_SIZE, 0x140000000ULL,
+                "/TEST.EXE", 0x100000000ULL, 0x70000000ULL) ||
+            Process::WinAPI::build_stub_page(
+                bounded, Process::WinAPI::STUB_PAGE_SIZE, 0x140000000ULL,
+                "/TEST.EXE", UINT64_MAX - 0x0FFFULL, 0x1000ULL))
+        {
+            std::fputs("FAIL: stub-page RIP-relative or address overflow should fail\n", stderr);
+            return 1;
+        }
+        // Verify fixed offsets fit below STUB_PAGE_SIZE and never exceed 4 KiB
+        // across repeated resolve_import calls (including duplicate symbols).
+        if (Process::WinAPI::CRT_REALLOC_OFFSET >=
+                Process::WinAPI::STUB_PAGE_SIZE ||
+            Process::WinAPI::EXIT_PROCESS_OFFSET != 0x100)
+        {
+            std::fputs("FAIL: fixed stub offset out of STUB_PAGE_SIZE range\n", stderr);
+            return 1;
+        }
+        Process::PE64::ImportModule k32{};
+        std::strcpy(k32.name, "KERNEL32.dll");
+        Process::PE64::Import imp{};
+        std::strcpy(imp.name, "ExitProcess");
+        uint64_t a1 = 0, a2 = 0;
+        if (!Process::WinAPI::resolve_import(k32, imp, 0x50000000ULL, &a1) ||
+            !Process::WinAPI::resolve_import(k32, imp, 0x50000000ULL, &a2) ||
+            a1 != a2 || a1 != 0x50000000ULL + Process::WinAPI::EXIT_PROCESS_OFFSET)
+        {
+            std::fputs("FAIL: duplicate resolve_import did not yield identical fixed offset\n", stderr);
+            return 1;
+        }
+    }
+
     std::puts("PASS: bounded KERNEL32 console, process, memory, seek, and read-only file API stubs");
     std::puts("PASS: CRT calloc/realloc imports, overflow/zero/null/resize branches, and fixed stub bounds");
     std::puts("PASS: exact GetCommandLineA/W content, quoting, and length limits");

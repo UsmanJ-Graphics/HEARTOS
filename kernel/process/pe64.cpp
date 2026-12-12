@@ -162,13 +162,14 @@ namespace
     }
 
     bool parse_imports(const Process::PE64::FileView& view,
-                       Process::PE64::ImagePlan* plan)
+                       Process::PE64::ImagePlan* plan,
+                       Process::PE64::Error* error)
     {
         if (plan->import_rva == 0)
             return true;
         /* Each IMAGE_IMPORT_DESCRIPTOR is exactly 20 bytes. */
         if (plan->import_size < 20)
-            return false;
+            return fail(Process::PE64::Error::InvalidHeader, error);
         /* The PE import-directory size may cover the containing .idata range,
            not just the descriptor array. Scan only the bounded maximum number
            of descriptors and require its null terminator within that range. */
@@ -184,7 +185,7 @@ namespace
             const uint64_t descriptor_rva64 =
                 static_cast<uint64_t>(plan->import_rva) + descriptor_index * 20;
             if (descriptor_rva64 > UINT32_MAX)
-                return false;
+                return fail(Process::PE64::Error::InvalidHeader, error);
             size_t descriptor_offset = 0;
             uint8_t descriptor[20];
             if (!rva_to_file_offset(view.total_size, *plan,
@@ -192,7 +193,7 @@ namespace
                                     20, &descriptor_offset) ||
                 !Process::PE64::copy_from_file_view(view, descriptor_offset,
                                                     descriptor, 20))
-                return false;
+                return fail(Process::PE64::Error::InvalidHeader, error);
             const uint32_t original_thunk = read_u32(descriptor);
             const uint32_t name_rva = read_u32(descriptor + 12);
             const uint32_t first_thunk = read_u32(descriptor + 16);
@@ -201,9 +202,10 @@ namespace
                 terminated = true;
                 break;
             }
-            if (name_rva == 0 || first_thunk == 0 ||
-                plan->import_module_count >= Process::PE64::MAX_IMPORT_MODULES)
-                return false;
+            if (name_rva == 0 || first_thunk == 0)
+                return fail(Process::PE64::Error::InvalidHeader, error);
+            if (plan->import_module_count >= Process::PE64::MAX_IMPORT_MODULES)
+                return fail(Process::PE64::Error::TooManyImports, error);
 
             const size_t module_index = plan->import_module_count++;
             Process::PE64::ImportModule& module =
@@ -211,7 +213,7 @@ namespace
             module.first_import = plan->import_count;
             if (!read_c_string(view, *plan, name_rva,
                                module.name, sizeof(module.name)))
-                return false;
+                return fail(Process::PE64::Error::InvalidHeader, error);
 
             const uint32_t lookup_rva = original_thunk
                 ? original_thunk : first_thunk;
@@ -224,7 +226,7 @@ namespace
                 const uint64_t iat_rva64 = static_cast<uint64_t>(first_thunk) +
                                             thunk_index * 8;
                 if (lookup_rva64 > UINT32_MAX || iat_rva64 > UINT32_MAX)
-                    return false;
+                    return fail(Process::PE64::Error::InvalidHeader, error);
                 size_t lookup_offset = 0;
                 size_t iat_offset = 0;
                 uint64_t thunk = 0;
@@ -235,17 +237,26 @@ namespace
                                         static_cast<uint32_t>(iat_rva64),
                                         8, &iat_offset) ||
                     !read_view_u64(view, lookup_offset, &thunk))
-                    return false;
+                    return fail(Process::PE64::Error::InvalidHeader, error);
                 if (thunk == 0)
                 {
                     module.import_count = plan->import_count -
                                           module.first_import;
                     if (module.import_count == 0)
-                        return false;
+                        return fail(Process::PE64::Error::InvalidHeader, error);
                     break;
                 }
                 if (plan->import_count >= Process::PE64::MAX_IMPORTS)
-                    return false;
+                    return fail(Process::PE64::Error::TooManyImports, error);
+                /* Reject distinct thunks targeting overlapping 8-byte IAT slots
+                   so one descriptor cannot overwrite another's bound stub. */
+                for (size_t prev = 0; prev < plan->import_count; ++prev)
+                {
+                    const uint64_t prev_iat = plan->imports[prev].iat_rva;
+                    if ((iat_rva64 < prev_iat && prev_iat - iat_rva64 < 8) ||
+                        (iat_rva64 >= prev_iat && iat_rva64 - prev_iat < 8))
+                        return fail(Process::PE64::Error::InvalidHeader, error);
+                }
                 Process::PE64::Import& import =
                     plan->imports[plan->import_count++];
                 import.module_index = module_index;
@@ -254,13 +265,13 @@ namespace
                 if (import.by_ordinal)
                 {
                     if ((thunk & 0x7FFFFFFFFFFF0000ULL) != 0)
-                        return false;
+                        return fail(Process::PE64::Error::InvalidHeader, error);
                     import.ordinal = static_cast<uint16_t>(thunk);
                 }
                 else
                 {
                     if (thunk > UINT32_MAX)
-                        return false;
+                        return fail(Process::PE64::Error::InvalidHeader, error);
                     size_t hint_offset = 0;
                     if (!rva_to_file_offset(view.total_size, *plan,
                                             static_cast<uint32_t>(thunk), 2,
@@ -268,15 +279,17 @@ namespace
                         !read_c_string(view, *plan,
                                        static_cast<uint32_t>(thunk) + 2,
                                        import.name, sizeof(import.name)))
-                        return false;
+                        return fail(Process::PE64::Error::InvalidHeader, error);
                 }
                 if (thunk_index == Process::PE64::MAX_IMPORTS)
-                    return false;
+                    return fail(Process::PE64::Error::TooManyImports, error);
             }
             if (module.import_count == 0)
-                return false;
+                return fail(Process::PE64::Error::InvalidHeader, error);
         }
-        return terminated;
+        if (!terminated)
+            return fail(Process::PE64::Error::InvalidHeader, error);
+        return true;
     }
 
     bool parse_relocations(const Process::PE64::FileView& view,
@@ -566,8 +579,8 @@ namespace PE64
         if (entry_rva == 0 || entry_rva >= image_size_field ||
             !entry_is_executable)
             return fail(Error::InvalidEntryPoint, error);
-        if (!parse_imports(view, plan))
-            return fail(Error::InvalidHeader, error);
+        if (!parse_imports(view, plan, error))
+            return false;
         if (!parse_relocations(view, plan, error))
             return false;
         return true;

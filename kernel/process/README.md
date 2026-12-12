@@ -99,14 +99,20 @@ This is a single-CPU change: it does not add SMP safety, orphan reparenting, or 
 held by an exiting thread.
 
 The PE32+ loader validates bounded AMD64 executable headers, up to 32 sections
-(`MAX_SECTIONS`), up to 64 imports (`MAX_IMPORTS`), and DIR64 relocations; it
+(`MAX_SECTIONS`), up to 256 imports (`MAX_IMPORTS`), and DIR64 relocations; it
 maps supported images into a ring-3 process (permitting `image_base` in either
 the safe low window `[0x400000, 0x40000000)` when
 `Memory::Physical::is_low_user_range_safe` confirms no kernel, boot, firmware,
 framebuffer, or non-conventional memory collision, or `[0x100000000,
 0x8000000000)` above 4 GiB, always enforcing `W^X` page permissions and keeping
 `< 0x400000` and `[0x40000000, 0x100000000)` closed to ring 3), builds a
-Windows-style entry stack, and waits for process exit. Non-relocatable images
+Windows-style entry stack, and waits for process exit. Raising `MAX_IMPORTS`
+to 256 grows only the static `.bss` `ImagePlan` by ~16.5 KiB and adds zero stack
+allocations: each resolved import patches an 8-byte IAT slot inside the PE
+image's own writable section while sharing one fixed 4 KiB WinAPI stub page
+(`WinAPI::STUB_PAGE_SIZE`, stub offsets `0x100`..`0xFA0`), and `parse_imports`
+rejects malformed tables including empty thunk arrays and overlapping IAT RVAs
+while returning `Error::TooManyImports` above 256 imports or 8 modules. Non-relocatable images
 (such as `0x400000` binaries without valid `.reloc` DIR64 fixups) run only at
 their preferred base when safe and free; relocatable images try at most 64
 64 KiB-aligned candidates inside the safe low window before falling back to
@@ -131,8 +137,10 @@ protected kernel, split-sibling, and `PML4[510]` direct-map read `#PF`
 termination at `RIP ~ 0x400000`, and `/LOWBASE.EXE` launch during UEFI QEMU boot. Real OVMF
 paging, ring-3 privilege separation, and AHCI hardware reads still require UEFI
 QEMU execution, and larger targets such as `baap programming.exe` or general
-desktop Windows applications remain blocked by 145 imports (`> 64`), missing
-dynamic DLLs, CRT/thread/TLS/SEH gaps, and missing OS subsystems.
+desktop Windows applications remain blocked by unsupported Win32/CRT APIs among
+its 145 imports, missing
+dynamic DLLs, CRT/thread/TLS/SEH gaps, and missing OS subsystems (even though
+145 total imports now fit inside `MAX_IMPORTS = 256`).
 
 The current shim resolves its supported exports from `KERNEL32.dll`,
 `KERNELBASE.dll`, and `api-ms-win-core-*` API-set contracts (plus minimal

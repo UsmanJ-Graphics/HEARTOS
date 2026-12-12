@@ -10,7 +10,10 @@ namespace PE64
 {
     constexpr size_t MAX_SECTIONS = 32;
     constexpr size_t MAX_IMPORT_MODULES = 8;
-    constexpr size_t MAX_IMPORTS = 64;
+    /* Each resolved import patches an 8-byte IAT slot inside the PE image's
+       writable section while sharing one fixed 4 KiB WinAPI stub page; raising
+       this bound to 256 grows only the static `.bss` ImagePlan (~16.5 KiB). */
+    constexpr size_t MAX_IMPORTS = 256;
     constexpr size_t MAX_RELOCATIONS = 256;
     constexpr size_t IMPORT_MODULE_NAME_LENGTH = 32;
     constexpr size_t IMPORT_NAME_LENGTH = 64;
@@ -38,7 +41,8 @@ namespace PE64
         InvalidEntryPoint,
         InvalidRelocations,
         UnsupportedRelocation,
-        TooManyRelocations
+        TooManyRelocations,
+        TooManyImports
     };
 
     struct Section

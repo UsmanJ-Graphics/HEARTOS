@@ -173,6 +173,7 @@ namespace
         uint64_t min_used_pages = 103;
         uint64_t max_used_pages = 120;
         bool check_low_guard = false;
+        uint32_t primary_iat_rva = 0x2050;
         uint32_t extra_iat_rva = 0;
         uint32_t extra_stub_offset = 0;
         bool verified_child = false;
@@ -185,7 +186,123 @@ namespace
     std::vector<uint8_t> g_lowbase_reloc_small_pe;
     std::vector<uint8_t> g_below_guard_pe;
     std::vector<uint8_t> g_crt_realloc_pe;
+    std::vector<uint8_t> g_imports_145_pe;
+    std::vector<uint8_t> g_imports_256_pe;
+    std::vector<uint8_t> g_imports_257_pe;
     size_t g_ioerr_chunks = 0;
+
+    std::vector<uint8_t> build_many_imports_pe(size_t total_imports,
+                                               uint64_t preferred_base)
+    {
+        constexpr uint32_t TEXT_RAW = 0x400;
+        constexpr uint32_t IDATA_RAW = 0x600;
+        constexpr uint32_t IDATA_RVA = 0x2000;
+        constexpr uint32_t IDATA_SIZE = 0x5000;
+        std::vector<uint8_t> img(IDATA_RAW + IDATA_SIZE, 0);
+        auto w16 = [&](size_t off, uint16_t v) {
+            img[off] = static_cast<uint8_t>(v);
+            img[off + 1] = static_cast<uint8_t>(v >> 8);
+        };
+        auto w32 = [&](size_t off, uint32_t v) {
+            for (size_t b = 0; b < 4; ++b)
+                img[off + b] = static_cast<uint8_t>(v >> (b * 8));
+        };
+        auto w64 = [&](size_t off, uint64_t v) {
+            w32(off, static_cast<uint32_t>(v));
+            w32(off + 4, static_cast<uint32_t>(v >> 32));
+        };
+        auto r2o = [&](uint32_t rva) -> size_t {
+            return IDATA_RAW + (rva - IDATA_RVA);
+        };
+        const size_t pe_off = 0x80;
+        const size_t opt = pe_off + 24;
+        const size_t sec = opt + 0xF0;
+        img[0] = 'M'; img[1] = 'Z';
+        w32(0x3C, pe_off);
+        w32(pe_off, 0x00004550);
+        w16(pe_off + 4, 0x8664);
+        w16(pe_off + 6, 2);
+        w16(pe_off + 20, 0xF0);
+        w16(pe_off + 22, 0x0002);
+        w16(opt, 0x20B);
+        w32(opt + 16, 0x1000);
+        w64(opt + 24, preferred_base);
+        w32(opt + 32, 0x1000);
+        w32(opt + 36, 0x200);
+        w32(opt + 56, IDATA_RVA + IDATA_SIZE);
+        w32(opt + 60, 0x400);
+        w32(opt + 108, 16);
+        // Descriptor table at 0x2000 (KERNEL32 + UCRTBASE + terminator = 60 bytes).
+        w32(opt + 112 + 8, IDATA_RVA);
+        w32(opt + 112 + 12, 60);
+        w32(sec + 8, 0x1000);
+        w32(sec + 12, 0x1000);
+        w32(sec + 16, 0x200);
+        w32(sec + 20, TEXT_RAW);
+        w32(sec + 36, 0x60000020);
+        img[TEXT_RAW] = 0xC3;
+        w32(sec + 40 + 8, IDATA_SIZE);
+        w32(sec + 40 + 12, IDATA_RVA);
+        w32(sec + 40 + 16, IDATA_SIZE);
+        w32(sec + 40 + 20, IDATA_RAW);
+        w32(sec + 40 + 36, 0xC0000040);
+
+        const size_t k32_count = (total_imports + 1) / 2;
+        const size_t ucrt_count = total_imports - k32_count;
+        std::memcpy(&img[r2o(0x2040)], "KERNEL32.dll", 13);
+        std::memcpy(&img[r2o(0x2060)], "UCRTBASE.dll", 13);
+
+        // Place first IAT slot at 0x2050 so default child verification checks it
+        // directly when ExitProcess is first, and keep contiguous IAT slots after.
+        uint32_t ilt_k32 = 0x2200;
+        uint32_t iat_k32 = 0x2050;
+        // Note: place UCRTBASE IAT/ILT cleanly past MAX_IMPORTS slots of KERNEL32.
+        // Wait: 0x2050..0x2050+8*130 = 0x2460 (overlapping 0x2200 ILT if we aren't
+        // careful). Instead place IAT at 0x2C00 and check first slot via extra_iat_rva!
+        (void)iat_k32;
+        uint32_t ilt_cursor = ilt_k32;
+        uint32_t iat_cursor = 0x2C00;
+        uint32_t name_cursor = 0x3600;
+        static const char* const k32_names[] = {
+            "ExitProcess", "GetLastError", "VirtualAlloc", "VirtualFree"
+        };
+        static const char* const ucrt_names[] = {
+            "malloc", "calloc", "realloc", "free"
+        };
+        // Also populate 0x2050 (unused) cleanly or put ExitProcess at 0x2C00.
+        w32(r2o(0x2000), ilt_cursor);
+        w32(r2o(0x2000) + 12, 0x2040);
+        w32(r2o(0x2000) + 16, iat_cursor);
+        for (size_t i = 0; i < k32_count; ++i)
+        {
+            const char* fn = k32_names[i % 4];
+            w16(r2o(name_cursor), 0);
+            std::memcpy(&img[r2o(name_cursor + 2)], fn, std::strlen(fn) + 1);
+            w64(r2o(ilt_cursor), name_cursor);
+            w64(r2o(iat_cursor), name_cursor);
+            ilt_cursor += 8;
+            iat_cursor += 8;
+            name_cursor += 32;
+        }
+        ilt_cursor += 8;
+        iat_cursor += 8;
+
+        w32(r2o(0x2014), ilt_cursor);
+        w32(r2o(0x2014) + 12, 0x2060);
+        w32(r2o(0x2014) + 16, iat_cursor);
+        for (size_t i = 0; i < ucrt_count; ++i)
+        {
+            const char* fn = ucrt_names[i % 4];
+            w16(r2o(name_cursor), 0);
+            std::memcpy(&img[r2o(name_cursor + 2)], fn, std::strlen(fn) + 1);
+            w64(r2o(ilt_cursor), name_cursor);
+            w64(r2o(iat_cursor), name_cursor);
+            ilt_cursor += 8;
+            iat_cursor += 8;
+            name_cursor += 32;
+        }
+        return img;
+    }
 
     std::vector<uint8_t> build_large_17_section_pe(uint64_t preferred_base)
     {
@@ -362,6 +479,12 @@ namespace
             src = &g_below_guard_pe;
         else if (std::strcmp(path, "/CRT_REALLOC.EXE") == 0)
             src = &g_crt_realloc_pe;
+        else if (std::strcmp(path, "/IMPORTS145.EXE") == 0)
+            src = &g_imports_145_pe;
+        else if (std::strcmp(path, "/IMPORTS256.EXE") == 0)
+            src = &g_imports_256_pe;
+        else if (std::strcmp(path, "/IMPORTS257.EXE") == 0)
+            src = &g_imports_257_pe;
         else if (std::strcmp(path, "/TOOBIG.EXE") == 0)
         {
             if (max_bytes < 4 * 1024 * 1024 + 512)
@@ -448,8 +571,8 @@ namespace Process
                 !V::translate_user_in_address_space(&g_child.space, 0x80000000ULL, &dummy);
         }
         if (V::translate_user_in_address_space(&g_child.space,
-                                               image_base + 0x2050, &phys_iat,
-                                               true))
+                                               image_base + g_child.primary_iat_rva,
+                                               &phys_iat, true))
         {
             uint64_t bound = 0;
             std::memcpy(&bound, Memory::phys_to_ptr(phys_iat), sizeof(bound));
@@ -506,6 +629,9 @@ int main()
     g_lowbase_reloc_small_pe = build_small_pe(0x400000ULL, true);
     g_below_guard_pe = build_small_pe(0x100000ULL, true);
     g_crt_realloc_pe = build_small_pe(0x140000000ULL, false);
+    g_imports_145_pe = build_many_imports_pe(145, 0x140000000ULL);
+    g_imports_256_pe = build_many_imports_pe(256, 0x140000000ULL);
+    g_imports_257_pe = build_many_imports_pe(257, 0x140000000ULL);
     // Append a second import descriptor (UCRTBASE.dll -> realloc) in g_crt_realloc_pe.
     {
         auto w16 = [&](size_t off, uint16_t v) {
@@ -721,6 +847,45 @@ int main()
         CHECK(exit_code == 77);
         CHECK(g_child.verified_child);
         CHECK(avail() == free_crt);
+    }
+
+    // 13. 145- and 256-import PE32+ binaries load, bind duplicate/multi-module
+    // IAT slots to the single shared stub page, and tear down with zero leaks;
+    // 257 imports fail cleanly with zero leaked pages.
+    {
+        const uint64_t free_imp = avail();
+        g_child = {};
+        g_child.pre_launch_free = free_imp;
+        g_child.image_pages = 7; // headers + .text + 5 pages of .idata
+        g_child.min_used_pages = 12;
+        g_child.max_used_pages = 30;
+        g_child.primary_iat_rva = 0x2C00; // KERNEL32!ExitProcess (slot 0)
+        // 145 imports: k32=73 + 1 null QWORD terminator + ucrt index 71 ("free")
+        // -> last IAT slot is at 0x2C00 + (73 + 1 + 71) * 8 = 0x2C00 + 145 * 8.
+        g_child.extra_iat_rva = 0x2C00 + 145 * 8;
+        g_child.extra_stub_offset = Process::WinAPI::CRT_FREE_OFFSET;
+        CHECK(Process::PE64::launch("/IMPORTS145.EXE", "", &exit_code));
+        CHECK(exit_code == 77);
+        CHECK(g_child.verified_child);
+        CHECK(avail() == free_imp);
+
+        g_child = {};
+        g_child.pre_launch_free = free_imp;
+        g_child.image_pages = 7;
+        g_child.min_used_pages = 12;
+        g_child.max_used_pages = 30;
+        g_child.primary_iat_rva = 0x2C00;
+        // 256 imports: k32=128 + 1 null QWORD + ucrt index 127 ("free") -> 256*8.
+        g_child.extra_iat_rva = 0x2C00 + 256 * 8;
+        g_child.extra_stub_offset = Process::WinAPI::CRT_FREE_OFFSET;
+        CHECK(Process::PE64::launch("/IMPORTS256.EXE", "", &exit_code));
+        CHECK(exit_code == 77);
+        CHECK(g_child.verified_child);
+        CHECK(avail() == free_imp);
+
+        g_child = {};
+        CHECK(!Process::PE64::launch("/IMPORTS257.EXE", "", &exit_code));
+        CHECK(avail() == free_imp);
     }
 
     (void)kt;

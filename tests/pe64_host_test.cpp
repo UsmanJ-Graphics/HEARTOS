@@ -471,6 +471,306 @@ int main()
         }
     }
 
+    // Import capacity boundary and malformed import-table tests (64, 65, 145,
+    // 256 supported + duplicates; 257 and >MAX_IMPORT_MODULES rejected;
+    // malformed descriptor/thunk/overlapping IAT tables rejected).
+    {
+        struct ExportSpec
+        {
+            const char* name;
+            uint32_t offset;
+        };
+        static const ExportSpec k32_exports[] = {
+            {"ExitProcess", Process::WinAPI::EXIT_PROCESS_OFFSET},
+            {"GetLastError", Process::WinAPI::GET_LAST_ERROR_OFFSET},
+            {"SetLastError", Process::WinAPI::SET_LAST_ERROR_OFFSET},
+            {"VirtualAlloc", Process::WinAPI::VIRTUAL_ALLOC_OFFSET},
+            {"VirtualFree", Process::WinAPI::VIRTUAL_FREE_OFFSET},
+            {"GetStdHandle", Process::WinAPI::GET_STD_HANDLE_OFFSET},
+            {"WriteFile", Process::WinAPI::WRITE_FILE_OFFSET},
+            {"GetTickCount64", Process::WinAPI::GET_TICK_COUNT64_OFFSET}
+        };
+        static const ExportSpec ucrt_exports[] = {
+            {"malloc", Process::WinAPI::CRT_MALLOC_OFFSET},
+            {"calloc", Process::WinAPI::CRT_CALLOC_OFFSET},
+            {"realloc", Process::WinAPI::CRT_REALLOC_OFFSET},
+            {"free", Process::WinAPI::CRT_FREE_OFFSET},
+            {"memcpy", Process::WinAPI::CRT_MEMCPY_OFFSET},
+            {"memmove", Process::WinAPI::CRT_MEMMOVE_OFFSET},
+            {"memset", Process::WinAPI::CRT_MEMSET_OFFSET},
+            {"strlen", Process::WinAPI::CRT_STRLEN_OFFSET}
+        };
+        struct BuiltImportPE
+        {
+            std::vector<uint8_t> bytes;
+            uint32_t image_size;
+            std::vector<uint64_t> expected_iat_rvas;
+            std::vector<uint32_t> expected_offsets;
+        };
+        auto build_import_pe = [&](size_t total_imports, size_t module_count) {
+            BuiltImportPE out{};
+            constexpr uint32_t TEXT_RAW = 0x400;
+            constexpr uint32_t IDATA_RAW = 0x600;
+            constexpr uint32_t IDATA_RVA = 0x2000;
+            constexpr uint32_t IDATA_SIZE = 0x5000;
+            out.image_size = IDATA_RVA + IDATA_SIZE; // 0x7000
+            out.bytes.assign(IDATA_RAW + IDATA_SIZE, 0);
+            auto& pe = out.bytes;
+            auto w16 = [&](size_t off, uint16_t v) {
+                pe[off] = static_cast<uint8_t>(v);
+                pe[off + 1] = static_cast<uint8_t>(v >> 8);
+            };
+            auto w32 = [&](size_t off, uint32_t v) {
+                for (size_t b = 0; b < 4; ++b)
+                    pe[off + b] = static_cast<uint8_t>(v >> (b * 8));
+            };
+            auto w64 = [&](size_t off, uint64_t v) {
+                w32(off, static_cast<uint32_t>(v));
+                w32(off + 4, static_cast<uint32_t>(v >> 32));
+            };
+            auto r2o = [&](uint32_t rva) -> size_t {
+                return IDATA_RAW + (rva - IDATA_RVA);
+            };
+            const size_t pe_off = 0x80;
+            const size_t opt = pe_off + 24;
+            const size_t sec = opt + 0xF0;
+            pe[0] = 'M'; pe[1] = 'Z';
+            w32(0x3C, pe_off);
+            w32(pe_off, 0x00004550);
+            w16(pe_off + 4, 0x8664);
+            w16(pe_off + 6, 2);
+            w16(pe_off + 20, 0xF0);
+            w16(pe_off + 22, 0x0002);
+            w16(opt, 0x20B);
+            w32(opt + 16, 0x1000);
+            w64(opt + 24, 0x140000000ULL);
+            w32(opt + 32, 0x1000);
+            w32(opt + 36, 0x200);
+            w32(opt + 56, out.image_size);
+            w32(opt + 60, 0x400);
+            w32(opt + 108, 16);
+            w32(opt + 112 + 8, IDATA_RVA);
+            w32(opt + 112 + 12, static_cast<uint32_t>((module_count + 1) * 20));
+            // .text (RX)
+            w32(sec + 8, 0x1000);
+            w32(sec + 12, 0x1000);
+            w32(sec + 16, 0x200);
+            w32(sec + 20, TEXT_RAW);
+            w32(sec + 36, 0x60000020);
+            pe[TEXT_RAW] = 0xC3;
+            // .idata (RW)
+            w32(sec + 40 + 8, IDATA_SIZE);
+            w32(sec + 40 + 12, IDATA_RVA);
+            w32(sec + 40 + 16, IDATA_SIZE);
+            w32(sec + 40 + 20, IDATA_RAW);
+            w32(sec + 40 + 36, 0xC0000040);
+
+            uint32_t ilt_cursor = 0x2200;
+            uint32_t iat_cursor = 0x2C00;
+            uint32_t name_cursor = 0x3600;
+            size_t emitted = 0;
+            for (size_t m = 0; m < module_count; ++m)
+            {
+                const size_t remaining_modules = module_count - m;
+                const size_t remaining_imports = total_imports - emitted;
+                const size_t count = (remaining_imports + remaining_modules - 1) /
+                                     remaining_modules;
+                const bool use_ucrt = (m % 2) != 0;
+                const uint32_t dll_rva = static_cast<uint32_t>(0x2100 + m * 16);
+                const char* dll_name = use_ucrt ? "UCRTBASE.dll" : "KERNEL32.dll";
+                std::memcpy(&pe[r2o(dll_rva)], dll_name, std::strlen(dll_name) + 1);
+                const uint32_t desc_rva = static_cast<uint32_t>(0x2000 + m * 20);
+                w32(r2o(desc_rva), ilt_cursor);
+                w32(r2o(desc_rva) + 12, dll_rva);
+                w32(r2o(desc_rva) + 16, iat_cursor);
+
+                for (size_t k = 0; k < count; ++k)
+                {
+                    const ExportSpec& spec = use_ucrt
+                        ? ucrt_exports[emitted % 8]
+                        : k32_exports[emitted % 8];
+                    const uint32_t hn_rva = name_cursor;
+                    w16(r2o(hn_rva), 0);
+                    std::memcpy(&pe[r2o(hn_rva + 2)], spec.name,
+                                std::strlen(spec.name) + 1);
+                    w64(r2o(ilt_cursor), hn_rva);
+                    w64(r2o(iat_cursor), hn_rva);
+                    out.expected_iat_rvas.push_back(iat_cursor);
+                    out.expected_offsets.push_back(spec.offset);
+                    ilt_cursor += 8;
+                    iat_cursor += 8;
+                    name_cursor += 32;
+                    ++emitted;
+                }
+                // Null-terminate this descriptor's ILT and IAT.
+                ilt_cursor += 8;
+                iat_cursor += 8;
+            }
+            return out;
+        };
+
+        const size_t accepted_counts[] = {64, 65, 145, 256};
+        for (size_t count : accepted_counts)
+        {
+            const size_t modules = (count >= 145) ? 2 : 1;
+            const BuiltImportPE pe = build_import_pe(count, modules);
+            Process::PE64::ImagePlan iplan{};
+            Process::PE64::Error ierr{};
+            std::vector<uint8_t> mapped(pe.image_size, 0);
+            if (!Process::PE64::inspect(pe.bytes.data(), pe.bytes.size(),
+                                        &iplan, &ierr) ||
+                ierr != Error::None || iplan.import_count != count ||
+                iplan.import_module_count != modules ||
+                !Process::PE64::materialize(pe.bytes.data(), pe.bytes.size(),
+                                            &iplan, mapped.data(),
+                                            mapped.size()) ||
+                !Process::PE64::bind_imports(mapped.data(), mapped.size(),
+                                             &iplan, 0x50000000ULL))
+            {
+                std::fprintf(stderr,
+                             "FAIL: expected %zu imports across %zu modules to inspect and bind (err=%u count=%zu)\n",
+                             count, modules, static_cast<unsigned>(ierr),
+                             iplan.import_count);
+                return 1;
+            }
+            for (size_t idx = 0; idx < count; ++idx)
+            {
+                uint64_t bound = 0;
+                std::memcpy(&bound, &mapped[pe.expected_iat_rvas[idx]],
+                            sizeof(bound));
+                if (bound != 0x50000000ULL + pe.expected_offsets[idx])
+                {
+                    std::fprintf(stderr,
+                                 "FAIL: IAT slot %zu mismatch for count=%zu\n",
+                                 idx, count);
+                    return 1;
+                }
+            }
+        }
+
+        // Single-module 256 imports also passes, confirming duplicates bind cleanly.
+        {
+            const BuiltImportPE pe256_one = build_import_pe(256, 1);
+            Process::PE64::ImagePlan p{};
+            Process::PE64::Error e{};
+            std::vector<uint8_t> mapped(pe256_one.image_size, 0);
+            if (!Process::PE64::inspect(pe256_one.bytes.data(),
+                                        pe256_one.bytes.size(), &p, &e) ||
+                p.import_count != 256 ||
+                !Process::PE64::materialize(pe256_one.bytes.data(),
+                                            pe256_one.bytes.size(), &p,
+                                            mapped.data(), mapped.size()) ||
+                !Process::PE64::bind_imports(mapped.data(), mapped.size(),
+                                             &p, 0x60000000ULL))
+            {
+                std::fputs("FAIL: expected 256 imports in 1 module to inspect and bind\n", stderr);
+                return 1;
+            }
+            uint64_t slot0 = 0, slot8 = 0;
+            std::memcpy(&slot0, &mapped[pe256_one.expected_iat_rvas[0]], 8);
+            std::memcpy(&slot8, &mapped[pe256_one.expected_iat_rvas[8]], 8);
+            if (slot0 != slot8 ||
+                slot0 != 0x60000000ULL + Process::WinAPI::EXIT_PROCESS_OFFSET)
+            {
+                std::fputs("FAIL: duplicate imports did not bind to identical stub offsets\n", stderr);
+                return 1;
+            }
+        }
+
+        // >MAX_IMPORTS (257 in 1 module and 257 across 2 modules) -> TooManyImports.
+        for (size_t mods : {size_t(1), size_t(2)})
+        {
+            const BuiltImportPE pe257 = build_import_pe(
+                Process::PE64::MAX_IMPORTS + 1, mods);
+            Process::PE64::ImagePlan p{};
+            Process::PE64::Error e{};
+            if (Process::PE64::inspect(pe257.bytes.data(), pe257.bytes.size(),
+                                       &p, &e) ||
+                e != Error::TooManyImports)
+            {
+                std::fprintf(stderr,
+                             "FAIL: expected TooManyImports for 257 imports across %zu modules (err=%u)\n",
+                             mods, static_cast<unsigned>(e));
+                return 1;
+            }
+        }
+
+        // >MAX_IMPORT_MODULES (9 non-null descriptors) -> TooManyImports.
+        {
+            const BuiltImportPE pe9mod = build_import_pe(
+                Process::PE64::MAX_IMPORT_MODULES + 1,
+                Process::PE64::MAX_IMPORT_MODULES + 1);
+            Process::PE64::ImagePlan p{};
+            Process::PE64::Error e{};
+            if (Process::PE64::inspect(pe9mod.bytes.data(), pe9mod.bytes.size(),
+                                       &p, &e) ||
+                e != Error::TooManyImports)
+            {
+                std::fputs("FAIL: expected TooManyImports above MAX_IMPORT_MODULES\n", stderr);
+                return 1;
+            }
+        }
+
+        // Malformed import tables:
+        // 1) Duplicate / overlapping FirstThunk (IAT RVA) across descriptors.
+        {
+            BuiltImportPE dup_iat = build_import_pe(4, 2);
+            const size_t desc1_off = 0x600 + 20;
+            // Copy descriptor 0's FirstThunk (0x2C00) into descriptor 1.
+            std::memcpy(&dup_iat.bytes[desc1_off + 16],
+                        &dup_iat.bytes[0x600 + 16], 4);
+            Process::PE64::ImagePlan p{};
+            Process::PE64::Error e{};
+            if (Process::PE64::inspect(dup_iat.bytes.data(),
+                                       dup_iat.bytes.size(), &p, &e) ||
+                e != Error::InvalidHeader)
+            {
+                std::fputs("FAIL: reject overlapping IAT slots across descriptors\n", stderr);
+                return 1;
+            }
+            // Partially overlapping unaligned FirstThunk (0x2C04 overlaps 0x2C00..0x2C07).
+            const uint32_t unaligned_iat = 0x2C04;
+            for (size_t b = 0; b < 4; ++b)
+                dup_iat.bytes[desc1_off + 16 + b] =
+                    static_cast<uint8_t>(unaligned_iat >> (b * 8));
+            if (Process::PE64::inspect(dup_iat.bytes.data(),
+                                       dup_iat.bytes.size(), &p, &e) ||
+                e != Error::InvalidHeader)
+            {
+                std::fputs("FAIL: reject unaligned overlapping IAT RVA\n", stderr);
+                return 1;
+            }
+        }
+
+        // 2) Empty thunk list (ILT[0] == 0) -> InvalidHeader.
+        make_import_image();
+        put64(0x440, 0);
+        if (!rejected("reject descriptor with empty thunk list", Error::InvalidHeader)) return 1;
+
+        // 3) Ordinal import with non-zero reserved bits 16..62 -> InvalidHeader.
+        make_import_image();
+        put64(0x440, 0x8000000100000001ULL);
+        if (!rejected("reject malformed ordinal thunk bits", Error::InvalidHeader)) return 1;
+
+        // 4) Truncated Hint/Name RVA pointing outside sections -> InvalidHeader.
+        make_import_image();
+        put64(0x440, 0x2FFFULL);
+        if (!rejected("reject import Hint/Name RVA past section data", Error::InvalidHeader)) return 1;
+
+        // 5) Read-only IAT section fails PE64::bind_imports cleanly.
+        make_import_image();
+        put32(SECTION_TABLE + 40 + 36, 0x40000040); // MEM_READ only
+        if (!Process::PE64::inspect(image, sizeof(image), &plan, &error) ||
+            !Process::PE64::materialize(image, sizeof(image), &plan,
+                                        mapped_image, sizeof(mapped_image)) ||
+            Process::PE64::bind_imports(mapped_image, sizeof(mapped_image),
+                                        &plan, 0x50000000ULL))
+        {
+            std::fputs("FAIL: reject bind_imports against read-only IAT section\n", stderr);
+            return 1;
+        }
+    }
+
     std::puts("PASS: PE32+ x86-64 imports, image materialization, and DIR64 relocations");
     return 0;
 }

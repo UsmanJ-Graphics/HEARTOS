@@ -1283,11 +1283,15 @@ namespace WinAPI
             page[MODULE_PATH_DATA_OFFSET + path_length++] = 'C';
             page[MODULE_PATH_DATA_OFFSET + path_length++] = ':';
         }
+        const size_t ascii_path_cap =
+            MODULE_PATH_WIDE_OFFSET - MODULE_PATH_DATA_OFFSET;
+        const size_t wide_path_cap =
+            (GET_FILE_ATTRIBUTES_W_OFFSET - MODULE_PATH_WIDE_OFFSET) / 2;
+        const size_t max_path_bytes =
+            ascii_path_cap < wide_path_cap ? ascii_path_cap : wide_path_cap;
         const char* const fallback_path = "C:\\HEARTOS.EXE";
         const char* source_path = module_path ? module_path : fallback_path;
-        while (*source_path &&
-               path_length + 1 < MODULE_PATH_WIDE_OFFSET -
-                                     MODULE_PATH_DATA_OFFSET)
+        while (*source_path && path_length + 1 < max_path_bytes)
         {
             const char value = *source_path++;
             if (static_cast<uint8_t>(value) >= 0x80)

@@ -266,9 +266,14 @@ any allocation or mapping failure, with `realloc(NULL, 0) -> NULL`,
 4096-byte `REALLOC.EXE` fixture (`build_memory_api_pe64.py --realloc-suite`)
 plus `make test-user-realloc` (real `process.cpp` on simulated RAM) and Unicorn
 stub tests cover `realloc` grow/shrink/null/zero/isolation/failure-preservation
-and cleanup. Other unsupported imports (`145` total in `baap programming.exe`
-vs the `64`-import limit) and missing runtime features still prevent running
-`baap programming.exe`; these CRT stubs remain single-CPU and await QEMU runs on Linux.
+and cleanup. Raising `PE64::MAX_IMPORTS` from `64` to `256` (with `Error::TooManyImports`
+and overlapping `iat_rva` rejection in `parse_imports`) adds `~16.5 KiB` only to the
+static `.bss` `ImagePlan` in `pe_loader.cpp` while keeping all fixed WinAPI stub
+offsets inside one shared `4096`-byte stub page (tested on `64`, `65`, `145`,
+`256`, `257`, duplicate, and malformed import fixtures, plus stub-page bounds);
+unsupported imports among `baap programming.exe`'s `145` imports, missing DLL
+loading, and missing runtime features still prevent running `baap programming.exe`
+and general Windows applications; these CRT stubs remain single-CPU and await QEMU runs on Linux.
 
 ## Progress estimate
 
