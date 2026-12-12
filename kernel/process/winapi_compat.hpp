@@ -12,6 +12,13 @@ namespace WinAPI
     constexpr size_t STUB_PAGE_SIZE = 4096;
     constexpr size_t COMMAND_LINE_WIDE_OFFSET = 512;
     constexpr size_t COMMAND_LINE_MAX_CHARS = 320;
+    constexpr uint32_t INITIALIZE_CRITICAL_SECTION_OFFSET = 0x000;
+    constexpr uint32_t DELETE_CRITICAL_SECTION_OFFSET = 0x020;
+    constexpr uint32_t ENTER_CRITICAL_SECTION_OFFSET = 0x040;
+    constexpr uint32_t LEAVE_CRITICAL_SECTION_OFFSET = 0x060;
+    constexpr uint32_t TRY_ENTER_CRITICAL_SECTION_OFFSET = 0x080;
+    constexpr uint32_t SET_CRITICAL_SECTION_SPIN_COUNT_OFFSET = 0x0A0;
+    constexpr uint32_t CRITICAL_SECTION_FAILFAST_OFFSET = 0x0E0;
     constexpr uint32_t EXIT_PROCESS_OFFSET = 0x100;
     constexpr uint32_t GET_STD_HANDLE_OFFSET = 0x120;
     constexpr uint32_t GET_LAST_ERROR_OFFSET = 0x160;

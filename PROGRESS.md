@@ -326,6 +326,25 @@ unsupported imports and runtime dependencies remain. Host tests and fixture
 generation are not QEMU execution; running `hrun TLSTEST.EXE` in Linux/QEMU and
 observing its success line plus exit code zero remains pending.
 
+The next bounded Win64 subset adds `InitializeCriticalSection`,
+`DeleteCriticalSection`, `EnterCriticalSection`, `LeaveCriticalSection`,
+`TryEnterCriticalSection`, and `SetCriticalSectionSpinCount` (syscalls 66–71).
+The implementation validates and safely copies the 40-byte x64 structure,
+uses its process-private user address for state, supports recursive ownership,
+and records but does not busy-wait on the spin count. It does not add user
+threads, kernel metadata allocation, or SMP locking. Invalid void-API
+operations are contained by terminating the current process, not by Windows
+SEH; cross-thread blocking is unsupported. The deterministic `CRITSECT.EXE`
+is exactly 4096 bytes, is included in the launcher disk, and exercises the
+generated stubs. Host process/stub/PE tests, optional Unicorn execution, and
+fixture reproducibility pass. The changed kernel translation units compile
+with the project's freestanding flags. Full UEFI packaging could not run in
+this Windows environment: the top-level submake parses the drive-letter output
+path as a target separator, and the direct GNU-EFI recipe requires POSIX shell
+commands unavailable to the Windows make shell. Rebuild on Linux with
+`make BUILD=/tmp/heartos-sync-check run-uefi`, launch `hrun CRITSECT.EXE`, and
+confirm its success line plus exit code zero; QEMU execution remains pending.
+
 ## Progress estimate
 
 - **Full HeartOS vision: about 28%.** This is a scope-weighted estimate, not a

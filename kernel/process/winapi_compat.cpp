@@ -188,6 +188,24 @@ namespace WinAPI
             offset = TLS_GET_VALUE_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "TlsSetValue"))
             offset = TLS_SET_VALUE_OFFSET;
+        else if (equal_ascii_case_insensitive(
+                     import.name, "InitializeCriticalSection"))
+            offset = INITIALIZE_CRITICAL_SECTION_OFFSET;
+        else if (equal_ascii_case_insensitive(
+                     import.name, "DeleteCriticalSection"))
+            offset = DELETE_CRITICAL_SECTION_OFFSET;
+        else if (equal_ascii_case_insensitive(
+                     import.name, "EnterCriticalSection"))
+            offset = ENTER_CRITICAL_SECTION_OFFSET;
+        else if (equal_ascii_case_insensitive(
+                     import.name, "LeaveCriticalSection"))
+            offset = LEAVE_CRITICAL_SECTION_OFFSET;
+        else if (equal_ascii_case_insensitive(
+                     import.name, "TryEnterCriticalSection"))
+            offset = TRY_ENTER_CRITICAL_SECTION_OFFSET;
+        else if (equal_ascii_case_insensitive(
+                     import.name, "SetCriticalSectionSpinCount"))
+            offset = SET_CRITICAL_SECTION_SPIN_COUNT_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "SetFilePointerEx"))
             offset = SET_FILE_POINTER_EX_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetFileSizeEx"))
@@ -340,6 +358,76 @@ namespace WinAPI
             0x6A, 0x41, 0x58,                         // push TLS_SET_VALUE; pop rax
             0xCD, 0x80,                               // int 0x80
             0x5E, 0x5F, 0xC3                          // pop rsi; pop rdi; ret
+        };
+        /* Critical-section failures from void APIs cannot be returned as a
+           Win32 status. Contained user misuse exits only the current process. */
+        static const uint8_t initialize_critical_section[] = {
+            0x57, 0x48, 0x89, 0xCF,                   // preserve rdi; mov rdi,rcx
+            0x6A, 0x42, 0x58,                         // INITIALIZE_CRITICAL_SECTION
+            0xCD, 0x80,                               // int 0x80
+            0x5F, 0x48, 0x85, 0xC0,                   // pop rdi; test rax,rax
+            0x79, 0x05,                               // jns .return
+            0xE9, 0, 0, 0, 0,                         // jmp fail-fast (patched)
+            0xC3                                      // .return
+        };
+        constexpr uint32_t INITIALIZE_CRITICAL_SECTION_FAILFAST_JMP = 15;
+        static const uint8_t delete_critical_section[] = {
+            0x57, 0x48, 0x89, 0xCF,
+            0x6A, 0x43, 0x58,                         // DELETE_CRITICAL_SECTION
+            0xCD, 0x80,
+            0x5F, 0x48, 0x85, 0xC0,
+            0x79, 0x05,
+            0xE9, 0, 0, 0, 0,
+            0xC3
+        };
+        constexpr uint32_t DELETE_CRITICAL_SECTION_FAILFAST_JMP = 15;
+        static const uint8_t enter_critical_section[] = {
+            0x57, 0x48, 0x89, 0xCF,
+            0x6A, 0x44, 0x58,                         // ENTER_CRITICAL_SECTION
+            0xCD, 0x80,
+            0x5F, 0x48, 0x85, 0xC0,
+            0x79, 0x05,
+            0xE9, 0, 0, 0, 0,
+            0xC3
+        };
+        constexpr uint32_t ENTER_CRITICAL_SECTION_FAILFAST_JMP = 15;
+        static const uint8_t leave_critical_section[] = {
+            0x57, 0x48, 0x89, 0xCF,
+            0x6A, 0x45, 0x58,                         // LEAVE_CRITICAL_SECTION
+            0xCD, 0x80,
+            0x5F, 0x48, 0x85, 0xC0,
+            0x79, 0x05,
+            0xE9, 0, 0, 0, 0,
+            0xC3
+        };
+        constexpr uint32_t LEAVE_CRITICAL_SECTION_FAILFAST_JMP = 15;
+        static const uint8_t try_enter_critical_section[] = {
+            0x57, 0x48, 0x89, 0xCF,
+            0x6A, 0x46, 0x58,                         // TRY_ENTER_CRITICAL_SECTION
+            0xCD, 0x80,
+            0x5F, 0x48, 0x85, 0xC0,
+            0x79, 0x05,
+            0xE9, 0, 0, 0, 0,
+            0xC3
+        };
+        constexpr uint32_t TRY_ENTER_CRITICAL_SECTION_FAILFAST_JMP = 15;
+        static const uint8_t set_critical_section_spin_count[] = {
+            0x57, 0x56,                               // preserve rdi,rsi
+            0x48, 0x89, 0xCF,                         // mov rdi,rcx
+            0x89, 0xD6,                               // mov esi,edx
+            0x6A, 0x47, 0x58,                         // SET_CRITICAL_SECTION_SPIN_COUNT
+            0xCD, 0x80,
+            0x5E, 0x5F, 0x48, 0x85, 0xC0,
+            0x79, 0x05,
+            0xE9, 0, 0, 0, 0,
+            0xC3
+        };
+        constexpr uint32_t SET_CRITICAL_SECTION_SPIN_COUNT_FAILFAST_JMP = 19;
+        static const uint8_t critical_section_failfast[] = {
+            0xBF, 0x82, 0xFF, 0xFF, 0xFF,             // USER_FAULT exit code
+            0xB8, 0x02, 0, 0, 0,                     // EXIT syscall
+            0xCD, 0x80,
+            0x0F, 0x0B                                // unexpected return
         };
         /* WriteFile/WriteConsoleA -> HeartOS WRITE(buffer, byteCount). */
         static const uint8_t write_console[] = {
@@ -1331,6 +1419,38 @@ namespace WinAPI
 
         /* Every stub and static data block must fit before the next slot
            begins (strict ascending order across the 4 KiB stub page). */
+        static_assert(sizeof(initialize_critical_section) <=
+                      DELETE_CRITICAL_SECTION_OFFSET -
+                          INITIALIZE_CRITICAL_SECTION_OFFSET,
+                      "critical-section initialize stub overlap");
+        static_assert(sizeof(delete_critical_section) <=
+                      ENTER_CRITICAL_SECTION_OFFSET -
+                          DELETE_CRITICAL_SECTION_OFFSET,
+                      "critical-section delete stub overlap");
+        static_assert(sizeof(enter_critical_section) <=
+                      LEAVE_CRITICAL_SECTION_OFFSET -
+                          ENTER_CRITICAL_SECTION_OFFSET,
+                      "critical-section enter stub overlap");
+        static_assert(sizeof(leave_critical_section) <=
+                      TRY_ENTER_CRITICAL_SECTION_OFFSET -
+                          LEAVE_CRITICAL_SECTION_OFFSET,
+                      "critical-section leave stub overlap");
+        static_assert(sizeof(try_enter_critical_section) <=
+                      SET_CRITICAL_SECTION_SPIN_COUNT_OFFSET -
+                          TRY_ENTER_CRITICAL_SECTION_OFFSET,
+                      "critical-section try-enter stub overlap");
+        static_assert(sizeof(set_critical_section_spin_count) <=
+                      CRITICAL_SECTION_FAILFAST_OFFSET -
+                          SET_CRITICAL_SECTION_SPIN_COUNT_OFFSET,
+                      "critical-section spin-count stub overlap");
+        static_assert(CRITICAL_SECTION_FAILFAST_OFFSET +
+                          sizeof(critical_section_failfast) <=
+                      EXIT_PROCESS_OFFSET,
+                      "critical-section fail-fast helper overlap");
+        static_assert(CRITICAL_SECTION_FAILFAST_OFFSET +
+                          sizeof(critical_section_failfast) <=
+                      STUB_PAGE_SIZE,
+                      "critical-section helper outside stub page");
         static_assert(sizeof(exit_process) <=
                       GET_STD_HANDLE_OFFSET - EXIT_PROCESS_OFFSET, "stub overlap");
         static_assert(sizeof(get_std_handle) <=
@@ -1491,6 +1611,24 @@ namespace WinAPI
                       STUB_PAGE_SIZE - CRT_REALLOC_OFFSET,
                       "stub overlap");
 
+        copy_code(page, INITIALIZE_CRITICAL_SECTION_OFFSET,
+                  initialize_critical_section,
+                  sizeof(initialize_critical_section));
+        copy_code(page, DELETE_CRITICAL_SECTION_OFFSET,
+                  delete_critical_section, sizeof(delete_critical_section));
+        copy_code(page, ENTER_CRITICAL_SECTION_OFFSET,
+                  enter_critical_section, sizeof(enter_critical_section));
+        copy_code(page, LEAVE_CRITICAL_SECTION_OFFSET,
+                  leave_critical_section, sizeof(leave_critical_section));
+        copy_code(page, TRY_ENTER_CRITICAL_SECTION_OFFSET,
+                  try_enter_critical_section,
+                  sizeof(try_enter_critical_section));
+        copy_code(page, SET_CRITICAL_SECTION_SPIN_COUNT_OFFSET,
+                  set_critical_section_spin_count,
+                  sizeof(set_critical_section_spin_count));
+        copy_code(page, CRITICAL_SECTION_FAILFAST_OFFSET,
+                  critical_section_failfast,
+                  sizeof(critical_section_failfast));
         copy_code(page, EXIT_PROCESS_OFFSET, exit_process,
                   sizeof(exit_process));
         copy_code(page, GET_STD_HANDLE_OFFSET, get_std_handle,
@@ -1665,7 +1803,31 @@ namespace WinAPI
         }
         copy_code(page, RETURN_TO_EXIT_OFFSET, return_to_exit,
                   sizeof(return_to_exit));
-        if (!patch_rel32_branch(page, TAIL_ERR_RET0_CALL_OFFSET,
+        if (!patch_rel32_branch(page,
+                                INITIALIZE_CRITICAL_SECTION_OFFSET +
+                                    INITIALIZE_CRITICAL_SECTION_FAILFAST_JMP,
+                                5, CRITICAL_SECTION_FAILFAST_OFFSET) ||
+            !patch_rel32_branch(page,
+                                DELETE_CRITICAL_SECTION_OFFSET +
+                                    DELETE_CRITICAL_SECTION_FAILFAST_JMP,
+                                5, CRITICAL_SECTION_FAILFAST_OFFSET) ||
+            !patch_rel32_branch(page,
+                                ENTER_CRITICAL_SECTION_OFFSET +
+                                    ENTER_CRITICAL_SECTION_FAILFAST_JMP,
+                                5, CRITICAL_SECTION_FAILFAST_OFFSET) ||
+            !patch_rel32_branch(page,
+                                LEAVE_CRITICAL_SECTION_OFFSET +
+                                    LEAVE_CRITICAL_SECTION_FAILFAST_JMP,
+                                5, CRITICAL_SECTION_FAILFAST_OFFSET) ||
+            !patch_rel32_branch(page,
+                                TRY_ENTER_CRITICAL_SECTION_OFFSET +
+                                    TRY_ENTER_CRITICAL_SECTION_FAILFAST_JMP,
+                                5, CRITICAL_SECTION_FAILFAST_OFFSET) ||
+            !patch_rel32_branch(page,
+                                SET_CRITICAL_SECTION_SPIN_COUNT_OFFSET +
+                                    SET_CRITICAL_SECTION_SPIN_COUNT_FAILFAST_JMP,
+                                5, CRITICAL_SECTION_FAILFAST_OFFSET) ||
+            !patch_rel32_branch(page, TAIL_ERR_RET0_CALL_OFFSET,
                                 5, SET_LAST_ERROR_FROM_ERRNO_OFFSET) ||
             !patch_rel32_branch(page, TAIL_ERR_RET_DWORD_M1_CALL_OFFSET,
                                 5, SET_LAST_ERROR_FROM_ERRNO_OFFSET) ||

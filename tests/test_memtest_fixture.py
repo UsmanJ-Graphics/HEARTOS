@@ -71,6 +71,14 @@ SYS_CREATE_MUTEX, SYS_RELEASE_MUTEX = 58, 59
 SYS_CREATE_SEMAPHORE, SYS_RELEASE_SEMAPHORE = 60, 61
 SYS_WAIT_MULTIPLE_OBJECTS = 62
 SYS_TLS_ALLOC, SYS_TLS_GET_VALUE, SYS_TLS_SET_VALUE = 63, 64, 65
+SYS_CRITICAL_SECTION = {
+    "InitializeCriticalSection": 66,
+    "DeleteCriticalSection": 67,
+    "EnterCriticalSection": 68,
+    "LeaveCriticalSection": 69,
+    "TryEnterCriticalSection": 70,
+    "SetCriticalSectionSpinCount": 71,
+}
 MAX_LOCAL_ATOMS = 32
 MAX_LOCAL_ATOM_NAME_LENGTH = 255
 FIRST_LOCAL_ATOM = 0xC000
@@ -208,6 +216,65 @@ class GuestKernel:
         self.ticks += (timeout_ms + 9) // 10
         return 258
 
+    def _critical_section(self, syscall, address, spin_count=0):
+        if not address or address & 7:
+            return EINVAL & 0xFFFFFFFFFFFFFFFF
+        if not self._writable(address, 40):
+            return EFAULT & 0xFFFFFFFFFFFFFFFF
+        try:
+            fields = list(struct.unpack(
+                "<QiiQQQ", bytes(self.uc.mem_read(address, 40))))
+        except UcError:
+            return EFAULT & 0xFFFFFFFFFFFFFFFF
+        debug_info, lock_count, recursion, owner, lock_semaphore, spins = fields
+        initialized = (
+            debug_info == 0 and lock_semaphore == 0 and
+            ((lock_count == -1 and recursion == 0 and owner == 0) or
+             (lock_count >= 0 and recursion > 0 and owner != 0 and
+              lock_count == recursion - 1))
+        )
+        if syscall == SYS_CRITICAL_SECTION["InitializeCriticalSection"]:
+            if not initialized:
+                fields = [0, -1, 0, 0, 0, 0]
+                self.uc.mem_write(address, struct.pack("<QiiQQQ", *fields))
+            return 0
+        if not initialized:
+            return EINVAL & 0xFFFFFFFFFFFFFFFF
+        if syscall == SYS_CRITICAL_SECTION["DeleteCriticalSection"]:
+            if owner:
+                return -16 & 0xFFFFFFFFFFFFFFFF
+            self.uc.mem_write(address, b"\0" * 40)
+            return 0
+        if syscall in (SYS_CRITICAL_SECTION["EnterCriticalSection"],
+                       SYS_CRITICAL_SECTION["TryEnterCriticalSection"]):
+            if owner not in (0, self.thread_id):
+                return (0 if syscall ==
+                        SYS_CRITICAL_SECTION["TryEnterCriticalSection"]
+                        else -16 & 0xFFFFFFFFFFFFFFFF)
+            if recursion == 0x7FFFFFFF:
+                return -75 & 0xFFFFFFFFFFFFFFFF
+            fields[1] += 1
+            fields[2] += 1
+            fields[3] = self.thread_id
+            self.uc.mem_write(address, struct.pack("<QiiQQQ", *fields))
+            return (1 if syscall ==
+                    SYS_CRITICAL_SECTION["TryEnterCriticalSection"] else 0)
+        if syscall == SYS_CRITICAL_SECTION["LeaveCriticalSection"]:
+            if owner != self.thread_id:
+                return -1 & 0xFFFFFFFFFFFFFFFF
+            if recursion > 1:
+                fields[1] -= 1
+                fields[2] -= 1
+            else:
+                fields[1], fields[2], fields[3] = -1, 0, 0
+            self.uc.mem_write(address, struct.pack("<QiiQQQ", *fields))
+            return 0
+        if syscall == SYS_CRITICAL_SECTION["SetCriticalSectionSpinCount"]:
+            fields[5] = spin_count & 0xFFFFFFFF
+            self.uc.mem_write(address, struct.pack("<QiiQQQ", *fields))
+            return spins & 0xFFFFFFFF
+        return ENOSYS & 0xFFFFFFFFFFFFFFFF
+
     def on_int(self, uc, intno, _):
         if intno != 0x80:
             raise RuntimeError(f"unexpected interrupt {intno:#x}")
@@ -254,6 +321,8 @@ class GuestKernel:
             else:
                 self.tls_values.setdefault(self.thread_id, {})[a1] = a2
                 ret = 1
+        elif rax in SYS_CRITICAL_SECTION.values():
+            ret = self._critical_section(rax, a1, a2)
         elif rax == SYS_QUERY_PERFORMANCE:
             if a2 > 1:
                 ret = neg(EINVAL)
@@ -617,6 +686,15 @@ def _build_fixture(workdir, name="MEMTEST.EXE", hello=None,
     return bytearray(out.read_bytes())
 
 
+def _build_critical_section_fixture(workdir, name="CRITSECT.EXE"):
+    out = workdir / name
+    subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "build_memory_api_pe64.py"),
+         str(out), "--critical-section-suite"],
+        check=True, stdout=subprocess.DEVNULL)
+    return bytearray(out.read_bytes())
+
+
 def _expected_command_line(module_path, arguments):
     text = module_path
     if text.startswith("/"):
@@ -715,6 +793,8 @@ class Env:
         by_name["TlsAlloc"] = "TlsAlloc"
         by_name["TlsGetValue"] = "TlsGetValue"
         by_name["TlsSetValue"] = "TlsSetValue"
+        for name in SYS_CRITICAL_SECTION:
+            by_name[name] = name
         by_name["CloseHandle"] = "CloseHandle"
         for iat_rva, name in _imports(pe):
             uc.mem_write(IMAGE_BASE + iat_rva, struct.pack("<Q", STUB_PAGE + offsets[by_name[name]]))
@@ -1728,6 +1808,41 @@ class MemtestAndStubTests(unittest.TestCase):
                          0x1234567887654321)
         covered.update(("TlsAlloc", "TlsGetValue", "TlsSetValue"))
 
+        critical_section = 0x40007600
+        e.uc.mem_write(critical_section, b"\0" * 40)
+        critical_args = {"rcx": critical_section}
+        critical_last_error = self._seed(e, 0x5A5AA5A5)
+        self.assertEqual(e.call_stub(
+            "InitializeCriticalSection", **critical_args)[0], 0)
+        self.assertEqual(e.call_stub(
+            "InitializeCriticalSection", **critical_args)[0], 0)
+        self.assertEqual(e.call_stub(
+            "TryEnterCriticalSection", **critical_args)[0], 1)
+        self.assertEqual(e.call_stub(
+            "EnterCriticalSection", **critical_args)[0], 0)
+        self.assertEqual(e.call_stub(
+            "SetCriticalSectionSpinCount", rcx=critical_section,
+            rdx=0xFFFFFFFE)[0], 0)
+        self.assertEqual(e.call_stub(
+            "SetCriticalSectionSpinCount", rcx=critical_section,
+            rdx=7)[0], 0xFFFFFFFE)
+        self.assertEqual(e.call_stub(
+            "LeaveCriticalSection", **critical_args)[0], 0)
+        self.assertEqual(e.call_stub(
+            "LeaveCriticalSection", **critical_args)[0], 0)
+        self.assertEqual(e.call_stub(
+            "TryEnterCriticalSection", **critical_args)[0], 1)
+        self.assertEqual(e.call_stub(
+            "LeaveCriticalSection", **critical_args)[0], 0)
+        self.assertEqual(e.call_stub(
+            "DeleteCriticalSection", **critical_args)[0], 0)
+        self.assertEqual(e.call_stub(
+            "InitializeCriticalSection", **critical_args)[0], 0)
+        self.assertEqual(e.call_stub(
+            "DeleteCriticalSection", **critical_args)[0], 0)
+        self.assertEqual(self._last_error(e), critical_last_error)
+        covered.update(SYS_CRITICAL_SECTION)
+
         # Verify ExitProcess forwards 32-bit exit code even with dirty upper RAX.
         e_exit = Env(self.pe, self.stubs, self.off, command_line_page=self.command_line_page)
         e_exit.call_stub("ExitProcess", rcx=0xDEAD00000000004D)
@@ -1954,6 +2069,28 @@ class MemtestAndStubTests(unittest.TestCase):
         self.assertTrue(any(number == SYS_TLS_SET_VALUE and
                             args[:2] == (MAX_TLS_SLOTS, 0x1234)
                             for number, args in e.k.syscalls))
+
+    def test_critical_section_suite_pe_fixture_exits_zero(self):
+        pe = _build_critical_section_fixture(self.tmp)
+        self.assertEqual(len(pe), 4096)
+        imports = [name for _, name in _imports(pe)]
+        self.assertEqual(set(imports), {
+            "ExitProcess", "GetStdHandle", "WriteFile",
+            "InitializeCriticalSection", "DeleteCriticalSection",
+            "EnterCriticalSection", "LeaveCriticalSection",
+            "TryEnterCriticalSection", "SetCriticalSectionSpinCount",
+        })
+        e = self.env(pe)
+        self.assertEqual(e.run_program(), ("exit", 0))
+        self.assertEqual(
+            bytes(e.k.out),
+            b"Win64 critical-section subset passed.\r\n")
+        calls = {name: 0 for name in SYS_CRITICAL_SECTION}
+        for number, _ in e.k.syscalls:
+            for name, syscall in SYS_CRITICAL_SECTION.items():
+                if number == syscall:
+                    calls[name] += 1
+        self.assertTrue(all(calls.values()), calls)
 
     def test_local_event_stub_semantics_and_last_error(self):
         e = self.env()

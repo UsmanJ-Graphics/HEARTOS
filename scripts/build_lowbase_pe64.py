@@ -28,7 +28,7 @@ def main() -> None:
     struct.pack_into("<I", output, optional + 4, 0x200)
     struct.pack_into("<I", output, optional + 16, 0x1000)
     struct.pack_into("<I", output, optional + 20, 0x1000)
-    struct.pack_into("<Q", output, optional + 24, 0x400000)
+    struct.pack_into("<Q", output, optional + 24, 0x500000)
     struct.pack_into("<II", output, optional + 32, 0x1000, 0x200)
     struct.pack_into("<HH", output, optional + 40, 6, 0)
     struct.pack_into("<HH", output, optional + 48, 6, 0)
@@ -50,7 +50,7 @@ def main() -> None:
     section(section_table + 40, b".idata", 0x200, 0x2000, 0x200, 0x400,
             0xC0000040)  # initialized data, read, write
 
-    message = b"Hello from HeartOS 0x400000 PE32+ calloc test!\r\n"
+    message = b"Hello from HeartOS 0x500000 PE32+ calloc test!\r\n"
     code = bytearray()
 
     def emit(data: bytes) -> int:

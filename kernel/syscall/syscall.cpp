@@ -329,6 +329,39 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         return 0;
     }
 
+    if (number >= Syscall::INITIALIZE_CRITICAL_SECTION &&
+        number <= Syscall::SET_CRITICAL_SECTION_SPIN_COUNT)
+    {
+        int64_t result = 0;
+        switch (number)
+        {
+        case Syscall::INITIALIZE_CRITICAL_SECTION:
+            result = Process::initialize_critical_section(argument1);
+            break;
+        case Syscall::DELETE_CRITICAL_SECTION:
+            result = Process::delete_critical_section(argument1);
+            break;
+        case Syscall::ENTER_CRITICAL_SECTION:
+            result = Process::enter_critical_section(argument1);
+            break;
+        case Syscall::LEAVE_CRITICAL_SECTION:
+            result = Process::leave_critical_section(argument1);
+            break;
+        case Syscall::TRY_ENTER_CRITICAL_SECTION:
+            result = Process::try_enter_critical_section(argument1);
+            break;
+        case Syscall::SET_CRITICAL_SECTION_SPIN_COUNT:
+            if (argument2 > UINT32_MAX)
+                result = EINVAL_VALUE;
+            else
+                result = Process::set_critical_section_spin_count(
+                    argument1, static_cast<uint32_t>(argument2));
+            break;
+        }
+        number = static_cast<uint64_t>(result);
+        return 0;
+    }
+
     if (number == Syscall::QUERY_PERFORMANCE)
     {
         /* argument1 = LARGE_INTEGER* output, argument2 = 0 counter / 1 Hz. */

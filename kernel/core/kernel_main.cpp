@@ -1008,6 +1008,8 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                     "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0REALLOC.EXE\0ATOMTEST.EXE\0";
                                 const char expected_tls_names[] =
                                     "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0REALLOC.EXE\0ATOMTEST.EXE\0TLSTEST.EXE\0";
+                                const char expected_critical_section_names[] =
+                                    "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0REALLOC.EXE\0ATOMTEST.EXE\0TLSTEST.EXE\0CRITSECT.EXE\0";
                                 const int64_t listed_bytes = VFS::list_root(
                                     listed_names, sizeof(listed_names));
                                 const char* const expected_options[] = {
@@ -1022,7 +1024,8 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                     expected_lowbase_names,
                                     expected_realloc_names,
                                     expected_atom_names,
-                                    expected_tls_names
+                                    expected_tls_names,
+                                    expected_critical_section_names
                                 };
                                 const size_t expected_lengths[] = {
                                     sizeof(expected_base_names) - 1,
@@ -1036,13 +1039,14 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                     sizeof(expected_lowbase_names) - 1,
                                     sizeof(expected_realloc_names) - 1,
                                     sizeof(expected_atom_names) - 1,
-                                    sizeof(expected_tls_names) - 1
+                                    sizeof(expected_tls_names) - 1,
+                                    sizeof(expected_critical_section_names) - 1
                                 };
                                 const char persisted_config_name[] =
                                     "HSHELL.CFG";
                                 bool listing_test_passed = false;
                                 for (size_t option = 0;
-                                     option < 12 && !listing_test_passed;
+                                     option < 13 && !listing_test_passed;
                                      ++option)
                                 {
                                     const size_t expected_length =
@@ -1111,23 +1115,39 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                     } lowbase_state{false, -1};
                                     const uint64_t pages_before_lowbase =
                                         Memory::Physical::available_pages();
-                                    const bool scheduled =
-                                        Scheduler::create_kernel_thread(
-                                            LowbaseLaunchTest::run,
-                                            &lowbase_state) &&
-                                        Scheduler::run_until_idle();
-                                    const bool reclaimed =
-                                        Memory::Physical::available_pages() ==
-                                        pages_before_lowbase;
-                                    if (scheduled && lowbase_state.launched &&
-                                        lowbase_state.exit_code == 0 &&
-                                        reclaimed)
+                                    /* The low image reserves its full virtual
+                                       span over the kernel's identity map. As
+                                       the kernel grows, a low base may cease to
+                                       be a safe test base. Skip that hardware
+                                       launch when the allocator says the span
+                                       overlaps reserved physical memory. */
+                                    constexpr uint64_t LOWBASE_TEST_SPAN =
+                                        0x9000; // 3 image + 2 stub + 1 cmd + 4 stack pages
+                                    if (!Memory::Physical::is_low_user_range_safe(
+                                            0x500000, LOWBASE_TEST_SPAN))
                                     {
-                                        Log::info("Low-base (0x400000) PE32+ launch self-test passed.");
+                                        Log::warn("Low-base (0x500000) PE32+ launch self-test skipped; its identity-mapped span overlaps reserved physical memory.");
                                     }
                                     else
                                     {
-                                        Log::error("Low-base (0x400000) PE32+ launch self-test failed.");
+                                        const bool scheduled =
+                                            Scheduler::create_kernel_thread(
+                                                LowbaseLaunchTest::run,
+                                                &lowbase_state) &&
+                                            Scheduler::run_until_idle();
+                                        const bool reclaimed =
+                                            Memory::Physical::available_pages() ==
+                                            pages_before_lowbase;
+                                        if (scheduled && lowbase_state.launched &&
+                                            lowbase_state.exit_code == 0 &&
+                                            reclaimed)
+                                        {
+                                            Log::info("Low-base (0x500000) PE32+ launch self-test passed.");
+                                        }
+                                        else
+                                        {
+                                            Log::error("Low-base (0x500000) PE32+ launch self-test failed.");
+                                        }
                                     }
                                 }
                             }

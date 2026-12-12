@@ -683,12 +683,33 @@ namespace Memory
                 page_address += PAGE_SIZE;
             }
 
+            uint8_t* const kernel_bytes = static_cast<uint8_t*>(destination);
+#if defined(HEARTOS_HOST_TEST)
+            size_t copied = 0;
+            while (copied < length)
+            {
+                const uint64_t user_address = source + copied;
+                uint64_t physical_address = 0;
+                if (!translate_user_root_with_permissions(
+                        current_cr3(), user_address, &physical_address, false))
+                    return false;
+                const size_t page_remaining = PAGE_SIZE -
+                    static_cast<size_t>(user_address & (PAGE_SIZE - 1));
+                const size_t chunk = length - copied < page_remaining
+                    ? length - copied : page_remaining;
+                const volatile uint8_t* const user_bytes =
+                    Memory::phys_to_ptr(physical_address);
+                for (size_t index = 0; index < chunk; ++index)
+                    kernel_bytes[copied + index] = user_bytes[index];
+                copied += chunk;
+            }
+#else
             const volatile uint8_t* const user_bytes =
                 reinterpret_cast<const volatile uint8_t*>(
                     static_cast<uintptr_t>(source));
-            uint8_t* const kernel_bytes = static_cast<uint8_t*>(destination);
             for (size_t index = 0; index < length; ++index)
                 kernel_bytes[index] = user_bytes[index];
+#endif
             return true;
         }
 
@@ -772,6 +793,28 @@ namespace Memory
                 page_address += PAGE_SIZE;
             }
 
+#if defined(HEARTOS_HOST_TEST)
+            size_t copied = 0;
+            const uint8_t* const kernel_bytes =
+                static_cast<const uint8_t*>(source);
+            while (copied < length)
+            {
+                const uint64_t user_address = destination + copied;
+                uint64_t physical_address = 0;
+                if (!translate_user_root_with_permissions(
+                        active_root, user_address, &physical_address, true))
+                    return false;
+                const size_t page_remaining = PAGE_SIZE -
+                    static_cast<size_t>(user_address & (PAGE_SIZE - 1));
+                const size_t chunk = length - copied < page_remaining
+                    ? length - copied : page_remaining;
+                volatile uint8_t* const user_bytes =
+                    Memory::phys_to_ptr(physical_address);
+                for (size_t index = 0; index < chunk; ++index)
+                    user_bytes[index] = kernel_bytes[copied + index];
+                copied += chunk;
+            }
+#else
             const uint8_t* const kernel_bytes =
                 static_cast<const uint8_t*>(source);
             volatile uint8_t* const user_bytes =
@@ -779,6 +822,7 @@ namespace Memory
                     static_cast<uintptr_t>(destination));
             for (size_t index = 0; index < length; ++index)
                 user_bytes[index] = kernel_bytes[index];
+#endif
             return true;
         }
 

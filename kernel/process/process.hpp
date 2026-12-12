@@ -52,6 +52,27 @@ namespace Process
         int32_t exit_code;
     };
 
+    /* Win64 RTL_CRITICAL_SECTION layout. HeartOS keeps the bounded state in
+       the caller's private address space and does not allocate debug/wait data. */
+    struct Win64CriticalSection
+    {
+        uint64_t debug_info;
+        int32_t lock_count;
+        int32_t recursion_count;
+        uint64_t owning_thread;
+        uint64_t lock_semaphore;
+        uint64_t spin_count;
+    };
+
+    static_assert(offsetof(Win64CriticalSection, debug_info) == 0 &&
+                  offsetof(Win64CriticalSection, lock_count) == 8 &&
+                  offsetof(Win64CriticalSection, recursion_count) == 12 &&
+                  offsetof(Win64CriticalSection, owning_thread) == 16 &&
+                  offsetof(Win64CriticalSection, lock_semaphore) == 24 &&
+                  offsetof(Win64CriticalSection, spin_count) == 32 &&
+                  sizeof(Win64CriticalSection) == 40,
+                  "Win64 CRITICAL_SECTION layout changed");
+
     bool initialize();
     /* Clones the active kernel mappings; requires virtual memory initialized. */
     bool create_kernel_process(Entry entry, void* argument,
@@ -106,6 +127,15 @@ namespace Process
     int32_t try_wait_synchronization_object(uint32_t handle);
     int32_t try_wait_synchronization_objects(const uint32_t* handles,
                                              size_t count, bool wait_all);
+    /* The state is embedded in caller-owned, process-private Win64 memory.
+       Errors are negative errno values; these APIs allocate no kernel metadata. */
+    int32_t initialize_critical_section(uint64_t user_address);
+    int32_t delete_critical_section(uint64_t user_address);
+    int32_t enter_critical_section(uint64_t user_address);
+    int32_t leave_critical_section(uint64_t user_address);
+    int32_t try_enter_critical_section(uint64_t user_address);
+    int64_t set_critical_section_spin_count(uint64_t user_address,
+                                            uint32_t spin_count);
     /* Bounded process-private TLS indexes with values stored per scheduler
        thread. Indexes are reclaimed when the owning process is cleared. */
     int32_t allocate_local_tls_index();

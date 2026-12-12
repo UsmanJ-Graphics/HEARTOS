@@ -133,11 +133,14 @@ limited to 4096 bytes. Host tests (`make test-pe64`, `make test-pe-loader`,
 `>256 KiB` / 17-section PE loading, non-relocatable `0x400000` image placement,
 low-window collision and `>8 MiB` reserved-hole fallback, `2 MiB`/`1 GiB`
 large-page splitting, and rollback on simulated RAM; `scripts/build_lowbase_pe64.py`
-stages a non-relocatable `0x400000` `LOWBASE.EXE` fixture on
+stages a non-relocatable `0x500000` `LOWBASE.EXE` fixture on
 `prepare-ahci-launcher-disk`, and boot self-tests in `process.cpp` /
 `kernel_main.cpp` exercise low-address (`0x400000`) ring-3 execution,
 protected kernel, split-sibling, and `PML4[510]` direct-map read `#PF`
-termination at `RIP ~ 0x400000`, and `/LOWBASE.EXE` launch during UEFI QEMU boot. Real OVMF
+termination at `RIP ~ 0x400000`. The `/LOWBASE.EXE` launch check runs only
+when the full low image span at `0x500000` is conventional, unreserved`nphysical memory;
+otherwise it reports a warning and skips because the kernel uses an identity
+map and the process must not shadow kernel or firmware pages. Real OVMF
 paging, ring-3 privilege separation, and AHCI hardware reads still require UEFI
 QEMU execution, and larger targets such as `baap programming.exe` or general
 desktop Windows applications remain blocked by unsupported Win32/CRT APIs among
@@ -267,6 +270,29 @@ valid read, including a stored null; invalid indexes return null/false with
 creation, cross-process TLS sharing, and SMP synchronization are not
 implemented. This is per-scheduler-thread storage, not a production-grade
 multithreading runtime.
+The Win64 shim also exposes `InitializeCriticalSection`,
+`DeleteCriticalSection`, `EnterCriticalSection`, `LeaveCriticalSection`,
+`TryEnterCriticalSection`, and `SetCriticalSectionSpinCount` as a bounded
+single-user-thread subset. The kernel validates and copies the documented
+40-byte x64 structure through user-memory helpers; its state is in the caller's
+process-private address space, not in a separate kernel metadata table.
+Initialization is idempotent for a valid initialized structure, spin counts
+are stored and returned but do not cause busy-waiting, recursive ownership uses
+the current scheduler thread ID, and `TryEnterCriticalSection` fails without
+changing state when another owner is recorded. Since user-mode thread creation
+and blocking user-thread waits are absent, this does not provide production
+thread synchronization. An invalid structure, non-owner leave, owned deletion,
+or contended `EnterCriticalSection` is contained by terminating the current
+process through the user-fault exit path; this is not Windows SEH behavior.
+User code can also overwrite the in-band structure, and interrupt-disabled
+metadata protection is single-CPU only.
+The deterministic `CRITSECT.EXE` fixture is a separate 4096-byte PE wired into
+the launcher disk. It exercises initialization/reinitialization, recursive
+enter/try-enter/leave, spin-count round trips, deletion, and generated import
+stubs. Host and optional Unicorn tests plus import-binding/reproducibility
+checks do not establish QEMU execution; on Linux, rebuild with
+`make BUILD=/tmp/heartos-sync-check run-uefi`, then run `hrun CRITSECT.EXE` in
+the HeartOS shell and confirm the success line and exit code zero.
 `AddAtomA`, `FindAtomA`, and `GetAtomNameA` bridge to syscalls 51-53 (`ADD_ATOM`,
 `FIND_ATOM`, `GET_ATOM_NAME`) backed by each user process's private 32-entry
 local string atom table (`0xC000..0xC01F`, max 255-byte names, cleared on

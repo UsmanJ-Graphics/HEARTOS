@@ -98,9 +98,9 @@ def make_long_name_entries(name: str, short_name: bytes):
 
 
 def main() -> None:
-    if len(sys.argv) not in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13):
+    if len(sys.argv) not in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14):
         raise SystemExit(
-            f"usage: {sys.argv[0]} OUTPUT.img [HELLO.ELF [PROBE.ELF [CAPABILITY.ELF [HELLO.EXE [MEMTEST.EXE [BADWRITE.ELF [BADPTR.ELF [LOWBASE.EXE [REALLOC.EXE [ATOMTEST.EXE [TLSTEST.EXE]]]]]]]]]]]]"
+            f"usage: {sys.argv[0]} OUTPUT.img [HELLO.ELF [PROBE.ELF [CAPABILITY.ELF [HELLO.EXE [MEMTEST.EXE [BADWRITE.ELF [BADPTR.ELF [LOWBASE.EXE [REALLOC.EXE [ATOMTEST.EXE [TLSTEST.EXE [CRITSECT.EXE]]]]]]]]]]]]]"
         )
 
     image_path = pathlib.Path(sys.argv[1])
@@ -114,7 +114,8 @@ def main() -> None:
     lowbase_pe = pathlib.Path(sys.argv[9]).read_bytes() if len(sys.argv) >= 10 else None
     realloc_pe = pathlib.Path(sys.argv[10]).read_bytes() if len(sys.argv) >= 11 else None
     atom_pe = pathlib.Path(sys.argv[11]).read_bytes() if len(sys.argv) >= 12 else None
-    tls_pe = pathlib.Path(sys.argv[12]).read_bytes() if len(sys.argv) == 13 else None
+    tls_pe = pathlib.Path(sys.argv[12]).read_bytes() if len(sys.argv) >= 13 else None
+    critical_section_pe = pathlib.Path(sys.argv[13]).read_bytes() if len(sys.argv) == 14 else None
     for name, elf in (("HELLO.ELF", hello_elf), ("PROBE.ELF", probe_elf),
                       ("CAPABILITY.ELF", capability_elf),
                       ("BADWRITE.ELF", badwrite_elf),
@@ -133,6 +134,9 @@ def main() -> None:
         raise SystemExit("ATOMTEST.EXE must fit within the 4096-byte VFS file limit")
     if tls_pe is not None and (not tls_pe or len(tls_pe) > 4096):
         raise SystemExit("TLSTEST.EXE must fit within the 4096-byte VFS file limit")
+    if critical_section_pe is not None and (
+            not critical_section_pe or len(critical_section_pe) > 4096):
+        raise SystemExit("CRITSECT.EXE must fit within the 4096-byte VFS file limit")
     hello_pe_cluster_count = (
         (len(hello_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE
         if hello_pe is not None else 0
@@ -165,6 +169,13 @@ def main() -> None:
     tls_pe_cluster_count = (
         (len(tls_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE
         if tls_pe is not None else 0
+    )
+    critical_section_pe_first_cluster = (
+        tls_pe_first_cluster + tls_pe_cluster_count
+    )
+    critical_section_pe_cluster_count = (
+        (len(critical_section_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE
+        if critical_section_pe is not None else 0
     )
     image_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -278,6 +289,15 @@ def main() -> None:
             next_cluster = (tls_pe_first_cluster + index + 1
                             if index + 1 < tls_pe_cluster_count else 0x0FFFFFFF)
             struct.pack_into("<I", fat, (tls_pe_first_cluster + index) * 4, next_cluster)
+    if critical_section_pe is not None:
+        for index in range(critical_section_pe_cluster_count):
+            next_cluster = (critical_section_pe_first_cluster + index + 1
+                            if index + 1 < critical_section_pe_cluster_count
+                            else 0x0FFFFFFF)
+            struct.pack_into(
+                "<I", fat,
+                (critical_section_pe_first_cluster + index) * 4,
+                next_cluster)
 
     root_directory = bytearray(SECTOR_SIZE)
     root_directory[0:32] = make_directory_entry(
@@ -330,6 +350,11 @@ def main() -> None:
     if tls_pe is not None:
         root_directory[416:448] = make_directory_entry(
             b"TLSTEST EXE", 0x20, tls_pe_first_cluster, len(tls_pe)
+        )
+    if critical_section_pe is not None:
+        root_directory[448:480] = make_directory_entry(
+            b"CRITSECTEXE", 0x20, critical_section_pe_first_cluster,
+            len(critical_section_pe)
         )
 
     docs_directory = bytearray(SECTOR_SIZE)
@@ -430,6 +455,10 @@ def main() -> None:
         if tls_pe is not None:
             image.seek((first_data_lba + tls_pe_first_cluster - 2) * SECTOR_SIZE)
             image.write(tls_pe)
+        if critical_section_pe is not None:
+            image.seek((first_data_lba +
+                        critical_section_pe_first_cluster - 2) * SECTOR_SIZE)
+            image.write(critical_section_pe)
         image.seek((first_data_lba + 3) * SECTOR_SIZE)
         image.write(docs_directory)
         image.seek((first_data_lba + 4) * SECTOR_SIZE)
@@ -459,7 +488,7 @@ def main() -> None:
     if badptr_elf is not None:
         suffix += " and BADPTR.ELF invalid syscall-buffer fixture"
     if lowbase_pe is not None:
-        suffix += " and LOWBASE.EXE 0x400000 non-relocatable Win64 fixture"
+        suffix += " and LOWBASE.EXE 0x500000 non-relocatable Win64 fixture"
     if realloc_pe is not None:
         suffix += " and REALLOC.EXE Win64 CRT realloc fixture"
     if atom_pe is not None:
@@ -469,6 +498,8 @@ def main() -> None:
         )
     if tls_pe is not None:
         suffix += " and TLSTEST.EXE Win64 process-private TLS fixture"
+    if critical_section_pe is not None:
+        suffix += " and CRITSECT.EXE bounded Win64 critical-section fixture"
     print(f"Created {image_path} with FAT32 read/write fixtures{suffix}.")
 
 

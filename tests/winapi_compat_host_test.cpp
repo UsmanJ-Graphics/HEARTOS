@@ -348,6 +348,90 @@ int main()
         std::fputs("FAIL: could not build bounded Win64 stub page\n", stderr);
         return 1;
     }
+    {
+        std::strcpy(module.name, "KERNEL32.dll");
+        import.by_ordinal = false;
+        const struct
+        {
+            const char* name;
+            uint32_t offset;
+        } imports[] = {
+            {"InitializeCriticalSection",
+             Process::WinAPI::INITIALIZE_CRITICAL_SECTION_OFFSET},
+            {"DeleteCriticalSection",
+             Process::WinAPI::DELETE_CRITICAL_SECTION_OFFSET},
+            {"EnterCriticalSection",
+             Process::WinAPI::ENTER_CRITICAL_SECTION_OFFSET},
+            {"LeaveCriticalSection",
+             Process::WinAPI::LEAVE_CRITICAL_SECTION_OFFSET},
+            {"TryEnterCriticalSection",
+             Process::WinAPI::TRY_ENTER_CRITICAL_SECTION_OFFSET},
+            {"SetCriticalSectionSpinCount",
+             Process::WinAPI::SET_CRITICAL_SECTION_SPIN_COUNT_OFFSET},
+        };
+        for (const auto& entry : imports)
+        {
+            std::memset(import.name, 0, sizeof(import.name));
+            std::strcpy(import.name, entry.name);
+            if (!Process::WinAPI::resolve_import(
+                    module, import, 0x50000000, &address, &error) ||
+                address != 0x50000000 + entry.offset ||
+                error != Process::WinAPI::Error::None)
+            {
+                std::fprintf(stderr,
+                    "FAIL: resolve critical-section import %s\n", entry.name);
+                return 1;
+            }
+        }
+
+        const uint32_t offsets[] = {
+            Process::WinAPI::INITIALIZE_CRITICAL_SECTION_OFFSET,
+            Process::WinAPI::DELETE_CRITICAL_SECTION_OFFSET,
+            Process::WinAPI::ENTER_CRITICAL_SECTION_OFFSET,
+            Process::WinAPI::LEAVE_CRITICAL_SECTION_OFFSET,
+            Process::WinAPI::TRY_ENTER_CRITICAL_SECTION_OFFSET,
+            Process::WinAPI::SET_CRITICAL_SECTION_SPIN_COUNT_OFFSET,
+        };
+        const uint8_t syscall_numbers[] = {0x42, 0x43, 0x44, 0x45, 0x46, 0x47};
+        for (size_t index = 0; index < 5; ++index)
+        {
+            const uint32_t offset = offsets[index];
+            if (page[offset] != 0x57 ||
+                page[offset + 4] != 0x6A ||
+                page[offset + 5] != syscall_numbers[index] ||
+                page[offset + 7] != 0xCD || page[offset + 8] != 0x80 ||
+                !check_rel8_target(page, offset + 13, 0x79, offset + 20) ||
+                !check_rel32_target(
+                    page, offset + 15, 5, 0xE9,
+                    Process::WinAPI::CRITICAL_SECTION_FAILFAST_OFFSET))
+            {
+                std::fputs("FAIL: critical-section stub ABI or error branch\n",
+                           stderr);
+                return 1;
+            }
+        }
+        const uint32_t spin_offset = offsets[5];
+        if (page[spin_offset] != 0x57 || page[spin_offset + 1] != 0x56 ||
+            page[spin_offset + 7] != 0x6A ||
+            page[spin_offset + 8] != syscall_numbers[5] ||
+            page[spin_offset + 10] != 0xCD ||
+            page[spin_offset + 11] != 0x80 ||
+            page[spin_offset + 12] != 0x5E ||
+            page[spin_offset + 13] != 0x5F ||
+            !check_rel8_target(page, spin_offset + 17, 0x79,
+                               spin_offset + 24) ||
+            !check_rel32_target(
+                page, spin_offset + 19, 5, 0xE9,
+                Process::WinAPI::CRITICAL_SECTION_FAILFAST_OFFSET) ||
+            page[Process::WinAPI::CRITICAL_SECTION_FAILFAST_OFFSET] != 0xBF ||
+            page[Process::WinAPI::CRITICAL_SECTION_FAILFAST_OFFSET + 5] != 0xB8 ||
+            page[Process::WinAPI::CRITICAL_SECTION_FAILFAST_OFFSET + 6] != 2)
+        {
+            std::fputs("FAIL: critical-section spin-count stub or fail-fast helper\n",
+                       stderr);
+            return 1;
+        }
+    }
     static const uint8_t expected_calloc_stub[] = {
         0x48, 0x85, 0xC9, 0x74, 0x18,       // zero count -> null
         0x48, 0x85, 0xD2, 0x74, 0x13,       // zero size -> null
@@ -830,7 +914,7 @@ int main()
     }
 
     std::puts("PASS: bounded KERNEL32 console, process, memory, seek, file, "
-              "event, multiple-wait, and TLS API stubs");
+              "event, multiple-wait, TLS, and critical-section API stubs");
     std::puts("PASS: CRT calloc/realloc imports, overflow/zero/null/resize branches, and fixed stub bounds");
     std::puts("PASS: exact GetCommandLineA/W content, quoting, and length limits");
     return 0;

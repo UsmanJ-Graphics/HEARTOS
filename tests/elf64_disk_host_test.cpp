@@ -54,7 +54,7 @@ int main(int argc, char** argv)
 
     char root_names[256]{};
     constexpr char expected_root_names[] =
-        "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0REALLOC.EXE\0ATOMTEST.EXE\0TLSTEST.EXE\0";
+        "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0REALLOC.EXE\0ATOMTEST.EXE\0TLSTEST.EXE\0CRITSECT.EXE\0";
     const int64_t root_bytes = VFS::list_root(root_names, sizeof(root_names));
     if (root_bytes != static_cast<int64_t>(sizeof(expected_root_names) - 1))
     {
@@ -183,16 +183,16 @@ int main(int argc, char** argv)
     }
     Process::PE64::ImagePlan lowbase_plan{};
     if (!Process::PE64::inspect(image, image_size, &lowbase_plan) ||
-        lowbase_plan.preferred_base != 0x400000ULL ||
-        lowbase_plan.entry != 0x401000ULL ||
+        lowbase_plan.preferred_base != 0x500000ULL ||
+        lowbase_plan.entry != 0x501000ULL ||
         lowbase_plan.relocation_count != 0 ||
         lowbase_plan.import_count != 5 ||
         !Process::PE64::materialize(image, image_size, &lowbase_plan,
                                     mapped_image, sizeof(mapped_image)) ||
         !Process::PE64::bind_imports(mapped_image, sizeof(mapped_image),
-                                    &lowbase_plan, 0x403000ULL))
+                                    &lowbase_plan, 0x503000ULL))
     {
-        std::cerr << "LOWBASE.EXE failed 0x400000 PE32+ inspection or IAT binding\n";
+        std::cerr << "LOWBASE.EXE failed 0x500000 PE32+ inspection or IAT binding\n";
         return 1;
     }
 
@@ -211,7 +211,7 @@ int main(int argc, char** argv)
             import.module_index != expected_module ||
             !Process::WinAPI::resolve_import(
                 lowbase_plan.import_modules[import.module_index], import,
-                0x403000ULL, &expected_address) ||
+                0x503000ULL, &expected_address) ||
             bound_address != expected_address)
         {
             std::cerr << "LOWBASE.EXE calloc fixture import did not bind\n";
@@ -360,6 +360,57 @@ int main(int argc, char** argv)
     }
 
     image_size = 0;
+    if (VFS::load_file("/CRITSECT.EXE", image, sizeof(image), &image_size) !=
+            VFS::FileLoadResult::Loaded ||
+        image_size != sizeof(image))
+    {
+        std::cerr << "VFS did not load bounded CRITSECT.EXE\n";
+        return 1;
+    }
+    Process::PE64::ImagePlan critical_section_plan{};
+    const char* critical_section_imports[] = {
+        "ExitProcess", "GetStdHandle", "WriteFile",
+        "InitializeCriticalSection", "DeleteCriticalSection",
+        "EnterCriticalSection", "LeaveCriticalSection",
+        "TryEnterCriticalSection", "SetCriticalSectionSpinCount"
+    };
+    constexpr size_t critical_section_import_count =
+        sizeof(critical_section_imports) /
+        sizeof(critical_section_imports[0]);
+    if (!Process::PE64::inspect(image, image_size, &critical_section_plan) ||
+        critical_section_plan.import_count != critical_section_import_count ||
+        critical_section_plan.import_module_count != 1 ||
+        !Process::PE64::materialize(image, image_size,
+                                    &critical_section_plan, mapped_image,
+                                    sizeof(mapped_image)) ||
+        !Process::PE64::bind_imports(
+            mapped_image, sizeof(mapped_image), &critical_section_plan,
+            0x140003000ULL))
+    {
+        std::cerr << "CRITSECT.EXE imports failed PE validation or binding\n";
+        return 1;
+    }
+    for (size_t index = 0; index < critical_section_import_count; ++index)
+    {
+        const Process::PE64::Import& import =
+            critical_section_plan.imports[index];
+        uint64_t expected_address = 0;
+        uint64_t bound_address = 0;
+        memcpy(&bound_address, mapped_image + import.iat_rva,
+               sizeof(bound_address));
+        if (strcmp(import.name, critical_section_imports[index]) != 0 ||
+            import.module_index != 0 ||
+            !Process::WinAPI::resolve_import(
+                critical_section_plan.import_modules[0], import,
+                0x140003000ULL, &expected_address) ||
+            bound_address != expected_address)
+        {
+            std::cerr << "CRITSECT.EXE import did not bind to its expected Win64 stub\n";
+            return 1;
+        }
+    }
+
+    image_size = 0;
     if (VFS::load_file("/MEMTEST.EXE", image, sizeof(image), &image_size) !=
             VFS::FileLoadResult::Loaded)
     {
@@ -466,6 +517,6 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    std::cout << "PASS: FAT32 VFS loads ELF and PE fixtures; console, CRT, command-line, timing, memory, TLS, and read-only file APIs bind to the Win64 shim\n";
+    std::cout << "PASS: FAT32 VFS loads ELF and PE fixtures; console, CRT, command-line, timing, memory, TLS, critical-section, and read-only file APIs bind to the Win64 shim\n";
     return 0;
 }

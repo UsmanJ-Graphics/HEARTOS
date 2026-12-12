@@ -257,6 +257,87 @@ int main()
     UserProc p2 = spawn_user_proc(Process::UserProcessKind::Application);
     switch_to(p1);
 
+    // Critical sections use the caller's Win64 structure in its private
+    // address space; the host-copy seam routes checked copies to simulated RAM.
+    std::memset(Memory::phys_to_ptr(p1.data_pa), 0, PAGE);
+    CHECK(Process::initialize_critical_section(UserProc::DATA_VA) == 0);
+    Process::Win64CriticalSection* const p1_section =
+        reinterpret_cast<Process::Win64CriticalSection*>(
+            Memory::phys_to_ptr(p1.data_pa));
+    CHECK(p1_section->lock_count == -1 &&
+          p1_section->recursion_count == 0 &&
+          p1_section->owning_thread == 0);
+    CHECK(Process::initialize_critical_section(UserProc::DATA_VA) == 0);
+    const uint64_t p1_cs_thread_id = g_current_tid;
+    CHECK(Process::set_critical_section_spin_count(
+              UserProc::DATA_VA, 25) == 0);
+    CHECK(Process::set_critical_section_spin_count(
+              UserProc::DATA_VA, 50) == 25);
+    CHECK(p1_section->spin_count == 50);
+    CHECK(Process::try_enter_critical_section(UserProc::DATA_VA) == 1);
+    CHECK(p1_section->lock_count == 0 &&
+          p1_section->recursion_count == 1 &&
+          p1_section->owning_thread == p1_cs_thread_id);
+    CHECK(Process::enter_critical_section(UserProc::DATA_VA) == 0);
+    CHECK(Process::enter_critical_section(UserProc::DATA_VA) == 0);
+    CHECK(p1_section->lock_count == 2 &&
+          p1_section->recursion_count == 3);
+
+    // The same virtual address resolves to private backing in Process 2.
+    switch_to(p2);
+    std::memset(Memory::phys_to_ptr(p2.data_pa), 0, PAGE);
+    CHECK(Process::try_enter_critical_section(UserProc::DATA_VA) == -22);
+    CHECK(Process::initialize_critical_section(UserProc::DATA_VA) == 0);
+    Process::Win64CriticalSection* const p2_section =
+        reinterpret_cast<Process::Win64CriticalSection*>(
+            Memory::phys_to_ptr(p2.data_pa));
+    CHECK(p2_section->owning_thread == 0 && p2_section->lock_count == -1);
+    CHECK(Process::try_enter_critical_section(UserProc::DATA_VA) == 1);
+    CHECK(Process::leave_critical_section(UserProc::DATA_VA) == 0);
+    CHECK(Process::delete_critical_section(UserProc::DATA_VA) == 0);
+
+    switch_to(p1);
+    CHECK(p1_section->recursion_count == 3 &&
+          p1_section->owning_thread == p1_cs_thread_id);
+    const uint64_t owner_thread = g_current_tid;
+    g_current_tid = owner_thread + 1000;
+    CHECK(Process::try_enter_critical_section(UserProc::DATA_VA) == 0);
+    CHECK(Process::leave_critical_section(UserProc::DATA_VA) == -1);
+    CHECK(Process::enter_critical_section(UserProc::DATA_VA) == -16);
+    CHECK(Process::delete_critical_section(UserProc::DATA_VA) == -16);
+    g_current_tid = owner_thread;
+    CHECK(Process::leave_critical_section(UserProc::DATA_VA) == 0);
+    CHECK(p1_section->recursion_count == 2 && p1_section->lock_count == 1);
+    CHECK(Process::leave_critical_section(UserProc::DATA_VA) == 0);
+    CHECK(Process::leave_critical_section(UserProc::DATA_VA) == 0);
+    CHECK(p1_section->lock_count == -1 &&
+          p1_section->recursion_count == 0 &&
+          p1_section->owning_thread == 0);
+    CHECK(Process::delete_critical_section(UserProc::DATA_VA) == 0);
+    CHECK(Process::enter_critical_section(UserProc::DATA_VA) == -22);
+    CHECK(Process::delete_critical_section(UserProc::DATA_VA) == -22);
+    CHECK(Process::initialize_critical_section(UserProc::DATA_VA) == 0);
+
+    // Overflow is rejected without changing the owner/count; initialization
+    // needs no kernel metadata, so this many independent objects fit.
+    *p1_section = {0, INT32_MAX - 1, INT32_MAX, owner_thread, 0, 0};
+    CHECK(Process::enter_critical_section(UserProc::DATA_VA) == -75);
+    CHECK(Process::try_enter_critical_section(UserProc::DATA_VA) == -75);
+    CHECK(p1_section->recursion_count == INT32_MAX &&
+          p1_section->owning_thread == owner_thread);
+    std::memset(Memory::phys_to_ptr(p1.data_pa), 0, PAGE);
+    for (uint64_t index = 0; index < 64; ++index)
+        CHECK(Process::initialize_critical_section(
+                  UserProc::DATA_VA + index *
+                      sizeof(Process::Win64CriticalSection)) == 0);
+
+    CHECK(Process::initialize_critical_section(0) == -22);
+    CHECK(Process::initialize_critical_section(UserProc::DATA_VA + 1) == -22);
+    CHECK(Process::initialize_critical_section(0x140009000ULL) == -14);
+    CHECK(Process::initialize_critical_section(UserProc::RO_VA) == -14);
+    CHECK(Process::initialize_critical_section(
+              UserProc::DATA_VA + PAGE - 16) == -14);
+
     // TLS indexes belong to a process, while values belong to the current
     // scheduler thread. New thread IDs start with zeroed values.
     const int32_t tls_index = Process::allocate_local_tls_index();
@@ -621,6 +702,6 @@ int main()
     Memory::host_phys_base = nullptr;
     if (failures != 0)
         return 1;
-    std::puts("PASS: bounded per-process atoms and synchronization objects, atomic waits, isolation, cleanup");
+    std::puts("PASS: per-process atoms, synchronization objects, critical sections, atomic waits, isolation, cleanup");
     return 0;
 }

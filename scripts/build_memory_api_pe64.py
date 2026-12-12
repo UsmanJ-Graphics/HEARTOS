@@ -1259,6 +1259,211 @@ def build_tls_suite(output_path: pathlib.Path) -> None:
     print(f"Created {output_path} ({len(output)} bytes).")
 
 
+def build_critical_section_suite(output_path: pathlib.Path) -> None:
+    """Build a deterministic 4096-byte PE fixture for the bounded Win64 subset."""
+    output = bytearray(0x1000)
+    pe = 0x80
+    optional = pe + 24
+    section_table = optional + 0xF0
+
+    output[:2] = b"MZ"
+    struct.pack_into("<I", output, 0x3C, pe)
+    struct.pack_into("<I", output, pe, 0x00004550)
+    struct.pack_into("<HHIIIHH", output, pe + 4,
+                     0x8664, 2, 0, 0, 0, 0xF0, 0x0022)
+    struct.pack_into("<H", output, optional, 0x20B)
+    output[optional + 2] = 14
+    struct.pack_into("<I", output, optional + 4, 0x800)
+    struct.pack_into("<I", output, optional + 16, 0x1000)
+    struct.pack_into("<I", output, optional + 20, 0x1000)
+    struct.pack_into("<Q", output, optional + 24, 0x140000000)
+    struct.pack_into("<II", output, optional + 32, 0x1000, 0x200)
+    struct.pack_into("<HH", output, optional + 40, 6, 0)
+    struct.pack_into("<HH", output, optional + 48, 6, 0)
+    struct.pack_into("<I", output, optional + 56, 0x3000)
+    struct.pack_into("<I", output, optional + 60, 0x200)
+    struct.pack_into("<H", output, optional + 68, 3)
+    struct.pack_into("<I", output, optional + 108, 16)
+    struct.pack_into("<II", output, optional + 112 + 8, 0x2000, 40)
+
+    def section(offset: int, name: bytes, virtual_size: int, rva: int,
+                raw_size: int, raw_offset: int, flags: int) -> None:
+        output[offset:offset + len(name)] = name
+        struct.pack_into("<IIII", output, offset + 8,
+                         virtual_size, rva, raw_size, raw_offset)
+        struct.pack_into("<I", output, offset + 36, flags)
+
+    section(section_table, b".text", 0x800, 0x1000, 0x800, 0x200, 0x60000020)
+    section(section_table + 40, b".idata", 0x600, 0x2000, 0x600, 0xA00, 0xC0000040)
+
+    code = bytearray()
+    iat_calls = {}
+    rip_references = []
+    failures = []
+
+    def emit(data: bytes) -> int:
+        at = len(code)
+        code.extend(data)
+        return at
+
+    def call_import(name: str) -> None:
+        at = emit(b"\xFF\x15\x00\x00\x00\x00")
+        iat_calls.setdefault(name, []).append(at)
+
+    def lea_rcx(label: str) -> None:
+        at = emit(b"\x48\x8D\x0D\x00\x00\x00\x00")
+        rip_references.append((at, 7, label, 0, 3))
+
+    def load_eax(label: str, member_offset: int) -> None:
+        at = emit(b"\x8B\x05\x00\x00\x00\x00")
+        rip_references.append((at, 6, label, member_offset, 2))
+
+    def compare_eax(value: int, failure_code: int) -> None:
+        emit(b"\x3D" + struct.pack("<I", value & 0xFFFFFFFF))
+        failures.append((emit(b"\x0F\x85\x00\x00\x00\x00"), failure_code))
+
+    emit(b"\x41\x54\x48\x83\xEC\x30")  # preserve r12; reserve Win64 call space
+
+    # Initialize is idempotent, including while this single supported thread owns it.
+    lea_rcx("critical_section")
+    call_import("InitializeCriticalSection")
+    lea_rcx("critical_section")
+    call_import("InitializeCriticalSection")
+    load_eax("critical_section", 8)
+    compare_eax(0xFFFFFFFF, 1)  # Win64 LockCount starts at -1.
+
+    # Spin counts are stored but never used for busy-waiting.
+    lea_rcx("critical_section")
+    emit(b"\xBA\x19\x00\x00\x00")
+    call_import("SetCriticalSectionSpinCount")
+    compare_eax(0, 2)
+    lea_rcx("critical_section")
+    emit(b"\xBA\x32\x00\x00\x00")
+    call_import("SetCriticalSectionSpinCount")
+    compare_eax(25, 3)
+
+    # Same-thread acquisition is recursive; reinitialization does not unlock it.
+    lea_rcx("critical_section")
+    call_import("TryEnterCriticalSection")
+    compare_eax(1, 4)
+    for _ in range(2):
+        lea_rcx("critical_section")
+        call_import("EnterCriticalSection")
+    lea_rcx("critical_section")
+    call_import("InitializeCriticalSection")
+    load_eax("critical_section", 8)
+    compare_eax(2, 5)  # LockCount == recursion count - 1.
+    load_eax("critical_section", 12)
+    compare_eax(3, 6)
+    lea_rcx("critical_section")
+    call_import("TryEnterCriticalSection")
+    compare_eax(1, 7)
+    for _ in range(4):
+        lea_rcx("critical_section")
+        call_import("LeaveCriticalSection")
+    load_eax("critical_section", 8)
+    compare_eax(0xFFFFFFFF, 8)
+
+    # Delete and reinitialize the same structure.
+    lea_rcx("critical_section")
+    call_import("DeleteCriticalSection")
+    lea_rcx("critical_section")
+    call_import("InitializeCriticalSection")
+    lea_rcx("critical_section")
+    call_import("TryEnterCriticalSection")
+    compare_eax(1, 9)
+    lea_rcx("critical_section")
+    call_import("LeaveCriticalSection")
+    lea_rcx("critical_section")
+    call_import("DeleteCriticalSection")
+
+    # Success output and normal process exit.
+    emit(b"\xB9\xF5\xFF\xFF\xFF")
+    call_import("GetStdHandle")
+    emit(b"\x48\x89\xC1")
+    message = b"Win64 critical-section subset passed.\r\n"
+    at = emit(b"\x48\x8D\x15\x00\x00\x00\x00")
+    rip_references.append((at, 7, "message", 0, 3))
+    emit(b"\x41\xB8" + struct.pack("<I", len(message)))
+    emit(b"\x4C\x8D\x4C\x24\x28")
+    emit(b"\x48\xC7\x44\x24\x20\x00\x00\x00\x00")
+    call_import("WriteFile")
+    emit(b"\x31\xC9")
+    call_import("ExitProcess")
+    emit(b"\x0F\x0B")
+
+    for branch_at, code_value in failures:
+        failure_at = len(code)
+        emit(b"\xB9" + struct.pack("<I", code_value))
+        call_import("ExitProcess")
+        emit(b"\x0F\x0B")
+        struct.pack_into("<i", code, branch_at + 2,
+                         failure_at - (branch_at + 6))
+
+    if len(code) > 0x800:
+        raise SystemExit(
+            f"CRITSECT.EXE .text exceeds 0x800 ({len(code)})")
+
+    names = (
+        "ExitProcess", "GetStdHandle", "WriteFile",
+        "InitializeCriticalSection", "DeleteCriticalSection",
+        "EnterCriticalSection", "LeaveCriticalSection",
+        "TryEnterCriticalSection", "SetCriticalSectionSpinCount",
+    )
+    ilt_rva = 0x2040
+    iat_rva = 0x20A0
+    module_rva = 0x2100
+    name_cursor = 0x2120
+    name_rvas = {}
+    iat_rvas = {}
+    for index, name in enumerate(names):
+        iat_rvas[name] = iat_rva + index * 8
+        name_rvas[name] = name_cursor
+        name_cursor += 2 + len(name) + 1
+
+    extra_base_rva = (name_cursor + 7) & ~7
+    data_rvas = {
+        "critical_section": extra_base_rva,
+        "message": extra_base_rva + 40,
+    }
+    extra_data = b"\0" * 40 + message + b"\0"
+    if data_rvas["message"] + len(message) + 1 > 0x2600:
+        raise SystemExit("CRITSECT.EXE .idata exceeds 0x600")
+
+    for insn, length, label, addend, displacement_offset in rip_references:
+        target = data_rvas[label] + addend
+        struct.pack_into("<i", code, insn + displacement_offset,
+                         target - (0x1000 + insn + length))
+    for name, insns in iat_calls.items():
+        for insn in insns:
+            struct.pack_into("<i", code, insn + 2,
+                             iat_rvas[name] - (0x1000 + insn + 6))
+
+    output[0x200:0x200 + len(code)] = code
+    idata_file = 0xA00
+    struct.pack_into("<IIIII", output, idata_file,
+                     ilt_rva, 0, 0, module_rva, iat_rva)
+    mod_off = idata_file + module_rva - 0x2000
+    module = b"KERNELBASE.dll\0"
+    output[mod_off:mod_off + len(module)] = module
+    for index, name in enumerate(names):
+        struct.pack_into("<Q", output,
+                         idata_file + ilt_rva - 0x2000 + index * 8,
+                         name_rvas[name])
+        struct.pack_into("<Q", output,
+                         idata_file + iat_rva - 0x2000 + index * 8,
+                         name_rvas[name])
+    for name, name_rva in name_rvas.items():
+        off = idata_file + name_rva - 0x2000
+        struct.pack_into("<H", output, off, 0)
+        output[off + 2:off + 2 + len(name) + 1] = name.encode("ascii") + b"\0"
+    output[idata_file + extra_base_rva - 0x2000:
+           idata_file + extra_base_rva - 0x2000 + len(extra_data)] = extra_data
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_bytes(output)
+    print(f"Created {output_path} ({len(output)} bytes).")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", metavar="OUTPUT.EXE")
@@ -1282,6 +1487,9 @@ def main() -> None:
     parser.add_argument("--tls-suite", action="store_true",
                         help="build a 4096-byte PE fixture exercising bounded "
                              "process-private TLS APIs")
+    parser.add_argument("--critical-section-suite", action="store_true",
+                        help="build a 4096-byte PE fixture exercising the "
+                             "bounded Win64 critical-section subset")
     args = parser.parse_args()
     if args.error_suite:
         build_error_suite(pathlib.Path(args.output))
@@ -1294,6 +1502,9 @@ def main() -> None:
         return
     if args.tls_suite:
         build_tls_suite(pathlib.Path(args.output))
+        return
+    if args.critical_section_suite:
+        build_critical_section_suite(pathlib.Path(args.output))
         return
     expected_command_line = args.expect_command_line
     if expected_command_line is not None:

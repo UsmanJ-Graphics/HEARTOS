@@ -2443,6 +2443,193 @@ namespace Process
         return try_wait_synchronization_object(handle);
     }
 
+    static bool valid_critical_section_state(
+        const Win64CriticalSection& section)
+    {
+        if (section.debug_info != 0 || section.lock_semaphore != 0)
+            return false;
+        if (section.lock_count == -1)
+            return section.recursion_count == 0 &&
+                   section.owning_thread == 0;
+        return section.lock_count >= 0 &&
+               section.recursion_count > 0 &&
+               section.owning_thread != 0 &&
+               section.lock_count == section.recursion_count - 1;
+    }
+
+    enum class CriticalSectionOperation : uint8_t
+    {
+        Initialize,
+        Delete,
+        Enter,
+        Leave,
+        TryEnter,
+        SetSpinCount
+    };
+
+    static int64_t update_critical_section(
+        uint64_t user_address, CriticalSectionOperation operation,
+        uint32_t spin_count = 0)
+    {
+        if (!user_address ||
+            (user_address & (alignof(uint64_t) - 1)) != 0)
+            return EINVAL_VALUE;
+        if (!process_table_initialized)
+            return ESRCH_VALUE;
+
+        const uint64_t interrupt_flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(
+            Scheduler::current_process_id());
+        if (!process || process->state == State::Exited ||
+            !process->user_mode || !process->untrusted_application)
+        {
+            restore_interrupts(interrupt_flags);
+            return ESRCH_VALUE;
+        }
+
+        Win64CriticalSection section{};
+        if (!Memory::Virtual::user_range_writable(
+                user_address, sizeof(section)) ||
+            !Memory::Virtual::copy_from_user(&section, user_address,
+                                             sizeof(section)))
+        {
+            restore_interrupts(interrupt_flags);
+            return -14;
+        }
+
+        const bool initialized = valid_critical_section_state(section);
+        const uint64_t thread_id = Scheduler::current_thread_id();
+        int64_t result = 0;
+        bool write_back = true;
+        switch (operation)
+        {
+        case CriticalSectionOperation::Initialize:
+            if (!initialized)
+            {
+                section = {};
+                section.lock_count = -1;
+            }
+            break;
+        case CriticalSectionOperation::Delete:
+            if (!initialized)
+                result = EINVAL_VALUE;
+            else if (section.owning_thread != 0)
+                result = -16;
+            else
+                section = {};
+            break;
+        case CriticalSectionOperation::Enter:
+        case CriticalSectionOperation::TryEnter:
+            if (!initialized)
+            {
+                result = EINVAL_VALUE;
+            }
+            else if (section.owning_thread == 0 ||
+                     section.owning_thread == thread_id)
+            {
+                if (section.recursion_count == INT32_MAX)
+                {
+                    result = -75;
+                }
+                else
+                {
+                    section.owning_thread = thread_id;
+                    ++section.recursion_count;
+                    ++section.lock_count;
+                    result = operation == CriticalSectionOperation::TryEnter
+                        ? 1 : 0;
+                }
+            }
+            else if (operation == CriticalSectionOperation::TryEnter)
+            {
+                result = 0;
+                write_back = false;
+            }
+            else
+            {
+                result = -16;
+            }
+            break;
+        case CriticalSectionOperation::Leave:
+            if (!initialized)
+                result = EINVAL_VALUE;
+            else if (section.owning_thread != thread_id)
+                result = EPERM_VALUE;
+            else if (section.recursion_count > 1)
+            {
+                --section.recursion_count;
+                --section.lock_count;
+            }
+            else
+            {
+                section.owning_thread = 0;
+                section.recursion_count = 0;
+                section.lock_count = -1;
+            }
+            break;
+        case CriticalSectionOperation::SetSpinCount:
+            if (!initialized)
+                result = EINVAL_VALUE;
+            else
+            {
+                result = static_cast<uint32_t>(section.spin_count);
+                section.spin_count = spin_count;
+            }
+            break;
+        }
+
+        if (result < 0 || !write_back)
+        {
+            restore_interrupts(interrupt_flags);
+            return result;
+        }
+        if (!Memory::Virtual::copy_to_user(user_address, &section,
+                                           sizeof(section)))
+        {
+            restore_interrupts(interrupt_flags);
+            return -14;
+        }
+        restore_interrupts(interrupt_flags);
+        return result;
+    }
+
+    int32_t initialize_critical_section(uint64_t user_address)
+    {
+        return static_cast<int32_t>(update_critical_section(
+            user_address, CriticalSectionOperation::Initialize));
+    }
+
+    int32_t delete_critical_section(uint64_t user_address)
+    {
+        return static_cast<int32_t>(update_critical_section(
+            user_address, CriticalSectionOperation::Delete));
+    }
+
+    int32_t enter_critical_section(uint64_t user_address)
+    {
+        return static_cast<int32_t>(update_critical_section(
+            user_address, CriticalSectionOperation::Enter));
+    }
+
+    int32_t leave_critical_section(uint64_t user_address)
+    {
+        return static_cast<int32_t>(update_critical_section(
+            user_address, CriticalSectionOperation::Leave));
+    }
+
+    int32_t try_enter_critical_section(uint64_t user_address)
+    {
+        return static_cast<int32_t>(update_critical_section(
+            user_address, CriticalSectionOperation::TryEnter));
+    }
+
+    int64_t set_critical_section_spin_count(uint64_t user_address,
+                                            uint32_t spin_count)
+    {
+        return update_critical_section(user_address,
+            CriticalSectionOperation::SetSpinCount, spin_count);
+    }
+
     int32_t allocate_local_tls_index()
     {
         if (!process_table_initialized)

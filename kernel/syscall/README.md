@@ -226,6 +226,19 @@ teardown; values are kept in and cleared with each scheduler TCB. The
 interrupt-disabled metadata protection is single-CPU only. `TlsFree`, PE
 static-TLS directories/callbacks, user-mode thread creation, cross-process
 sharing, and SMP safety are not provided.
+Critical-section syscalls `INITIALIZE_CRITICAL_SECTION` through
+`SET_CRITICAL_SECTION_SPIN_COUNT` use IDs 66–71. Each takes the user structure
+pointer in `RDI`; the spin-count call also takes the 32-bit count in `RSI`.
+The kernel checks alignment and writable user range, copies the 40-byte Win64
+layout safely, and returns zero/one or a negative errno-style result. Spin
+counts are recorded but are not used to spin. These operations are process
+private only because the structure resides in the calling address space; they
+do not allocate kernel metadata or add user-mode threads. The Win64 void
+wrappers terminate the current process on a negative result because this
+syscall ABI has no SEH/exception return path. This containment behavior is not
+equivalent to Windows exception semantics; contention from another user thread
+cannot be supported until user-mode thread creation and wait queues exist.
+The metadata protection is interrupt-disabled and single-CPU only.
 `GET_PATH_KIND` (number `41`) takes a bounded NUL-terminated absolute VFS path
 in `RDI` and returns `1` for an existing file or `2` for an existing
 directory. Missing or invalid paths return a negative errno-style result.
