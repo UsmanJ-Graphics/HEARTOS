@@ -610,7 +610,7 @@ def build_realloc_suite(output_path: pathlib.Path) -> None:
 
 
 def build_atom_suite(output_path: pathlib.Path) -> None:
-    """Build a deterministic 4096-byte PE32+ fixture testing local atom APIs."""
+    """Build a 4096-byte PE fixture testing local atoms and unnamed events."""
     output = bytearray(0x1000)
     pe = 0x80
     optional = pe + 24
@@ -749,10 +749,71 @@ def build_atom_suite(output_path: pathlib.Path) -> None:
     emit(bytes((0x83, 0xF8, 6)))
     fail_jcc(0x85, 7)
 
+    # 6. Win64 unnamed events: manual reset, auto reset, timeout, invalid args,
+    # and CloseHandle routing through the shared event/file handle syscall.
+    emit(bytes((0x31, 0xC9, 0xBA, 1, 0, 0, 0, 0x45, 0x31, 0xC0,
+                0x45, 0x31, 0xC9)))                 # CreateEventA(NULL,TRUE,FALSE,NULL)
+    call_import("CreateEventA")
+    emit(bytes((0x3D, 0x00, 0x01, 0, 0)))          # cmp eax, 0x100
+    fail_jcc(0x82, 8)
+    emit(bytes((0x89, 0xC3)))                       # save event handle in EBX
+    emit(bytes((0x89, 0xD9, 0x31, 0xD2)))          # handle, zero timeout
+    call_import("WaitForSingleObject")
+    emit(bytes((0x3D, 0x02, 0x01, 0, 0)))          # WAIT_TIMEOUT (258)
+    fail_jcc(0x85, 8)
+    emit(bytes((0x89, 0xD9)))
+    call_import("SetEvent")
+    emit(bytes((0x83, 0xF8, 1)))
+    fail_jcc(0x85, 8)
+    emit(bytes((0x89, 0xD9, 0x31, 0xD2)))
+    call_import("WaitForSingleObject")
+    emit(bytes((0x85, 0xC0)))
+    fail_jcc(0x85, 8)
+    emit(bytes((0x89, 0xD9)))
+    call_import("ResetEvent")
+    emit(bytes((0x83, 0xF8, 1)))
+    fail_jcc(0x85, 8)
+    emit(bytes((0x89, 0xD9, 0x31, 0xD2)))
+    call_import("WaitForSingleObject")
+    emit(bytes((0x3D, 0x02, 0x01, 0, 0)))
+    fail_jcc(0x85, 8)
+    emit(bytes((0x89, 0xD9)))
+    call_import("CloseHandle")
+    emit(bytes((0x83, 0xF8, 1)))
+    fail_jcc(0x85, 8)
+
+    emit(bytes((0x31, 0xC9, 0x31, 0xD2, 0x41, 0xB8, 1, 0, 0, 0,
+                0x45, 0x31, 0xC9)))                 # CreateEventA(NULL,FALSE,TRUE,NULL)
+    call_import("CreateEventA")
+    emit(bytes((0x3D, 0x00, 0x01, 0, 0)))
+    fail_jcc(0x82, 9)
+    emit(bytes((0x89, 0xC3, 0x89, 0xD9, 0x31, 0xD2)))
+    call_import("WaitForSingleObject")
+    emit(bytes((0x85, 0xC0)))
+    fail_jcc(0x85, 9)
+    emit(bytes((0x89, 0xD9, 0x31, 0xD2)))
+    call_import("WaitForSingleObject")
+    emit(bytes((0x3D, 0x02, 0x01, 0, 0)))
+    fail_jcc(0x85, 9)
+    emit(bytes((0x89, 0xD9)))
+    call_import("CloseHandle")
+    emit(bytes((0x83, 0xF8, 1)))
+    fail_jcc(0x85, 9)
+
+    # Unsupported security attributes fail with ERROR_INVALID_PARAMETER.
+    emit(bytes((0xB9, 1, 0, 0, 0, 0x31, 0xD2, 0x45, 0x31, 0xC0,
+                0x45, 0x31, 0xC9)))
+    call_import("CreateEventA")
+    emit(bytes((0x85, 0xC0)))
+    fail_jcc(0x85, 10)
+    call_import("GetLastError")
+    emit(bytes((0x83, 0xF8, 87)))
+    fail_jcc(0x85, 10)
+
     # Print success message and ExitProcess(0)
     emit(bytes((0xB9, 0xF5, 0xFF, 0xFF, 0xFF)))
     call_import("GetStdHandle")
-    msg = b"Win32 local atoms passed.\r\n"
+    msg = b"Win32 local atoms/events passed.\r\n"
     emit(bytes((0x48, 0x89, 0xC1)))  # mov rcx, rax
     lea_rdx("msg")
     emit(bytes((0x41, 0xB8)) + struct.pack("<I", len(msg)))
@@ -778,11 +839,13 @@ def build_atom_suite(output_path: pathlib.Path) -> None:
         raise SystemExit(f"ATOMTEST.EXE .text exceeds 0x800 ({len(code)})")
 
     names = ("ExitProcess", "GetStdHandle", "WriteFile", "GetLastError",
-             "SetLastError", "AddAtomA", "FindAtomA", "GetAtomNameA")
+             "SetLastError", "AddAtomA", "FindAtomA", "GetAtomNameA",
+             "CreateEventA", "SetEvent", "ResetEvent",
+             "WaitForSingleObject", "CloseHandle")
     ilt_rva = 0x2040
-    iat_rva = 0x20A0
-    module_rva = 0x2100
-    name_cursor = 0x2120
+    iat_rva = 0x20C0
+    module_rva = 0x2140
+    name_cursor = 0x2160
     name_rvas = {}
     iat_rvas = {}
     for index, name in enumerate(names):
@@ -860,8 +923,8 @@ def main() -> None:
                         help="build a 4096-byte PE fixture exercising calloc "
                              "and realloc grow/shrink/null/zero/oom semantics")
     parser.add_argument("--atom-suite", action="store_true",
-                        help="build a 4096-byte PE fixture exercising "
-                             "AddAtomA, FindAtomA, and GetAtomNameA")
+                        help="build a 4096-byte PE fixture exercising local "
+                             "atoms and unnamed synchronization events")
     args = parser.parse_args()
     if args.error_suite:
         build_error_suite(pathlib.Path(args.output))

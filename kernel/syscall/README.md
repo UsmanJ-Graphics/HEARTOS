@@ -183,6 +183,15 @@ return zero bytes.
 `CLOSE_FILE` (number `11`) takes the descriptor in
 `RDI`. File reads and writes are limited to 256 bytes per call. EOF returns
 zero, and errors use negative errno-style results.
+Local event syscalls are `CREATE_EVENT` (54; manual-reset and initial-state
+booleans in `RDI`/`RSI`), `SET_EVENT` (55), `RESET_EVENT` (56), and
+`WAIT_SINGLE_OBJECT` (57; handle and timeout milliseconds in `RDI`/`RSI`).
+They operate on the current process's bounded event table. Handles `0x100` to
+`0x10F` are reserved for events; file descriptors retain their existing low
+values. Wait returns `0` when signaled, `258` on timeout, or a negative errno
+for invalid handles. `0xFFFFFFFF` waits indefinitely. This API currently has
+no user-thread wait queue or cross-process sharing; an infinite wait on an
+unsignaled event can therefore block its caller indefinitely.
 `GET_PATH_KIND` (number `41`) takes a bounded NUL-terminated absolute VFS path
 in `RDI` and returns `1` for an existing file or `2` for an existing
 directory. Missing or invalid paths return a negative errno-style result.

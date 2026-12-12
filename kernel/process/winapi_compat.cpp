@@ -169,6 +169,8 @@ namespace WinAPI
             offset = CLOSE_HANDLE_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "SetFilePointer"))
             offset = SET_FILE_POINTER_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "CreateEventA"))
+            offset = CREATE_EVENT_A_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "SetFilePointerEx"))
             offset = SET_FILE_POINTER_EX_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetFileSizeEx"))
@@ -227,6 +229,8 @@ namespace WinAPI
             offset = GET_CURRENT_PROCESS_ID_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetCurrentProcess"))
             offset = GET_CURRENT_PROCESS_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "SetEvent"))
+            offset = SET_EVENT_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetCurrentThreadId"))
             offset = GET_CURRENT_THREAD_ID_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "Sleep"))
@@ -235,6 +239,11 @@ namespace WinAPI
             offset = GET_FILE_SIZE_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "SetLastError"))
             offset = SET_LAST_ERROR_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "ResetEvent"))
+            offset = RESET_EVENT_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name,
+                                               "WaitForSingleObject"))
+            offset = WAIT_FOR_SINGLE_OBJECT_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "AddAtomA"))
             offset = ADD_ATOM_A_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "FindAtomA"))
@@ -545,6 +554,73 @@ namespace WinAPI
             0xE9, 0x00, 0x00, 0x00, 0x00              // .fail: jmp tail_err_ret0 (patched)
         };
         constexpr uint32_t CLOSE_HANDLE_ERRNO_JMP_OFFSET = 21;
+        /* CreateEventA: only unnamed, default-security events are supported.
+           The table is private to this process. Non-null security attributes
+           or a name fail with ERROR_INVALID_PARAMETER; allocation errors use
+           the shared errno mapper. */
+        static const uint8_t create_event_a[] = {
+            0x57, 0x56,                               // preserve rdi, rsi
+            0x48, 0x85, 0xC9,                         // test rcx,rcx (attributes)
+            0x75, 0x18,                               // jne .param_fail
+            0x4D, 0x85, 0xC9,                         // test r9,r9 (name)
+            0x75, 0x13,                               // jne .param_fail
+            0x48, 0x89, 0xD7,                         // mov rdi,rdx (manual reset)
+            0x4C, 0x89, 0xC6,                         // mov rsi,r8 (initial state)
+            0x6A, 0x36, 0x58,                         // push CREATE_EVENT (54); pop rax
+            0xCD, 0x80,                               // int 0x80
+            0x5E, 0x5F,                               // pop rsi, pop rdi
+            0x48, 0x85, 0xC0,                         // test rax,rax
+            0x78, 0x06,                               // js .fail
+            0xC3,                                     // ret (HANDLE)
+            0x5E, 0x5F,                               // .param_fail: restore regs
+            0x6A, 0xEA, 0x58,                         // push -EINVAL; pop rax
+            0xE9, 0, 0, 0, 0                          // .fail: jmp tail_err_ret0
+        };
+        constexpr uint32_t CREATE_EVENT_A_ERRNO_JMP_OFFSET = 36;
+        /* SetEvent/ResetEvent: return TRUE on syscall success, FALSE and a
+           translated thread-local last-error on failure. */
+        static const uint8_t set_event[] = {
+            0x57,                                     // preserve rdi
+            0x48, 0x89, 0xCF,                         // mov rdi,rcx (handle)
+            0x6A, 0x37, 0x58,                         // push SET_EVENT (55); pop rax
+            0xCD, 0x80,                               // int 0x80
+            0x5F,                                     // pop rdi
+            0x48, 0x85, 0xC0,                         // test rax,rax
+            0x78, 0x04,                               // js .fail
+            0x6A, 0x01, 0x58,                         // TRUE
+            0xC3,                                     // ret
+            0xE9, 0, 0, 0, 0                          // .fail: jmp tail_err_ret0
+        };
+        constexpr uint32_t SET_EVENT_ERRNO_JMP_OFFSET = 19;
+        static const uint8_t reset_event[] = {
+            0x57,                                     // preserve rdi
+            0x48, 0x89, 0xCF,                         // mov rdi,rcx (handle)
+            0x6A, 0x38, 0x58,                         // push RESET_EVENT (56); pop rax
+            0xCD, 0x80,                               // int 0x80
+            0x5F,                                     // pop rdi
+            0x48, 0x85, 0xC0,                         // test rax,rax
+            0x78, 0x04,                               // js .fail
+            0x6A, 0x01, 0x58,                         // TRUE
+            0xC3,                                     // ret
+            0xE9, 0, 0, 0, 0                          // .fail: jmp tail_err_ret0
+        };
+        constexpr uint32_t RESET_EVENT_ERRNO_JMP_OFFSET = 19;
+        /* WaitForSingleObject(handle, milliseconds) returns WAIT_OBJECT_0,
+           WAIT_TIMEOUT or WAIT_FAILED; on negative errno, preserve DWORD -1
+           semantics and set thread-local last-error. */
+        static const uint8_t wait_for_single_object[] = {
+            0x57, 0x56,                               // preserve rdi, rsi
+            0x48, 0x89, 0xCF,                         // mov rdi,rcx (handle)
+            0x89, 0xD6,                               // mov esi,edx (timeout)
+            0x6A, 0x39, 0x58,                         // push WAIT_SINGLE_OBJECT (57); pop rax
+            0xCD, 0x80,                               // int 0x80
+            0x5E, 0x5F,                               // pop rsi, pop rdi
+            0x48, 0x85, 0xC0,                         // test rax,rax
+            0x78, 0x01,                               // js .fail
+            0xC3,                                     // ret (WAIT status)
+            0xE9, 0, 0, 0, 0                          // .fail: jmp tail_err_ret_dword_m1
+        };
+        constexpr uint32_t WAIT_FOR_SINGLE_OBJECT_ERRNO_JMP_OFFSET = 20;
         /* SetFilePointer(handle, low, NULL, origin): bounded 32-bit seek.
            Non-null high pointer or unsupported origin sets
            ERROR_INVALID_PARAMETER (87); syscall errno is translated via
@@ -1145,8 +1221,13 @@ namespace WinAPI
         static_assert(sizeof(close_handle) <=
                       SET_FILE_POINTER_OFFSET - CLOSE_HANDLE_OFFSET, "stub overlap");
         static_assert(sizeof(set_file_pointer) <=
-                      GET_FILE_SIZE_EX_OFFSET - SET_FILE_POINTER_OFFSET,
+                      CREATE_EVENT_A_OFFSET - SET_FILE_POINTER_OFFSET,
                       "stub overlap");
+        static_assert(sizeof(create_event_a) <=
+                      GET_FILE_SIZE_EX_OFFSET - CREATE_EVENT_A_OFFSET,
+                      "stub overlap");
+        static_assert(CREATE_EVENT_A_OFFSET + sizeof(create_event_a) <=
+                      GET_FILE_SIZE_EX_OFFSET, "event stub outside slot");
         static_assert(sizeof(get_file_size_ex) <=
                       GET_FILE_ATTRIBUTES_A_OFFSET - GET_FILE_SIZE_EX_OFFSET,
                       "stub overlap");
@@ -1163,8 +1244,14 @@ namespace WinAPI
                       GET_CURRENT_PROCESS_OFFSET - GET_CURRENT_PROCESS_ID_OFFSET,
                       "stub overlap");
         static_assert(sizeof(get_current_process) <=
-                      GET_CURRENT_THREAD_ID_OFFSET - GET_CURRENT_PROCESS_OFFSET,
+                      SET_EVENT_OFFSET - GET_CURRENT_PROCESS_OFFSET,
                       "stub overlap");
+        static_assert(sizeof(set_event) <=
+                      GET_CURRENT_THREAD_ID_OFFSET - SET_EVENT_OFFSET,
+                      "stub overlap");
+        static_assert(SET_EVENT_OFFSET + sizeof(set_event) <=
+                      GET_CURRENT_THREAD_ID_OFFSET,
+                      "event stub outside slot");
         static_assert(sizeof(get_current_thread_id) <=
                       SLEEP_OFFSET - GET_CURRENT_THREAD_ID_OFFSET,
                       "stub overlap");
@@ -1181,16 +1268,30 @@ namespace WinAPI
                       GET_TICK_COUNT_OFFSET - SET_LAST_ERROR_FROM_ERRNO_OFFSET,
                       "stub overlap");
         static_assert(sizeof(get_tick_count) <=
-                      QUERY_PERFORMANCE_COUNTER_OFFSET - GET_TICK_COUNT_OFFSET,
+                      RESET_EVENT_OFFSET - GET_TICK_COUNT_OFFSET,
                       "stub overlap");
+        static_assert(sizeof(reset_event) <=
+                      QUERY_PERFORMANCE_COUNTER_OFFSET - RESET_EVENT_OFFSET,
+                      "stub overlap");
+        static_assert(RESET_EVENT_OFFSET + sizeof(reset_event) <=
+                      QUERY_PERFORMANCE_COUNTER_OFFSET,
+                      "event stub outside slot");
         static_assert(sizeof(query_performance_counter) <=
                       QUERY_PERFORMANCE_FREQUENCY_OFFSET -
                           QUERY_PERFORMANCE_COUNTER_OFFSET,
                       "stub overlap");
         static_assert(sizeof(query_performance_frequency) <=
-                      SET_FILE_POINTER_EX_OFFSET -
+                      WAIT_FOR_SINGLE_OBJECT_OFFSET -
                           QUERY_PERFORMANCE_FREQUENCY_OFFSET,
                       "stub overlap");
+        static_assert(sizeof(wait_for_single_object) <=
+                      SET_FILE_POINTER_EX_OFFSET -
+                          WAIT_FOR_SINGLE_OBJECT_OFFSET,
+                      "stub overlap");
+        static_assert(WAIT_FOR_SINGLE_OBJECT_OFFSET +
+                          sizeof(wait_for_single_object) <=
+                      SET_FILE_POINTER_EX_OFFSET,
+                      "event stub outside slot");
         static_assert(sizeof(set_file_pointer_ex) <=
                       CRT_MEMCPY_OFFSET - SET_FILE_POINTER_EX_OFFSET,
                       "stub overlap");
@@ -1250,6 +1351,8 @@ namespace WinAPI
                   sizeof(close_handle));
         copy_code(page, SET_FILE_POINTER_OFFSET, set_file_pointer,
                   sizeof(set_file_pointer));
+        copy_code(page, CREATE_EVENT_A_OFFSET, create_event_a,
+                  sizeof(create_event_a));
         copy_code(page, SET_FILE_POINTER_EX_OFFSET, set_file_pointer_ex,
                   sizeof(set_file_pointer_ex));
         copy_code(page, GET_FILE_SIZE_EX_OFFSET, get_file_size_ex,
@@ -1287,6 +1390,7 @@ namespace WinAPI
                   get_current_process_id, sizeof(get_current_process_id));
         copy_code(page, GET_CURRENT_PROCESS_OFFSET, get_current_process,
                   sizeof(get_current_process));
+        copy_code(page, SET_EVENT_OFFSET, set_event, sizeof(set_event));
         copy_code(page, GET_CURRENT_THREAD_ID_OFFSET,
                   get_current_thread_id, sizeof(get_current_thread_id));
         copy_code(page, SLEEP_OFFSET, sleep, sizeof(sleep));
@@ -1298,11 +1402,15 @@ namespace WinAPI
                   set_last_error_from_errno, sizeof(set_last_error_from_errno));
         copy_code(page, GET_TICK_COUNT_OFFSET, get_tick_count,
                   sizeof(get_tick_count));
+        copy_code(page, RESET_EVENT_OFFSET, reset_event,
+                  sizeof(reset_event));
         copy_code(page, QUERY_PERFORMANCE_COUNTER_OFFSET,
                   query_performance_counter, sizeof(query_performance_counter));
         copy_code(page, QUERY_PERFORMANCE_FREQUENCY_OFFSET,
                   query_performance_frequency,
                   sizeof(query_performance_frequency));
+        copy_code(page, WAIT_FOR_SINGLE_OBJECT_OFFSET,
+                  wait_for_single_object, sizeof(wait_for_single_object));
         copy_code(page, CRT_MEMCPY_OFFSET, crt_memcpy, sizeof(crt_memcpy));
         copy_code(page, CRT_MEMMOVE_OFFSET, crt_memmove, sizeof(crt_memmove));
         copy_code(page, CRT_MEMSET_OFFSET, crt_memset, sizeof(crt_memset));
@@ -1394,6 +1502,21 @@ namespace WinAPI
                                 CLOSE_HANDLE_OFFSET +
                                     CLOSE_HANDLE_ERRNO_JMP_OFFSET,
                                 5, TAIL_ERR_RET0_OFFSET) ||
+            !patch_rel32_branch(page,
+                                CREATE_EVENT_A_OFFSET +
+                                    CREATE_EVENT_A_ERRNO_JMP_OFFSET,
+                                5, TAIL_ERR_RET0_OFFSET) ||
+            !patch_rel32_branch(page,
+                                SET_EVENT_OFFSET + SET_EVENT_ERRNO_JMP_OFFSET,
+                                5, TAIL_ERR_RET0_OFFSET) ||
+            !patch_rel32_branch(page,
+                                RESET_EVENT_OFFSET +
+                                    RESET_EVENT_ERRNO_JMP_OFFSET,
+                                5, TAIL_ERR_RET0_OFFSET) ||
+            !patch_rel32_branch(page,
+                                WAIT_FOR_SINGLE_OBJECT_OFFSET +
+                                    WAIT_FOR_SINGLE_OBJECT_ERRNO_JMP_OFFSET,
+                                5, TAIL_ERR_RET_DWORD_M1_OFFSET) ||
             !patch_rel32_branch(page,
                                 SET_FILE_POINTER_OFFSET +
                                     SET_FILE_POINTER_ERRNO_JMP_OFFSET,

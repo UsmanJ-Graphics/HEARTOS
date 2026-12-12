@@ -43,6 +43,7 @@ int main(int argc, char** argv)
         "\"GetModuleFileNameA\":%u,\"GetModuleFileNameW\":%u,"
         "\"GetCommandLineA\":%u,\"GetCommandLineW\":%u,"
         "\"AddAtomA\":%u,\"FindAtomA\":%u,\"GetAtomNameA\":%u,"
+        "\"CreateEventA\":%u,\"SetEvent\":%u,\"ResetEvent\":%u,\"WaitForSingleObject\":%u,"
         "\"ReturnToExit\":%u,\"StubPageSize\":%u}\n",
         (unsigned)EXIT_PROCESS_OFFSET, (unsigned)GET_STD_HANDLE_OFFSET, (unsigned)WRITE_FILE_OFFSET,
         (unsigned)GET_LAST_ERROR_OFFSET, (unsigned)VIRTUAL_ALLOC_OFFSET, (unsigned)VIRTUAL_FREE_OFFSET,
@@ -79,6 +80,10 @@ int main(int argc, char** argv)
         (unsigned)ADD_ATOM_A_OFFSET,
         (unsigned)FIND_ATOM_A_OFFSET,
         (unsigned)GET_ATOM_NAME_A_OFFSET,
+        (unsigned)CREATE_EVENT_A_OFFSET,
+        (unsigned)SET_EVENT_OFFSET,
+        (unsigned)RESET_EVENT_OFFSET,
+        (unsigned)WAIT_FOR_SINGLE_OBJECT_OFFSET,
         (unsigned)RETURN_TO_EXIT_OFFSET, (unsigned)STUB_PAGE_SIZE);
     std::fclose(f); return 0;
 }

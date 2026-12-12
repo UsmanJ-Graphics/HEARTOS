@@ -673,7 +673,69 @@ int main()
         }
     }
 
-    std::puts("PASS: bounded KERNEL32 console, process, memory, seek, and read-only file API stubs");
+    // Local unnamed event subset: resolve only explicit API names and verify
+    // stable offsets, syscall numbers, and all tail-error branches.
+    {
+        Process::PE64::ImportModule kbase{};
+        std::strcpy(kbase.name, "KERNELBASE.dll");
+        const struct EventCase { const char* name; uint32_t offset; } cases[] = {
+            {"CreateEventA", Process::WinAPI::CREATE_EVENT_A_OFFSET},
+            {"SetEvent", Process::WinAPI::SET_EVENT_OFFSET},
+            {"ResetEvent", Process::WinAPI::RESET_EVENT_OFFSET},
+            {"WaitForSingleObject", Process::WinAPI::WAIT_FOR_SINGLE_OBJECT_OFFSET},
+        };
+        for (const EventCase& c : cases)
+        {
+            Process::PE64::Import imp{};
+            std::strcpy(imp.name, c.name);
+            uint64_t addr = 0;
+            if (!Process::WinAPI::resolve_import(kbase, imp, 0x50000000ULL,
+                                                 &addr) ||
+                addr != 0x50000000ULL + c.offset)
+            {
+                std::fprintf(stderr, "FAIL: resolve event API %s\n", c.name);
+                return 1;
+            }
+        }
+        Process::PE64::Import unsupported{};
+        std::strcpy(unsupported.name, "CreateMutexA");
+        uint64_t unsupported_addr = 0;
+        Process::WinAPI::Error unsupported_error{};
+        if (Process::WinAPI::resolve_import(kbase, unsupported,
+                                            0x50000000ULL,
+                                            &unsupported_addr,
+                                            &unsupported_error) ||
+            unsupported_error != Process::WinAPI::Error::UnsupportedImport)
+        {
+            std::fputs("FAIL: unrelated synchronization API was accepted\n", stderr);
+            return 1;
+        }
+        if (page[Process::WinAPI::CREATE_EVENT_A_OFFSET + 5] != 0x75 ||
+            page[Process::WinAPI::CREATE_EVENT_A_OFFSET + 6] != 0x18 ||
+            page[Process::WinAPI::CREATE_EVENT_A_OFFSET + 10] != 0x75 ||
+            page[Process::WinAPI::CREATE_EVENT_A_OFFSET + 11] != 0x13 ||
+            page[Process::WinAPI::SET_EVENT_OFFSET + 5] != 0x37 ||
+            page[Process::WinAPI::RESET_EVENT_OFFSET + 5] != 0x38 ||
+            page[Process::WinAPI::WAIT_FOR_SINGLE_OBJECT_OFFSET + 8] != 0x39 ||
+            !check_rel32_target(page,
+                Process::WinAPI::CREATE_EVENT_A_OFFSET + 36, 5, 0xE9,
+                tail_err_ret0) ||
+            !check_rel32_target(page,
+                Process::WinAPI::SET_EVENT_OFFSET + 19, 5, 0xE9,
+                tail_err_ret0) ||
+            !check_rel32_target(page,
+                Process::WinAPI::RESET_EVENT_OFFSET + 19, 5, 0xE9,
+                tail_err_ret0) ||
+            !check_rel32_target(page,
+                Process::WinAPI::WAIT_FOR_SINGLE_OBJECT_OFFSET + 20, 5, 0xE9,
+                tail_err_ret_dword_m1))
+        {
+            std::fputs("FAIL: event stub ABI bytes or error branch targets\n", stderr);
+            return 1;
+        }
+    }
+
+    std::puts("PASS: bounded KERNEL32 console, process, memory, seek, file, and event API stubs");
     std::puts("PASS: CRT calloc/realloc imports, overflow/zero/null/resize branches, and fixed stub bounds");
     std::puts("PASS: exact GetCommandLineA/W content, quoting, and length limits");
     return 0;

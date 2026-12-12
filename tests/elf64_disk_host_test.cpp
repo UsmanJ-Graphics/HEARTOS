@@ -276,7 +276,9 @@ int main(int argc, char** argv)
     Process::PE64::ImagePlan atom_plan{};
     const char* atom_imports[] = {
         "ExitProcess", "GetStdHandle", "WriteFile", "GetLastError",
-        "SetLastError", "AddAtomA", "FindAtomA", "GetAtomNameA"
+        "SetLastError", "AddAtomA", "FindAtomA", "GetAtomNameA",
+        "CreateEventA", "SetEvent", "ResetEvent", "WaitForSingleObject",
+        "CloseHandle"
     };
     constexpr size_t atom_import_count =
         sizeof(atom_imports) / sizeof(atom_imports[0]);

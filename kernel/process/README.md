@@ -263,7 +263,23 @@ and preserve duplicates of existing entries. Integer atoms (`MAKEINTATOM`),
 `DeleteAtom`, and global atom tables (`Global*Atom`) remain unsupported; the
 deterministic 4096-byte `ATOMTEST.EXE` fixture (`make ATOMTEST.EXE` /
 `build_memory_api_pe64.py --atom-suite`) and `make test-local-atom` cover
-these local atom semantics without claiming broader Win32 compatibility.
+these local atom semantics and the event behavior below without claiming
+broader Win32 compatibility.
+The Win64 shim also implements a deliberately small unnamed event subset:
+`CreateEventA`, `SetEvent`, `ResetEvent`, `WaitForSingleObject`, and event
+`CloseHandle`. Events use a fixed 16-slot handle table private to each
+untrusted process; named events and non-null security attributes are rejected.
+Manual-reset and auto-reset state, initial signaling, close, and cleanup on
+process teardown are implemented. `WaitForSingleObject` supports zero,
+finite, and `INFINITE` timeouts; finite waits use the 100 Hz PIT (rounded up to
+10 ms). An infinite wait on an unsignaled event blocks indefinitely, as the
+Win32 contract implies. Because HeartOS does not yet provide user-mode thread
+creation or cross-process handle sharing, this is not a general synchronization
+implementation and cannot wake the same process from another user thread.
+`make test-local-atom` exercises the real process event table on simulated RAM;
+`make test-winapi-compat` checks import binding, fixed code offsets, syscall
+numbers, and generated branch targets. Neither host test runs the syscall
+dispatcher or proves QEMU behavior.
 `Sleep` rounds requested milliseconds up to the next 100 Hz PIT tick and
 sleeps in the kernel until that interval elapses. The timer resolution is
 10 ms; `Sleep(0)` yields to another runnable thread without waiting. The

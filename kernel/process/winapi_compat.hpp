@@ -26,6 +26,7 @@ namespace WinAPI
     constexpr uint32_t READ_FILE_OFFSET = 0x340;
     constexpr uint32_t CLOSE_HANDLE_OFFSET = 0x380;
     constexpr uint32_t SET_FILE_POINTER_OFFSET = 0x3A0;
+    constexpr uint32_t CREATE_EVENT_A_OFFSET = 0x3E0;
     constexpr uint32_t SET_FILE_POINTER_EX_OFFSET = 0x7C0;
     constexpr uint32_t GET_FILE_SIZE_EX_OFFSET = 0x440;
     constexpr uint32_t GET_FILE_ATTRIBUTES_A_OFFSET = 0x480;
@@ -33,14 +34,17 @@ namespace WinAPI
     constexpr uint32_t GET_FILE_TYPE_OFFSET = 0x500;
     constexpr uint32_t GET_CURRENT_PROCESS_ID_OFFSET = 0x540;
     constexpr uint32_t GET_CURRENT_PROCESS_OFFSET = 0x580;
+    constexpr uint32_t SET_EVENT_OFFSET = 0x590;
     constexpr uint32_t GET_CURRENT_THREAD_ID_OFFSET = 0x5C0;
     constexpr uint32_t SLEEP_OFFSET = 0x600;
     constexpr uint32_t GET_FILE_SIZE_OFFSET = 0x640;
     constexpr uint32_t SET_LAST_ERROR_OFFSET = 0x680;
     constexpr uint32_t SET_LAST_ERROR_FROM_ERRNO_OFFSET = 0x6C0;
     constexpr uint32_t GET_TICK_COUNT_OFFSET = 0x700;
+    constexpr uint32_t RESET_EVENT_OFFSET = 0x710;
     constexpr uint32_t QUERY_PERFORMANCE_COUNTER_OFFSET = 0x740;
     constexpr uint32_t QUERY_PERFORMANCE_FREQUENCY_OFFSET = 0x780;
+    constexpr uint32_t WAIT_FOR_SINGLE_OBJECT_OFFSET = 0x7A0;
     constexpr uint32_t CRT_MEMCPY_OFFSET = 0x800;
     constexpr uint32_t CRT_MEMMOVE_OFFSET = 0x840;
     constexpr uint32_t CRT_MEMSET_OFFSET = 0x880;

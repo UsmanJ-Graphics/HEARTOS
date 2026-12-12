@@ -67,6 +67,11 @@
 #define HEARTOS_SYSCALL_ADD_ATOM 51
 #define HEARTOS_SYSCALL_FIND_ATOM 52
 #define HEARTOS_SYSCALL_GET_ATOM_NAME 53
+/* Per-process bounded unnamed local synchronization events (0x100..0x10F). */
+#define HEARTOS_SYSCALL_CREATE_EVENT 54
+#define HEARTOS_SYSCALL_SET_EVENT 55
+#define HEARTOS_SYSCALL_RESET_EVENT 56
+#define HEARTOS_SYSCALL_WAIT_SINGLE_OBJECT 57
 /* SEEK_FILE_EX extended mode marker in R8; safely reads offset at RSI and
    optionally writes the resulting int64_t position at RBX. */
 #define HEARTOS_SYSCALL_SEEK_FILE_EX_POINTER_MODE 0x53465058u

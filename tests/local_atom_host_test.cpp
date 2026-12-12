@@ -328,10 +328,58 @@ int main()
     // Confirm RO page remained untouched.
     CHECK(Memory::phys_to_ptr(p1.ro_pa)[0] == 0xCC);
 
-    // 6. Per-process isolation: Process 2 cannot see Process 1's atoms and starts
+    // 6. Bounded process-local events: manual reset remains signaled until
+    // reset; auto reset is consumed by one successful wait.
+    const int32_t manual_event = Process::create_local_event(true, false);
+    const int32_t auto_event = Process::create_local_event(false, true);
+    CHECK(manual_event == static_cast<int32_t>(Process::FIRST_EVENT_HANDLE));
+    CHECK(auto_event == manual_event + 1);
+    CHECK(Process::try_wait_local_event(static_cast<uint32_t>(manual_event)) ==
+          Process::EVENT_WAIT_TIMEOUT);
+    CHECK(Process::set_local_event(static_cast<uint32_t>(manual_event)) == 0);
+    CHECK(Process::try_wait_local_event(static_cast<uint32_t>(manual_event)) ==
+          Process::EVENT_WAIT_OBJECT_0);
+    CHECK(Process::try_wait_local_event(static_cast<uint32_t>(manual_event)) ==
+          Process::EVENT_WAIT_OBJECT_0);
+    CHECK(Process::reset_local_event(static_cast<uint32_t>(manual_event)) == 0);
+    CHECK(Process::try_wait_local_event(static_cast<uint32_t>(manual_event)) ==
+          Process::EVENT_WAIT_TIMEOUT);
+    CHECK(Process::try_wait_local_event(static_cast<uint32_t>(auto_event)) ==
+          Process::EVENT_WAIT_OBJECT_0);
+    CHECK(Process::try_wait_local_event(static_cast<uint32_t>(auto_event)) ==
+          Process::EVENT_WAIT_TIMEOUT);
+    CHECK(Process::set_local_event(0xFFFFFFFFu) == -9);
+    CHECK(Process::reset_local_event(0xFFFFFFFFu) == -9);
+    CHECK(Process::close_local_event(0xFFFFFFFFu) == -9);
+    CHECK(Process::close_local_event(static_cast<uint32_t>(manual_event)) == 0);
+    CHECK(Process::close_local_event(static_cast<uint32_t>(auto_event)) == 0);
+    uint32_t event_handles[Process::MAX_PROCESS_EVENTS]{};
+    for (size_t i = 0; i < Process::MAX_PROCESS_EVENTS; ++i)
+    {
+        const int32_t handle = Process::create_local_event(false, false);
+        CHECK(handle >= static_cast<int32_t>(Process::FIRST_EVENT_HANDLE));
+        event_handles[i] = static_cast<uint32_t>(handle);
+    }
+    CHECK(Process::create_local_event(false, false) == -12);
+    CHECK(Process::close_local_event(event_handles[3]) == 0);
+    CHECK(Process::create_local_event(false, false) ==
+          static_cast<int32_t>(event_handles[3]));
+    for (size_t i = 0; i < Process::MAX_PROCESS_EVENTS; ++i)
+    {
+        if (i != 3)
+            CHECK(Process::close_local_event(event_handles[i]) == 0);
+    }
+    CHECK(Process::close_local_event(event_handles[3]) == 0);
+    const int32_t p1_isolation_event =
+        Process::create_local_event(false, false);
+    CHECK(p1_isolation_event ==
+          static_cast<int32_t>(Process::FIRST_EVENT_HANDLE));
+
+    // 7. Per-process isolation: Process 2 cannot see Process 1's atoms/events.
     // at 0xC000 independently.
     switch_to(p2);
     CHECK(Process::find_local_atom("HeartAtom") == -2);
+    CHECK(Process::set_local_event(Process::FIRST_EVENT_HANDLE) == -9);
     CHECK(Process::get_local_atom_name(static_cast<uint16_t>(a1), out,
                                        sizeof(out)) == -9);
     const int32_t b1 = Process::add_local_atom("Proc2Atom");
@@ -339,12 +387,18 @@ int main()
     CHECK(Process::get_local_atom_name(static_cast<uint16_t>(b1), out,
                                        sizeof(out)) == 9);
     CHECK(std::strcmp(out, "Proc2Atom") == 0);
+    const int32_t p2_event = Process::create_local_event(false, false);
+    CHECK(p2_event == static_cast<int32_t>(Process::FIRST_EVENT_HANDLE));
+    CHECK(Process::set_local_event(static_cast<uint32_t>(p2_event)) == 0);
 
     switch_to(p1);
     CHECK(Process::find_local_atom("Proc2Atom") == -2);
     CHECK(Process::find_local_atom("HeartAtom") == a1);
+    CHECK(Process::try_wait_local_event(
+              static_cast<uint32_t>(p1_isolation_event)) ==
+          Process::EVENT_WAIT_TIMEOUT);
 
-    // 7. Process-exit cleanup: reaping Process 1 clears its atom table cleanly;
+    // 8. Process-exit cleanup: reaping Process 1 clears its atom/event tables;
     // spawning a new Process 3 reuses slot and sees empty atom table at 0xC000.
     switch_to_kernel(kt);
     int32_t status = 0;
@@ -360,6 +414,7 @@ int main()
     CHECK(Process::get_local_atom_name(static_cast<uint16_t>(a1), out,
                                        sizeof(out)) == -9);
     CHECK(Process::add_local_atom("FreshAfterExit") == Process::FIRST_LOCAL_ATOM);
+    CHECK(Process::try_wait_local_event(Process::FIRST_EVENT_HANDLE) == -9);
 
     // Reap remaining processes and confirm zero physical page leaks.
     switch_to_kernel(kt);
@@ -376,6 +431,6 @@ int main()
     Memory::host_phys_base = nullptr;
     if (failures != 0)
         return 1;
-    std::puts("PASS: bounded per-process local atom table, case/dup/bounds/isolation/cleanup");
+    std::puts("PASS: bounded per-process local atoms/events, reset modes, bounds, isolation, cleanup");
     return 0;
 }

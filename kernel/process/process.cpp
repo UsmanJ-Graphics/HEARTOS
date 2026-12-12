@@ -38,6 +38,13 @@ namespace
         char name[Process::MAX_LOCAL_ATOM_NAME_LENGTH + 1];
     };
 
+    struct ProcessEvent
+    {
+        bool used;
+        bool manual_reset;
+        bool signaled;
+    };
+
     struct UserAllocation
     {
         uint64_t base;
@@ -69,6 +76,7 @@ namespace
             MAX_PROCESS_FILE_DESCRIPTORS];
         UserAllocation user_allocations[MAX_USER_ALLOCATIONS];
         LocalAtom local_atoms[Process::MAX_LOCAL_ATOMS];
+        ProcessEvent local_events[Process::MAX_PROCESS_EVENTS];
     };
 
     static char ascii_lower(char ch)
@@ -372,6 +380,8 @@ namespace
             process->user_allocations[index] = {};
         for (size_t index = 0; index < Process::MAX_LOCAL_ATOMS; ++index)
             process->local_atoms[index] = {};
+        for (size_t index = 0; index < Process::MAX_PROCESS_EVENTS; ++index)
+            process->local_events[index] = {};
     }
 
     static ProcessControlBlock* find_process(uint64_t process_id)
@@ -2019,6 +2029,151 @@ namespace Process
         buffer[copy_chars] = '\0';
         restore_interrupts(interrupt_flags);
         return static_cast<int32_t>(copy_chars);
+    }
+
+    int32_t create_local_event(bool manual_reset, bool initial_state)
+    {
+        if (!process_table_initialized)
+            return ESRCH_VALUE;
+
+        const uint64_t interrupt_flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(
+            Scheduler::current_process_id());
+        if (!process || process->state == State::Exited ||
+            !process->user_mode || !process->untrusted_application)
+        {
+            restore_interrupts(interrupt_flags);
+            return ESRCH_VALUE;
+        }
+
+        size_t free_slot = MAX_PROCESS_EVENTS;
+        for (size_t index = 0; index < MAX_PROCESS_EVENTS; ++index)
+        {
+            if (!process->local_events[index].used)
+            {
+                free_slot = index;
+                break;
+            }
+        }
+        if (free_slot == MAX_PROCESS_EVENTS)
+        {
+            restore_interrupts(interrupt_flags);
+            return ENOMEM_VALUE;
+        }
+
+        process->local_events[free_slot] = {true, manual_reset, initial_state};
+        restore_interrupts(interrupt_flags);
+        return static_cast<int32_t>(FIRST_EVENT_HANDLE + free_slot);
+    }
+
+    static ProcessEvent* lookup_process_event(ProcessControlBlock* process,
+                                              uint32_t handle)
+    {
+        if (!process || handle < Process::FIRST_EVENT_HANDLE ||
+            handle - Process::FIRST_EVENT_HANDLE >=
+                Process::MAX_PROCESS_EVENTS)
+            return nullptr;
+        ProcessEvent& event = process->local_events[
+            handle - Process::FIRST_EVENT_HANDLE];
+        return event.used ? &event : nullptr;
+    }
+
+    int32_t set_local_event(uint32_t handle)
+    {
+        if (!process_table_initialized)
+            return ESRCH_VALUE;
+        const uint64_t interrupt_flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(
+            Scheduler::current_process_id());
+        if (!process || process->state == State::Exited)
+        {
+            restore_interrupts(interrupt_flags);
+            return ESRCH_VALUE;
+        }
+        ProcessEvent* const event = lookup_process_event(process, handle);
+        if (!event)
+        {
+            restore_interrupts(interrupt_flags);
+            return EBADF_VALUE;
+        }
+        event->signaled = true;
+        restore_interrupts(interrupt_flags);
+        return 0;
+    }
+
+    int32_t reset_local_event(uint32_t handle)
+    {
+        if (!process_table_initialized)
+            return ESRCH_VALUE;
+        const uint64_t interrupt_flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(
+            Scheduler::current_process_id());
+        if (!process || process->state == State::Exited)
+        {
+            restore_interrupts(interrupt_flags);
+            return ESRCH_VALUE;
+        }
+        ProcessEvent* const event = lookup_process_event(process, handle);
+        if (!event)
+        {
+            restore_interrupts(interrupt_flags);
+            return EBADF_VALUE;
+        }
+        event->signaled = false;
+        restore_interrupts(interrupt_flags);
+        return 0;
+    }
+
+    int32_t close_local_event(uint32_t handle)
+    {
+        if (!process_table_initialized)
+            return ESRCH_VALUE;
+        const uint64_t interrupt_flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(
+            Scheduler::current_process_id());
+        if (!process || process->state == State::Exited)
+        {
+            restore_interrupts(interrupt_flags);
+            return ESRCH_VALUE;
+        }
+        ProcessEvent* const event = lookup_process_event(process, handle);
+        if (!event)
+        {
+            restore_interrupts(interrupt_flags);
+            return EBADF_VALUE;
+        }
+        *event = {};
+        restore_interrupts(interrupt_flags);
+        return 0;
+    }
+
+    int32_t try_wait_local_event(uint32_t handle)
+    {
+        if (!process_table_initialized)
+            return ESRCH_VALUE;
+        const uint64_t interrupt_flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(
+            Scheduler::current_process_id());
+        if (!process || process->state == State::Exited)
+        {
+            restore_interrupts(interrupt_flags);
+            return ESRCH_VALUE;
+        }
+        ProcessEvent* const event = lookup_process_event(process, handle);
+        if (!event)
+        {
+            restore_interrupts(interrupt_flags);
+            return EBADF_VALUE;
+        }
+        if (!event->signaled)
+        {
+            restore_interrupts(interrupt_flags);
+            return EVENT_WAIT_TIMEOUT;
+        }
+        if (!event->manual_reset)
+            event->signaled = false;
+        restore_interrupts(interrupt_flags);
+        return EVENT_WAIT_OBJECT_0;
     }
 
     bool self_test()

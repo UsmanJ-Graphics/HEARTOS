@@ -66,6 +66,7 @@ SYS_REALLOC = 50                           # HEARTOS_SYSCALL_USER_MEMORY_REALLOC
 SYS_ADD_ATOM = 51                          # HEARTOS_SYSCALL_ADD_ATOM
 SYS_FIND_ATOM = 52                         # HEARTOS_SYSCALL_FIND_ATOM
 SYS_GET_ATOM_NAME = 53                     # HEARTOS_SYSCALL_GET_ATOM_NAME
+SYS_CREATE_EVENT, SYS_SET_EVENT, SYS_RESET_EVENT, SYS_WAIT_EVENT = 54, 55, 56, 57
 MAX_LOCAL_ATOMS = 32
 MAX_LOCAL_ATOM_NAME_LENGTH = 255
 FIRST_LOCAL_ATOM = 0xC000
@@ -89,6 +90,8 @@ class GuestKernel:
         self.thread_id = 11
         self.last_error = 0
         self.atoms = []                 # ordered list of up to MAX_LOCAL_ATOMS names
+        self.events = {}                # bounded per-process local event handles
+        self.next_event = 0x100
 
     def _cstr_bounded(self, addr, limit):
         if not addr:
@@ -335,8 +338,37 @@ class GuestKernel:
         elif rax == SYS_CLOSE:
             if a1 > 0xFFFFFFFF:
                 ret = neg(EINVAL)
+            elif a1 >= 0x100:
+                ret = 0 if self.events.pop(a1, None) is not None else neg(EBADF)
             else:
                 ret = 0 if self.open_fds.pop(a1, None) is not None else neg(EBADF)
+        elif rax == SYS_CREATE_EVENT:
+            if len(self.events) >= 16:
+                ret = neg(-12)
+            else:
+                self.events[self.next_event] = {
+                    "manual": bool(a1), "signaled": bool(a2)}
+                ret = self.next_event
+                self.next_event += 1
+        elif rax in (SYS_SET_EVENT, SYS_RESET_EVENT):
+            event = self.events.get(a1)
+            if event is None:
+                ret = neg(EBADF)
+            else:
+                event["signaled"] = (rax == SYS_SET_EVENT)
+                ret = 0
+        elif rax == SYS_WAIT_EVENT:
+            event = self.events.get(a1)
+            if event is None:
+                ret = neg(EBADF)
+            elif event["signaled"]:
+                if not event["manual"]:
+                    event["signaled"] = False
+                ret = 0
+            else:
+                # This instruction-level harness does not emulate PIT time or
+                # blocking; nonzero finite waits report timeout here.
+                ret = 258
         elif rax in (SYS_ADD_ATOM, SYS_FIND_ATOM):
             name, err = self._cstr_bounded(a1, MAX_LOCAL_ATOM_NAME_LENGTH)
             if name is None:
@@ -497,6 +529,11 @@ class Env:
         by_name["AddAtomA"] = "AddAtomA"
         by_name["FindAtomA"] = "FindAtomA"
         by_name["GetAtomNameA"] = "GetAtomNameA"
+        by_name["CreateEventA"] = "CreateEventA"
+        by_name["SetEvent"] = "SetEvent"
+        by_name["ResetEvent"] = "ResetEvent"
+        by_name["WaitForSingleObject"] = "WaitForSingleObject"
+        by_name["CloseHandle"] = "CloseHandle"
         for iat_rva, name in _imports(pe):
             uc.mem_write(IMAGE_BASE + iat_rva, struct.pack("<Q", STUB_PAGE + offsets[by_name[name]]))
         uc.hook_add(UC_HOOK_INTR, self.k.on_int)
@@ -1479,6 +1516,13 @@ class MemtestAndStubTests(unittest.TestCase):
         self.assertEqual(bytes(e.uc.mem_read(tmp_buf2, 8)), b"SysAtom\0")
         covered.update(("AddAtomA", "FindAtomA", "GetAtomNameA"))
 
+        event = e.call_stub("CreateEventA", rcx=0, rdx=1, r8=0, r9=0)[0]
+        self.assertEqual(e.call_stub("SetEvent", rcx=event)[0], 1)
+        self.assertEqual(e.call_stub("WaitForSingleObject", rcx=event, rdx=0)[0], 0)
+        self.assertEqual(e.call_stub("ResetEvent", rcx=event)[0], 1)
+        self.assertEqual(e.call_stub("CloseHandle", rcx=event)[0], 1)
+        covered.update(("CreateEventA", "SetEvent", "WaitForSingleObject", "ResetEvent"))
+
         # Verify ExitProcess forwards 32-bit exit code even with dirty upper RAX.
         e_exit = Env(self.pe, self.stubs, self.off, command_line_page=self.command_line_page)
         e_exit.call_stub("ExitProcess", rcx=0xDEAD00000000004D)
@@ -1644,7 +1688,40 @@ class MemtestAndStubTests(unittest.TestCase):
         self.assertLessEqual(len(pe), 4096)
         e = self.env(pe)
         self.assertEqual(e.run_program(), ("exit", 0))
-        self.assertIn(b"Win32 local atoms passed.\r\n", bytes(e.k.out))
+        self.assertIn(b"Win32 local atoms/events passed.\r\n", bytes(e.k.out))
+
+    def test_local_event_stub_semantics_and_last_error(self):
+        e = self.env()
+        e.call_stub("SetLastError", rcx=0xCAFE0001)
+        manual = e.call_stub("CreateEventA", rcx=0, rdx=1, r8=0, r9=0)[0]
+        self.assertEqual(manual, 0x100)
+        self.assertEqual(e.k.last_error, 0xCAFE0001)
+        self.assertEqual(e.call_stub("WaitForSingleObject", rcx=manual, rdx=0)[0], 258)
+        self.assertEqual(e.call_stub("SetEvent", rcx=manual)[0], 1)
+        self.assertEqual(e.k.last_error, 0xCAFE0001)
+        self.assertEqual(e.call_stub("WaitForSingleObject", rcx=manual, rdx=0)[0], 0)
+        self.assertEqual(e.call_stub("WaitForSingleObject", rcx=manual, rdx=0)[0], 0)
+        self.assertEqual(e.call_stub("ResetEvent", rcx=manual)[0], 1)
+        self.assertEqual(e.call_stub("WaitForSingleObject", rcx=manual, rdx=0)[0], 258)
+
+        auto = e.call_stub("CreateEventA", rcx=0, rdx=0, r8=1, r9=0)[0]
+        self.assertEqual(auto, 0x101)
+        self.assertEqual(e.call_stub("WaitForSingleObject", rcx=auto, rdx=0)[0], 0)
+        self.assertEqual(e.call_stub("WaitForSingleObject", rcx=auto, rdx=0)[0], 258)
+
+        self.assertEqual(e.call_stub("CreateEventA", rcx=1, rdx=0, r8=0, r9=0)[0], 0)
+        self.assertEqual(e.k.last_error, 87)
+        self.assertEqual(e.call_stub("CreateEventA", rcx=0, rdx=0, r8=0,
+                                     r9=0x40005000)[0], 0)
+        self.assertEqual(e.k.last_error, 87)
+        self.assertEqual(e.call_stub("SetEvent", rcx=0x1234)[0], 0)
+        self.assertEqual(e.k.last_error, 6)
+        self.assertEqual(e.call_stub("WaitForSingleObject", rcx=0x1234, rdx=0)[0],
+                         0xFFFFFFFF)
+        self.assertEqual(e.k.last_error, 6)
+        self.assertEqual(e.call_stub("CloseHandle", rcx=manual)[0], 1)
+        self.assertEqual(e.call_stub("CloseHandle", rcx=manual)[0], 0)
+        self.assertEqual(e.k.last_error, 6)
 
 
 if __name__ == "__main__":

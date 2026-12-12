@@ -19,6 +19,11 @@ namespace Process
     constexpr size_t MAX_LOCAL_ATOMS = 32;
     constexpr size_t MAX_LOCAL_ATOM_NAME_LENGTH = 255;
     constexpr uint16_t FIRST_LOCAL_ATOM = 0xC000;
+    constexpr size_t MAX_PROCESS_EVENTS = 16;
+    constexpr uint32_t FIRST_EVENT_HANDLE = 0x100;
+    constexpr int32_t EVENT_WAIT_OBJECT_0 = 0;
+    constexpr int32_t EVENT_WAIT_TIMEOUT = 258;
+    constexpr uint32_t EVENT_WAIT_INFINITE = 0xFFFFFFFFu;
     constexpr int32_t PROTECT_TERMINATION_EXIT_CODE =
         HEARTOS_EXIT_PROTECT_TERMINATED;
     constexpr int32_t USER_FAULT_EXIT_CODE = HEARTOS_EXIT_USER_FAULT;
@@ -83,6 +88,12 @@ namespace Process
     int32_t find_local_atom(const char* name);
     int32_t get_local_atom_name(uint16_t atom, char* buffer,
                                 int32_t buffer_size);
+    /* Fixed-capacity per-process unnamed local event table (0x100..0x10F). */
+    int32_t create_local_event(bool manual_reset, bool initial_state);
+    int32_t set_local_event(uint32_t handle);
+    int32_t reset_local_event(uint32_t handle);
+    int32_t close_local_event(uint32_t handle);
+    int32_t try_wait_local_event(uint32_t handle);
     uint64_t current_id();
     void record_current_cpu_tick();
     uint64_t current_cpu_ticks();

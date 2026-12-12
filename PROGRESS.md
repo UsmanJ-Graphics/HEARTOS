@@ -287,6 +287,17 @@ unchanged (`0xB80..0xBC0` inside the stub page), keeping integer/global atoms
 and `DeleteAtom` unsupported, and verified via `make test-local-atom`,
 `test-winapi-compat`, `test-pe64`, `test-pe-loader`, `test-elf64-disk`,
 `ATOMTEST.EXE` (`4096` bytes), and Unicorn ABI/semantic tests.
+This Phase 17 increment adds only unnamed, process-private Win64 events
+(`CreateEventA`, `SetEvent`, `ResetEvent`, `WaitForSingleObject`, and event
+`CloseHandle`) using a 16-entry kernel table and syscall IDs 54–57. Host tests
+cover auto/manual reset, initial signal state, capacity/reuse, invalid handles,
+process isolation, cleanup, import resolution, fixed offsets, and tail-jump
+targets. Named events, cross-process sharing, and user-mode thread wakeups are
+not implemented; an infinite wait on an unsignaled event can block forever.
+This small synchronization subset does not imply that baap_programming.exe or
+general Windows applications can run. QEMU boot and ring-3 event execution
+remain pending; the host tests do not exercise IDT/syscall dispatch or confirm
+that the guest app can call these stubs successfully.
 
 ## Progress estimate
 

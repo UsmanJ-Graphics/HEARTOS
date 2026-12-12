@@ -1124,8 +1124,11 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
             number = EINVAL_VALUE;
             return 0;
         }
-        number = static_cast<uint64_t>(Process::close_file(
-            static_cast<uint32_t>(argument1)));
+        const uint32_t handle = static_cast<uint32_t>(argument1);
+        const int32_t result = (handle >= Process::FIRST_EVENT_HANDLE)
+            ? Process::close_local_event(handle)
+            : Process::close_file(handle);
+        number = static_cast<uint64_t>(static_cast<int64_t>(result));
         return 0;
     }
 
@@ -1180,6 +1183,71 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         }
         number = static_cast<uint64_t>(copy_chars);
         return 0;
+    }
+
+    if (number == Syscall::CREATE_EVENT)
+    {
+        const int32_t handle = Process::create_local_event(
+            argument1 != 0, argument2 != 0);
+        number = static_cast<uint64_t>(static_cast<int64_t>(handle));
+        return 0;
+    }
+
+    if (number == Syscall::SET_EVENT || number == Syscall::RESET_EVENT)
+    {
+        if (argument1 > UINT32_MAX)
+        {
+            number = EINVAL_VALUE;
+            return 0;
+        }
+        const uint32_t handle = static_cast<uint32_t>(argument1);
+        const int32_t result = (number == Syscall::SET_EVENT)
+            ? Process::set_local_event(handle)
+            : Process::reset_local_event(handle);
+        number = static_cast<uint64_t>(static_cast<int64_t>(result));
+        return 0;
+    }
+
+    if (number == Syscall::WAIT_SINGLE_OBJECT)
+    {
+        if (argument1 > UINT32_MAX || argument2 > UINT32_MAX)
+        {
+            number = EINVAL_VALUE;
+            return 0;
+        }
+        const uint32_t handle = static_cast<uint32_t>(argument1);
+        const uint32_t timeout_ms = static_cast<uint32_t>(argument2);
+        int32_t wait_result = Process::try_wait_local_event(handle);
+        if (wait_result < 0 ||
+            wait_result == Process::EVENT_WAIT_OBJECT_0 ||
+            timeout_ms == 0)
+        {
+            number = static_cast<uint64_t>(static_cast<int64_t>(wait_result));
+            return 0;
+        }
+        const uint64_t wait_ticks = (static_cast<uint64_t>(timeout_ms) + 9) / 10;
+        const uint64_t start = Interrupts::timer_ticks();
+        for (;;)
+        {
+            wait_result = Process::try_wait_local_event(handle);
+            if (wait_result < 0 ||
+                wait_result == Process::EVENT_WAIT_OBJECT_0)
+            {
+                number = static_cast<uint64_t>(
+                    static_cast<int64_t>(wait_result));
+                return 0;
+            }
+            if (timeout_ms != Process::EVENT_WAIT_INFINITE &&
+                Interrupts::timer_ticks() - start >= wait_ticks)
+            {
+                number = static_cast<uint64_t>(Process::EVENT_WAIT_TIMEOUT);
+                return 0;
+            }
+            if (Scheduler::ready_count() != 0)
+                Scheduler::yield();
+            else
+                __asm__ __volatile__("sti; hlt; cli" ::: "memory");
+        }
     }
 
     if (number == Syscall::RUN_PROGRAM)
