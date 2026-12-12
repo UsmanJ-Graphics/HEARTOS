@@ -153,7 +153,7 @@ checked only by the boot self-tests (`make run-uefi`).
 ## Phase 16 — Heart records
 - [x] Bounded volatile history of accepted Heart signals and state transitions
 - [x] Read-only ring-3 access and `Hrecords` shell display
-- Persistent records and richer cardiac data remain
+- Persistent records await a safe writable storage design; richer cardiac data remain
 
 ## Phase 17 — Windows application compatibility
 - [x] Bounded PE32+ x86-64 executable header/section inspection and malformed-image rejection

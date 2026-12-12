@@ -309,6 +309,155 @@ static void security_tests()
           adv.missing_mask == FEATURE_NO_SOURCE);
 }
 
+/* What GET_HEART_RECORDS (capacity 32) returns after `total` accepted
+ * signals: the newest min(total, 32) records, consecutive, oldest to newest
+ * (kernel/syscall/syscall.cpp). `breach` is the sequence of a SECURITY_BREACH
+ * record (0 = none); it appears only if that sequence is still retained. */
+static size_t kernel_window(HeartOSHeartRecord* out, uint64_t total,
+                            uint64_t breach)
+{
+    constexpr size_t CAP = HEARTOS_HEART_RECORD_CAPACITY;
+    const size_t count = total < CAP ? static_cast<size_t>(total) : CAP;
+    const uint64_t first = total - count + 1;
+    for (size_t i = 0; i < count; ++i)
+    {
+        const uint64_t sequence = first + i;
+        out[i] = rec(sequence, sequence == breach
+                                   ? HEARTOS_HEART_SIGNAL_SECURITY_BREACH
+                                   : HEARTOS_HEART_SIGNAL_HIGH_LOAD);
+    }
+    return count;
+}
+
+/* Conclusions at every retention boundary, for windows shaped exactly like
+ * the kernel's: empty, partial, exactly full, capacity plus one, and several
+ * wraps. Sequence numbers are 64-bit, so a window may sit at any height. */
+static void history_boundary_tests()
+{
+    constexpr size_t CAP = HEARTOS_HEART_RECORD_CAPACITY;
+    HeartOSHeartRecord records[CAP] = {};
+    SecurityEvidence ev{};
+    Sample s{};
+    auto b = snap(200, 100, 30, 70, 250, 1000, 4);
+    const uint64_t totals[] = {0, 1, 2, 30, 31, 32, 33, 34, 63, 64, 65, 96, 97,
+                               200, (1ULL << 32) + 5, UINT64_MAX};
+
+    for (uint64_t total : totals)
+    {
+        const uint64_t lo = total > CAP ? total - CAP + 1 : 1;
+        const size_t count = kernel_window(records, total, 0);
+        derive_from_telemetry(nullptr, &b, &s);
+
+        /* No breach retained: complete history only while nothing has been
+         * overwritten (fewer than 32 events); a full window is ambiguous. */
+        const SecurityEvidenceStatus quiet =
+            assess_heart_records(static_cast<int64_t>(count), records, CAP, &ev);
+        if (total < CAP)
+        {
+            CHECK(quiet == SecurityEvidenceStatus::NoBreachCompleteHistory &&
+                  ev.record_count == count && ev.breach_records == 0);
+            apply_security_evidence(&s, &ev);
+            CHECK((s.valid_mask & FEATURE_SECURITY) &&
+                  s.features.security_threat == 0);
+        }
+        else
+        {
+            CHECK(quiet == SecurityEvidenceStatus::AmbiguousFullHistory &&
+                  ev.record_count == CAP && ev.breach_records == 0);
+            apply_security_evidence(&s, &ev);
+            CHECK(!(s.valid_mask & FEATURE_SECURITY) &&
+                  s.features.security_threat == 0);
+        }
+
+        if (total == 0)
+            continue;
+
+        /* A breach record anywhere in the retained window is evidence. */
+        const uint64_t retained[] = {lo, lo + (total - lo) / 2, total};
+        for (uint64_t breach : retained)
+        {
+            kernel_window(records, total, breach);
+            CHECK(assess_heart_records(static_cast<int64_t>(count), records,
+                                       CAP, &ev) ==
+                      SecurityEvidenceStatus::BreachRecorded &&
+                  ev.breach_records == 1 && ev.latest_breach_sequence == breach &&
+                  ev.record_count == count);
+            apply_security_evidence(&s, &ev);
+            CHECK((s.valid_mask & FEATURE_SECURITY) &&
+                  s.features.security_threat == 1000);
+        }
+
+        /* A breach that was just overwritten is gone from the window. The
+         * bridge must not report it, and must not call the history complete. */
+        if (lo > 1)
+        {
+            kernel_window(records, total, lo - 1);
+            CHECK(assess_heart_records(static_cast<int64_t>(count), records,
+                                       CAP, &ev) ==
+                      SecurityEvidenceStatus::AmbiguousFullHistory &&
+                  ev.breach_records == 0 && ev.latest_breach_sequence == 0);
+        }
+    }
+
+    /* "Complete since-boot history" is a claim that sequences 1..count were
+     * all returned. A short, breach-free window that does not start at 1, or
+     * has a gap, contradicts that claim and fails closed instead. */
+    auto expect_unclaimed = [&](size_t n, int line)
+    {
+        const SecurityEvidenceStatus st = assess_heart_records(
+            static_cast<int64_t>(n), records, CAP, &ev);
+        if (st != SecurityEvidenceStatus::MalformedRecords ||
+            ev.status != st || ev.record_count != 0 ||
+            ev.breach_records != 0 || ev.latest_breach_sequence != 0)
+            printf("FAIL line %d: short window not anchored at 1 was accepted\n",
+                   line), ++failures;
+        derive_from_telemetry(nullptr, &b, &s);
+        apply_security_evidence(&s, &ev);
+        CHECK(!(s.valid_mask & FEATURE_SECURITY) &&
+              s.features.security_threat == 0);
+    };
+    fill(records, 2, 5, HEARTOS_HEART_SIGNAL_HIGH_LOAD);          /* 5, 6 */
+    expect_unclaimed(2, __LINE__);
+    fill(records, 1, 2, HEARTOS_HEART_SIGNAL_HIGH_LOAD);          /* 2 */
+    expect_unclaimed(1, __LINE__);
+    fill(records, 3, 1, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
+    records[2] = rec(4, HEARTOS_HEART_SIGNAL_HIGH_LOAD);          /* 1, 2, 4 */
+    expect_unclaimed(3, __LINE__);
+    fill(records, 2, 1, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
+    records[1] = rec(3, HEARTOS_HEART_SIGNAL_HIGH_LOAD);          /* 1, 3 */
+    expect_unclaimed(2, __LINE__);
+    fill(records, CAP - 1, 1, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
+    records[CAP - 2] = rec(CAP, HEARTOS_HEART_SIGNAL_HIGH_LOAD);  /* 1..30, 32 */
+    expect_unclaimed(CAP - 1, __LINE__);
+
+    /* Controls: an anchored consecutive window is still complete; a breach
+     * record is evidence even in a gapped window (documented behavior); a
+     * full window stays ambiguous, gap or not. */
+    fill(records, 3, 1, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
+    CHECK(assess_heart_records(3, records, CAP, &ev) ==
+          SecurityEvidenceStatus::NoBreachCompleteHistory);
+    records[0] = rec(5, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
+    records[1] = rec(9, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
+    records[2] = rec(20, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
+    CHECK(assess_heart_records(3, records, CAP, &ev) ==
+              SecurityEvidenceStatus::BreachRecorded &&
+          ev.latest_breach_sequence == 9);
+    fill(records, CAP, 1, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
+    records[CAP - 1] = rec(CAP + 1, HEARTOS_HEART_SIGNAL_HIGH_LOAD);
+    CHECK(assess_heart_records(CAP, records, CAP, &ev) ==
+          SecurityEvidenceStatus::AmbiguousFullHistory);
+
+    /* Several breach records in one wrapped window: all are counted and the
+     * latest one (highest sequence) is reported. */
+    const size_t wrapped = kernel_window(records, 40, 0);   /* sequences 9..40 */
+    records[2] = rec(11, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
+    records[20] = rec(29, HEARTOS_HEART_SIGNAL_SECURITY_BREACH);
+    CHECK(assess_heart_records(static_cast<int64_t>(wrapped), records, CAP,
+                               &ev) == SecurityEvidenceStatus::BreachRecorded &&
+          ev.breach_records == 2 && ev.latest_breach_sequence == 29 &&
+          ev.record_count == CAP);
+}
+
 int main()
 {
     /* Live telemetry derives exactly three features. */
@@ -473,6 +622,7 @@ int main()
     CHECK(!advise(&full, nullptr));
 
     security_tests();
+    history_boundary_tests();
 
     if (failures) { printf("%d failure(s)\n", failures); return 1; }
     printf("heart_ai_bridge_test: OK\n");

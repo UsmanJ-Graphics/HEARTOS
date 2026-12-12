@@ -240,6 +240,8 @@ namespace Bridge
         uint32_t breaches = 0;
         uint64_t latest_breach = 0;
         uint64_t previous_sequence = 0;
+        /* True while the window is exactly sequences 1, 2, 3, ... */
+        bool from_first_sequence = true;
         for (size_t index = 0; index < count; ++index)
         {
             const HeartOSHeartRecord* record = &records[index];
@@ -250,6 +252,8 @@ namespace Bridge
                 return out->status;
             }
             previous_sequence = record->sequence;
+            if (record->sequence != static_cast<uint64_t>(index) + 1u)
+                from_first_sequence = false;
             if (record->signal == HEARTOS_HEART_SIGNAL_SECURITY_BREACH)
             {
                 ++breaches;
@@ -265,9 +269,19 @@ namespace Bridge
         else if (count == capacity)
             /* Full: an older breach record may have been overwritten. */
             out->status = SecurityEvidenceStatus::AmbiguousFullHistory;
+        else if (!from_first_sequence)
+        {
+            /* Fewer than capacity entries means fewer events than the
+             * retention limit have occurred since boot, so the kernel returns
+             * exactly sequences 1..count. A short window that starts later or
+             * has a gap shows that earlier records are missing, which
+             * contradicts "complete since-boot history": fail closed. */
+            *out = SecurityEvidence{};
+            out->status = SecurityEvidenceStatus::MalformedRecords;
+        }
         else
-            /* Fewer than capacity entries: fewer events than the retention
-             * limit have occurred since boot, so nothing was overwritten. */
+            /* Sequences 1..count: nothing was overwritten, history is
+             * complete. */
             out->status = SecurityEvidenceStatus::NoBreachCompleteHistory;
         return out->status;
     }

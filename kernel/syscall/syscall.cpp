@@ -27,6 +27,34 @@ namespace
 {
     static_assert(sizeof(HeartOSHeartRecord) == 32,
                   "Heart record syscall ABI size changed");
+    /* GET_HEART_RECORDS copies Heart enum values straight into the ABI record,
+       and HeartAI reads "capacity entries returned" as "retained history is
+       full", so the ring capacity and these values must equal the ABI's. */
+    static_assert(Heart::RECORD_CAPACITY == HEARTOS_HEART_RECORD_CAPACITY,
+                  "Heart ring capacity differs from the record ABI capacity");
+    static_assert(
+        static_cast<uint32_t>(Heart::Signal::HighLoad) ==
+            HEARTOS_HEART_SIGNAL_HIGH_LOAD &&
+        static_cast<uint32_t>(Heart::Signal::SevereMemoryPressure) ==
+            HEARTOS_HEART_SIGNAL_SEVERE_MEMORY_PRESSURE &&
+        static_cast<uint32_t>(Heart::Signal::SecurityBreach) ==
+            HEARTOS_HEART_SIGNAL_SECURITY_BREACH &&
+        static_cast<uint32_t>(Heart::Signal::CriticalFailure) ==
+            HEARTOS_HEART_SIGNAL_CRITICAL_FAILURE &&
+        static_cast<uint32_t>(Heart::Signal::AlertCleared) ==
+            HEARTOS_HEART_SIGNAL_ALERT_CLEARED &&
+        static_cast<uint32_t>(Heart::Signal::RecoveryStarted) ==
+            HEARTOS_HEART_SIGNAL_RECOVERY_STARTED &&
+        static_cast<uint32_t>(Heart::Signal::RecoveryComplete) ==
+            HEARTOS_HEART_SIGNAL_RECOVERY_COMPLETE,
+        "Heart signal values differ from the record ABI");
+    static_assert(
+        static_cast<uint32_t>(Heart::State::Normal) == HEARTOS_STATE_NORMAL &&
+        static_cast<uint32_t>(Heart::State::Alert) == HEARTOS_STATE_ALERT &&
+        static_cast<uint32_t>(Heart::State::Protect) == HEARTOS_STATE_PROTECT &&
+        static_cast<uint32_t>(Heart::State::Recovery) ==
+            HEARTOS_STATE_RECOVERY,
+        "Heart state values differ from the record/telemetry ABI");
     static_assert(sizeof(HeartOSTelemetrySnapshot) == 80,
                   "Telemetry snapshot ABI size changed");
 

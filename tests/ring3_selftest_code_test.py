@@ -186,6 +186,21 @@ def main():
           branch.find("user_test_saw_heart_history") < branch.find("if (total == 0)"),
           "history-seen flag must be set before the empty-history early return")
 
+    # Window selection and no-partial-copy. tests/heart_state_machine_host_test.cpp
+    # runs a mirror of this logic against the real ring; pin the dispatcher text so
+    # the mirror cannot drift: newest min(total, capacity) records, read oldest to
+    # newest into a kernel-local array, -EAGAIN on any failed read, and exactly one
+    # copy to the user buffer, only after every read has succeeded.
+    for needle in ("argument2 > HEARTOS_HEART_RECORD_CAPACITY",
+                   "const size_t count = total < capacity",
+                   "const uint64_t first_sequence = total - count + 1;",
+                   "Heart::read_record(first_sequence + index, &record)",
+                   "HeartOSHeartRecord output[HEARTOS_HEART_RECORD_CAPACITY]{}"):
+        check(needle in branch, f"GET_HEART_RECORDS branch no longer contains: {needle}")
+    check(branch.count("copy_to_user") == 1 and
+          0 <= branch.find("EAGAIN_VALUE") < branch.find("copy_to_user"),
+          "GET_HEART_RECORDS must copy to user once, only after all reads succeeded (-EAGAIN first)")
+
     print("PASS: ring-3 self-test code makes a nonempty-history GET_HEART_RECORDS call with an unmapped "
           "pointer, keeps its result in RCX, and the handler checks exactly -14 plus dispatcher-seen "
           "history (static check; does not execute the kernel)")

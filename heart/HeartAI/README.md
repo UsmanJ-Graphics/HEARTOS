@@ -170,17 +170,19 @@ from the Heart state or from user-provided values, and no syscall was added.
 Validation is all-or-nothing over the returned window. Every record needs
 version `1`, `size == sizeof(HeartOSHeartRecord)`, previous/next state in
 NORMAL..RECOVERY, a known signal, a zero `reserved` field, and a nonzero
-`sequence` strictly greater than its predecessor's (gaps are allowed; they are
-what retention overwrites look like). A count above 32, or a positive count with
+`sequence` strictly greater than its predecessor's. The kernel itself never
+returns a gap: its window is consecutive, and overwriting only drops the oldest
+entries. The bridge still tolerates gaps around a breach record and in a full
+(32-record) window. A count above 32, or a positive count with
 no buffer, is malformed. One bad record anywhere discards the whole read.
 
 | Records result | `security_threat` | Meaning |
 | --- | --- | --- |
 | a `SECURITY_BREACH` record in the returned window (full or not) | `1000` | a breach was **recorded** in retained history; not a claim that a threat is active now, and not aged or cleared by later records |
-| fewer than 32 records (including 0), none a breach | `0` | the kernel returned the complete since-boot history, because entries are only overwritten after 32 events; "no recorded breach", not proof of safety |
+| fewer than 32 records (including 0), none a breach, exactly sequences `1..count` | `0` | the kernel returned the complete since-boot history, because entries are only overwritten after 32 events; "no recorded breach", not proof of safety |
 | exactly 32 records, none a breach | unavailable | history is full, so an older breach record may have been overwritten; absence is ambiguous |
 | negative result (read failed) | unavailable | nothing was learned |
-| malformed or misordered records, or a count above 32 | unavailable | fail closed |
+| malformed or misordered records, a count above 32, or a short breach-free window that is not exactly sequences `1..count` | unavailable | fail closed |
 | records not read at all | unavailable | the default for a cleared sample |
 
 The "complete history" rule rests on the documented `GET_HEART_RECORDS`
@@ -188,7 +190,8 @@ retention semantics (kernel/syscall/README.md: 32 entries, oldest overwritten
 after 32 events, reset at boot); the kernel record-keeping code is not part of
 this change and the behaviour has not been checked at runtime (see below). A
 record only exists for a signal the kernel accepted, so "no breach record" means
-no accepted breach signal, not that no attack occurred.
+no accepted breach signal, not that no attack occurred. The history is volatile (memory only, reset at
+boot); persistence awaits a safe writable storage design.
 
 A failed or malformed record read only makes the security feature unavailable.
 Valid CPU, memory, and process values are still reported, and the baseline is

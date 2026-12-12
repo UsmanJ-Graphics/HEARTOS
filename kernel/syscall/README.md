@@ -78,13 +78,22 @@ from ticks are an estimate.
 The state values are NORMAL (`0`), ALERT (`1`), PROTECT (`2`), and RECOVERY
 (`3`).
 `GET_HEART_RECORDS` (number `24`) copies up to 32 of the newest versioned
-`HeartOSHeartRecord` entries to the writable user buffer in `RDI`; `RSI` is the
-entry capacity (1 through 32). Records are returned oldest-to-newest and
-contain the sequence, accepted signal, and prior/next Heart states. `RAX`
-returns the number copied, zero when history is empty, `-22` for an invalid
-capacity, or a negative errno-style error for a failed read/copy. The `Hrecords`
-shell command displays this read-only history. Entries exist only in memory,
-the oldest are overwritten after 32 events, and they reset at boot.
+`HeartOSHeartRecord` entries (ABI version 1, 32 bytes each) to the writable user
+buffer in `RDI`; `RSI` is the entry capacity (1 through 32). The result is the
+newest `min(history length, capacity)` records, oldest-to-newest, with
+consecutive sequence numbers (numbering starts at 1 after boot); each carries
+the sequence, accepted signal, and prior/next Heart states. `RAX` returns the
+number copied; `0` when history is empty (checked before the output pointer, so
+the pointer is not validated in that case); `-22` for capacity 0 or above 32;
+`-14` when history is nonempty and the buffer is not writable; or `-11`
+(`EAGAIN`) if a new record overwrote part of the window while it was being
+read. Records are staged in kernel memory and copied to the user buffer in one
+step only after every read succeeded, so a read that fails with `-11` writes
+nothing. At exactly 32 events nothing has been overwritten yet; at 33 sequence 1
+is no longer returned. History is volatile: it exists only in memory, resets at
+boot, and has no persistence. Keeping it across reboots awaits a safe writable
+storage design (normal FAT32 VFS access is read-only). The `Hrecords` shell
+command displays this read-only history.
 `GET_CAPABILITIES` (number `25`) returns the calling process's kernel-assigned
 capability bitmask in `RAX`. `HEARTOS_CAPABILITY_LAUNCH_PROGRAM` and
 `HEARTOS_CAPABILITY_MUTATE_TEST_DISK` identify the launch and guarded-disk

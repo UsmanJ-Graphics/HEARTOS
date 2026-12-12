@@ -68,7 +68,7 @@ namespace Bridge
     {
         NotRead,                 /* no record read attempted: unavailable */
         BreachRecorded,          /* valid: SECURITY_BREACH record retained */
-        NoBreachCompleteHistory, /* valid: complete since-boot history, none */
+        NoBreachCompleteHistory, /* valid: sequences 1..count (count < 32), none */
         AmbiguousFullHistory,    /* unavailable: 32 records, none a breach;
                                   * older records may have been overwritten */
         ReadFailed,              /* unavailable: syscall returned an error */
@@ -130,6 +130,11 @@ namespace Bridge
      * states and signal, a zero reserved field, and a nonzero sequence that is
      * strictly greater than its predecessor's. Any violation anywhere in the
      * window yields MalformedRecords, even if a breach record was seen first.
+     * A window of fewer than capacity records with no breach is reported as
+     * complete history only if it is exactly sequences 1..count (the only
+     * shape the kernel returns before anything is overwritten); any other
+     * short window is MalformedRecords. Gaps remain accepted where they were:
+     * around a breach record, and in a full (32-record) window.
      * Clears *out first; the return value equals out->status. Read-only and
      * pure: it performs no syscall and writes nothing but *out. */
     SecurityEvidenceStatus assess_heart_records(

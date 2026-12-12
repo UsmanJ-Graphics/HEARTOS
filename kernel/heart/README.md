@@ -57,7 +57,15 @@ The state machine keeps the most recent 32 accepted signals in a volatile ring
 history. Kernel code can read records by sequence number; the read-only ring-3
 syscall and `Hrecords` command expose the latest entries in chronological order.
 Entries older than the retained window are overwritten, and records reset at
-boot rather than being saved across reboot.
+boot rather than being saved across reboot. Sequence numbers start at 1 after
+boot, and `record_count()` is the number of signals accepted since boot, not the
+number retained. A record is readable only while it is among the newest 32: at
+32 events nothing has been overwritten, and at 33 sequence 1 is gone. A read of
+an overwritten, not-yet-published, or zero sequence fails and leaves the
+caller's record untouched. Host tests (`make test-heart-state-machine`) check
+every history length from empty through more than six wraps. The history is
+volatile, memory-only, and never written to storage; persistent records await a
+safe writable storage design.
 
 `kernel/heart/self_test_history.hpp` holds a kernel-only boot-test helper,
 `Heart::ScopedSelfTestHistory`. The ring-3 syscall self-test uses it to make

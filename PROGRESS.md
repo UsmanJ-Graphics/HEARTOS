@@ -228,7 +228,7 @@ ValveManager, which remains the project's safety boundary.
 | 13 HeartAI neural network | Inference foundation | Fixed-point six-feature classifier and host scenarios exist, including a security-threat input. Trusted sensor inputs are unavailable. |
 | 14 Learning pipeline | Tooling implemented | Labeled CSV validation, deterministic stratified train/validation/test splitting, host-side training and separate metrics, fixed-point export, and a deterministic provenance manifest (dataset SHA-256, counts, options, metrics; provenance only) are available. No real dataset or validated trained weights are provided. |
 | 15 Instinct Engine | Three trusted monitors plus marked-app containment | Eight unsupported syscalls within one PIT second trigger a recorded security breach and PROTECT; critically low free memory triggers PROTECT; eight queued threads trigger ALERT, clearing at three through RECOVERY. The PIT terminates marked ELF apps in PROTECT/RECOVERY. Broader sensors and kernel-service containment remain. |
-| 16 Cardiac records | Volatile history exposed to shell | The newest 32 accepted Heart signals and resulting state transitions are retained in memory and displayed read-only by `Hrecords`. Persistence and richer cardiac records remain. |
+| 16 Cardiac records | Volatile history exposed to shell | The newest 32 accepted Heart signals and resulting state transitions are retained in memory and displayed read-only by `Hrecords`. Persistence awaits a safe writable storage design; richer cardiac records remain. |
 | 17 HeartMonitor GUI | Early foundation implemented | A ring-3 monitor reads a versioned kernel telemetry snapshot and draws a 2D dashboard. Earlier QEMU runs confirmed refresh, keyboard page navigation, pointer movement, and sidebar clicks. Current source renders its full pages inside a kernel-clipped Hdesktop window on supported display widths, falls back to full-screen on narrower displays, and compresses Machine-page rows in short windows. The latest overlap correction awaits QEMU confirmation. |
 | 18 Telemetry pipeline | Kernel snapshot plus bounded refresh | The monitor reads real PIT/scheduler ticks, free/total managed pages, process count, process ticks, and system state through a syscall; source now requests a fresh snapshot once per second using a tick-wait syscall, avoiding a busy loop. There is no telemetry daemon, streaming/shared ring buffer, or device-health feed. |
 | 19 GUI toolkit and rendering | 2D toolkit and early desktop/browser in source | The freestanding C toolkit uses bounded framebuffer syscalls for display size, rectangles, text, lines, pixel-row blits, input, and console restoration. `GUI_BLIT_ROW` copies up to 512 RGB pixels per syscall. A caller-owned surface API and bounded user-space compositor provide clipped fills, alpha composition, z-order, and dirty-rectangle presentation. Hdesktop supports concurrent Files, Monitor, and Terminal windows; pointer movement, monitor-page navigation, keyboard Tab focus cycling, distinct active/inactive borders, hide/restore behavior, and state reset on close. The dock stays above windows and remains clickable to restore minimized apps. Its active-app marker has a 240 ms timer-driven pulse that redraws only the dock band while input remains available. File dragging uses a lightweight outline and commits on release. The Terminal runs real shell commands and shares shell session state. Window focus, dock restoration, and pulse behavior passed QEMU interaction checks. Broader window transitions and a general-purpose compositor remain future work. Skia, OpenGL, and GPU rendering are future targets. |
@@ -431,8 +431,11 @@ to NORMAL automatically; a PROTECT from a breach or low memory lasts until reboo
 Added a fixed-capacity 32-entry in-memory ring history to the Heart state
 machine. Each accepted signal records its sequence number and previous/next
 state. A bounded read-only syscall and `Hrecords` expose the entries to ring 3.
-Host checks cover ordering, invalid reads, and overwrite behavior. The history
-resets at boot and is not persisted.
+Host checks cover every history length from empty through more than six wraps
+(retention window, oldest-to-newest order, stale and invalid reads, stale-snapshot
+reads failing cleanly). HeartAI treats a short window as complete history only
+when it is exactly sequences 1..count. The history is volatile: it resets at
+boot and is not persisted; persistence awaits a safe writable storage design.
 
 ## HeartAI offline learning pipeline
 
