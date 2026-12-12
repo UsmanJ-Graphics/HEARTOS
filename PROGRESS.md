@@ -278,6 +278,15 @@ through `launch_error` while keeping unsupported imports fail-closed;
 unsupported imports among `baap programming.exe`'s `145` imports, missing DLL
 loading, and missing runtime features still prevent running `baap programming.exe`
 and general Windows applications; these CRT stubs remain single-CPU and await QEMU runs on Linux.
+Bounded per-process local atom support (`KERNEL32` `AddAtomA`, `FindAtomA`, and
+`GetAtomNameA`) now bridges via syscalls `51`–`53` (`ADD_ATOM`, `FIND_ATOM`,
+`GET_ATOM_NAME`) to a fixed 32-entry table (`255`-byte max names, atom IDs
+`0xC000..0xC01F`, cleared on process exit in `clear_process`), mapping `ENOMEM`
+to `ERROR_NOT_ENOUGH_MEMORY` (`8`) while keeping existing fixed stub offsets
+unchanged (`0xB80..0xBC0` inside the stub page), keeping integer/global atoms
+and `DeleteAtom` unsupported, and verified via `make test-local-atom`,
+`test-winapi-compat`, `test-pe64`, `test-pe-loader`, `test-elf64-disk`,
+`ATOMTEST.EXE` (`4096` bytes), and Unicorn ABI/semantic tests.
 
 ## Progress estimate
 

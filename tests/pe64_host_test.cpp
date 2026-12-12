@@ -769,6 +769,34 @@ int main()
             std::fputs("FAIL: reject bind_imports against read-only IAT section\n", stderr);
             return 1;
         }
+
+        // 6) KERNEL32 local atom imports bind cleanly to fixed stub offsets.
+        const struct { const char* name; uint32_t offset; } atom_cases[] = {
+            {"AddAtomA", Process::WinAPI::ADD_ATOM_A_OFFSET},
+            {"FindAtomA", Process::WinAPI::FIND_ATOM_A_OFFSET},
+            {"GetAtomNameA", Process::WinAPI::GET_ATOM_NAME_A_OFFSET},
+        };
+        for (const auto& ac : atom_cases)
+        {
+            make_import_image();
+            std::memcpy(image + 0x462, ac.name, std::strlen(ac.name) + 1);
+            if (!Process::PE64::inspect(image, sizeof(image), &plan, &error) ||
+                !Process::PE64::materialize(image, sizeof(image), &plan,
+                                            mapped_image, sizeof(mapped_image)) ||
+                !Process::PE64::bind_imports(mapped_image, sizeof(mapped_image),
+                                             &plan, 0x50000000ULL))
+            {
+                std::fprintf(stderr, "FAIL: bind KERNEL32!%s\n", ac.name);
+                return 1;
+            }
+            uint64_t bound = 0;
+            std::memcpy(&bound, &mapped_image[0x2050], sizeof(bound));
+            if (bound != 0x50000000ULL + ac.offset)
+            {
+                std::fprintf(stderr, "FAIL: KERNEL32!%s bound wrong stub address\n", ac.name);
+                return 1;
+            }
+        }
     }
 
     std::puts("PASS: PE32+ x86-64 imports, image materialization, and DIR64 relocations");

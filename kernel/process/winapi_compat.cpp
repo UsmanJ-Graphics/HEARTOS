@@ -235,6 +235,12 @@ namespace WinAPI
             offset = GET_FILE_SIZE_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "SetLastError"))
             offset = SET_LAST_ERROR_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "AddAtomA"))
+            offset = ADD_ATOM_A_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "FindAtomA"))
+            offset = FIND_ATOM_A_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "GetAtomNameA"))
+            offset = GET_ATOM_NAME_A_OFFSET;
         else
         {
             if (error)
@@ -1053,12 +1059,55 @@ namespace WinAPI
             // .table (offset 41 = 0x29; RIP after lea at 11 = 11 + 0x1E = 41):
             0xFE, 0x02, 0x00,                         // -2  (ENOENT) -> 2   (ERROR_FILE_NOT_FOUND)
             0xF7, 0x06, 0x00,                         // -9  (EBADF)  -> 6   (ERROR_INVALID_HANDLE)
+            0xF4, 0x08, 0x00,                         // -12 (ENOMEM) -> 8   (ERROR_NOT_ENOUGH_MEMORY)
             0xF3, 0x05, 0x00,                         // -13 (EACCES) -> 5   (ERROR_ACCESS_DENIED)
             0xF2, 0xE6, 0x03,                         // -14 (EFAULT) -> 998 (ERROR_NOACCESS)
             0xEA, 0x57, 0x00,                         // -22 (EINVAL) -> 87  (ERROR_INVALID_PARAMETER)
             0xE8, 0x04, 0x00,                         // -24 (EMFILE) -> 4   (ERROR_TOO_MANY_OPEN_FILES)
             0x00                                      // terminator
         };
+
+        /* Bounded per-process local string atom stubs (ADD_ATOM / FIND_ATOM /
+           GET_ATOM_NAME): kernel validates pointers, enforces 32-slot capacity
+           and 255-byte name limit, and preserves last-error on success. */
+        static const uint8_t add_atom_a[] = {
+            0x57,                                     // preserve rdi
+            0x48, 0x89, 0xCF,                         // mov rdi, rcx (lpString)
+            0x6A, 0x33, 0x58,                         // push ADD_ATOM (51); pop rax
+            0xCD, 0x80,                               // int 0x80
+            0x5F,                                     // pop rdi
+            0x48, 0x85, 0xC0,                         // test rax, rax
+            0x78, 0x01,                               // js .fail
+            0xC3,                                     // ret (ATOM in ax)
+            0xE9, 0x00, 0x00, 0x00, 0x00              // .fail: jmp tail_err_ret0 (patched)
+        };
+        constexpr uint32_t ADD_ATOM_A_ERRNO_JMP_OFFSET = 16;
+        static const uint8_t find_atom_a[] = {
+            0x57,                                     // preserve rdi
+            0x48, 0x89, 0xCF,                         // mov rdi, rcx (lpString)
+            0x6A, 0x34, 0x58,                         // push FIND_ATOM (52); pop rax
+            0xCD, 0x80,                               // int 0x80
+            0x5F,                                     // pop rdi
+            0x48, 0x85, 0xC0,                         // test rax, rax
+            0x78, 0x01,                               // js .fail
+            0xC3,                                     // ret (ATOM in ax)
+            0xE9, 0x00, 0x00, 0x00, 0x00              // .fail: jmp tail_err_ret0 (patched)
+        };
+        constexpr uint32_t FIND_ATOM_A_ERRNO_JMP_OFFSET = 16;
+        static const uint8_t get_atom_name_a[] = {
+            0x57, 0x56,                               // preserve rdi, rsi
+            0x0F, 0xB7, 0xF9,                         // movzx edi, cx (ATOM nAtom)
+            0x48, 0x89, 0xD6,                         // mov rsi, rdx (lpBuffer)
+            0x49, 0x63, 0xD0,                         // movsxd rdx, r8d (int nSize)
+            0x6A, 0x35, 0x58,                         // push GET_ATOM_NAME (53); pop rax
+            0xCD, 0x80,                               // int 0x80
+            0x5E, 0x5F,                               // pop rsi; pop rdi
+            0x48, 0x85, 0xC0,                         // test rax, rax
+            0x78, 0x01,                               // js .fail
+            0xC3,                                     // ret (UINT copied chars)
+            0xE9, 0x00, 0x00, 0x00, 0x00              // .fail: jmp tail_err_ret0 (patched)
+        };
+        constexpr uint32_t GET_ATOM_NAME_A_ERRNO_JMP_OFFSET = 24;
 
         /* PE entrypoint return trampoline forwards EAX to ExitProcess. */
         static const uint8_t return_to_exit[] = {
@@ -1157,7 +1206,10 @@ namespace WinAPI
         static_assert(sizeof(get_module_handle) <= GET_MODULE_HANDLE_W_OFFSET - GET_MODULE_HANDLE_A_OFFSET, "stub overlap");
         static_assert(sizeof(get_module_handle) <= GET_MODULE_FILE_NAME_A_OFFSET - GET_MODULE_HANDLE_W_OFFSET, "stub overlap");
         static_assert(sizeof(get_module_file_name_a) <= GET_MODULE_FILE_NAME_W_OFFSET - GET_MODULE_FILE_NAME_A_OFFSET, "stub overlap");
-        static_assert(sizeof(get_module_file_name_w) <= GET_COMMAND_LINE_A_OFFSET - GET_MODULE_FILE_NAME_W_OFFSET, "stub overlap");
+        static_assert(sizeof(get_module_file_name_w) <= ADD_ATOM_A_OFFSET - GET_MODULE_FILE_NAME_W_OFFSET, "stub overlap");
+        static_assert(sizeof(add_atom_a) <= FIND_ATOM_A_OFFSET - ADD_ATOM_A_OFFSET, "stub overlap");
+        static_assert(sizeof(find_atom_a) <= GET_ATOM_NAME_A_OFFSET - FIND_ATOM_A_OFFSET, "stub overlap");
+        static_assert(sizeof(get_atom_name_a) <= GET_COMMAND_LINE_A_OFFSET - GET_ATOM_NAME_A_OFFSET, "stub overlap");
         static_assert(sizeof(get_command_line_a) <= GET_COMMAND_LINE_W_OFFSET - GET_COMMAND_LINE_A_OFFSET, "stub overlap");
         static_assert(sizeof(get_command_line_w) <= MODULE_PATH_DATA_OFFSET - GET_COMMAND_LINE_W_OFFSET, "stub overlap");
         static_assert(MODULE_PATH_DATA_OFFSET < MODULE_PATH_WIDE_OFFSET &&
@@ -1270,6 +1322,10 @@ namespace WinAPI
                   get_module_file_name_a, sizeof(get_module_file_name_a));
         copy_code(page, GET_MODULE_FILE_NAME_W_OFFSET,
                   get_module_file_name_w, sizeof(get_module_file_name_w));
+        copy_code(page, ADD_ATOM_A_OFFSET, add_atom_a, sizeof(add_atom_a));
+        copy_code(page, FIND_ATOM_A_OFFSET, find_atom_a, sizeof(find_atom_a));
+        copy_code(page, GET_ATOM_NAME_A_OFFSET, get_atom_name_a,
+                  sizeof(get_atom_name_a));
         for (size_t index = 0; index < sizeof(image_base); ++index)
         {
             page[GET_MODULE_HANDLE_A_OFFSET + 7 + index] =
@@ -1366,6 +1422,17 @@ namespace WinAPI
                                 GET_MODULE_FILE_NAME_A_OFFSET +
                                     GET_MODULE_FILE_NAME_A_STRCPY_CALL_OFFSET,
                                 5, CRT_STRCPY_OFFSET) ||
+            !patch_rel32_branch(page,
+                                ADD_ATOM_A_OFFSET + ADD_ATOM_A_ERRNO_JMP_OFFSET,
+                                5, TAIL_ERR_RET0_OFFSET) ||
+            !patch_rel32_branch(page,
+                                FIND_ATOM_A_OFFSET +
+                                    FIND_ATOM_A_ERRNO_JMP_OFFSET,
+                                5, TAIL_ERR_RET0_OFFSET) ||
+            !patch_rel32_branch(page,
+                                GET_ATOM_NAME_A_OFFSET +
+                                    GET_ATOM_NAME_A_ERRNO_JMP_OFFSET,
+                                5, TAIL_ERR_RET0_OFFSET) ||
             !patch_rel32_branch(page,
                                 RETURN_TO_EXIT_OFFSET +
                                     RETURN_TO_EXIT_JMP_OFFSET,

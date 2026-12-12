@@ -125,6 +125,45 @@ namespace
         return false;
     }
 
+    static bool copy_user_atom_name(char* destination, uint64_t user_text,
+                                    uint64_t* failure_errno)
+    {
+        if (!failure_errno)
+            return false;
+        if (!destination || !user_text)
+        {
+            *failure_errno = EINVAL_VALUE;
+            return false;
+        }
+        for (size_t index = 0; index <= Process::MAX_LOCAL_ATOM_NAME_LENGTH;
+             ++index)
+        {
+            if (user_text > UINT64_MAX - index ||
+                !Memory::Virtual::copy_from_user(
+                    &destination[index], user_text + index, 1))
+            {
+                *failure_errno = EFAULT_VALUE;
+                return false;
+            }
+            if (destination[index] == '\0')
+            {
+                if (index == 0)
+                {
+                    *failure_errno = EINVAL_VALUE;
+                    return false;
+                }
+                return true;
+            }
+            if (index == Process::MAX_LOCAL_ATOM_NAME_LENGTH)
+            {
+                *failure_errno = EINVAL_VALUE;
+                return false;
+            }
+        }
+        *failure_errno = EINVAL_VALUE;
+        return false;
+    }
+
     static bool copy_user_path(char* destination, uint64_t user_path)
     {
         return copy_user_text(destination, user_path,
@@ -1087,6 +1126,59 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         }
         number = static_cast<uint64_t>(Process::close_file(
             static_cast<uint32_t>(argument1)));
+        return 0;
+    }
+
+    if (number == Syscall::ADD_ATOM || number == Syscall::FIND_ATOM)
+    {
+        char atom_name[Process::MAX_LOCAL_ATOM_NAME_LENGTH + 1];
+        uint64_t read_errno = EFAULT_VALUE;
+        if (!copy_user_atom_name(atom_name, argument1, &read_errno))
+        {
+            number = read_errno;
+            return 0;
+        }
+        const int32_t result = (number == Syscall::ADD_ATOM)
+            ? Process::add_local_atom(atom_name)
+            : Process::find_local_atom(atom_name);
+        number = static_cast<uint64_t>(static_cast<int64_t>(result));
+        return 0;
+    }
+
+    if (number == Syscall::GET_ATOM_NAME)
+    {
+        const int64_t buffer_size = static_cast<int64_t>(argument3);
+        if (!argument2 || buffer_size <= 0 || buffer_size > INT32_MAX)
+        {
+            number = EINVAL_VALUE;
+            return 0;
+        }
+        if (argument1 < Process::FIRST_LOCAL_ATOM || argument1 > UINT16_MAX)
+        {
+            number = static_cast<uint64_t>(static_cast<int64_t>(-9)); /* EBADF */
+            return 0;
+        }
+        char atom_name[Process::MAX_LOCAL_ATOM_NAME_LENGTH + 1];
+        const int32_t full_length = Process::get_local_atom_name(
+            static_cast<uint16_t>(argument1), atom_name,
+            static_cast<int32_t>(sizeof(atom_name)));
+        if (full_length < 0)
+        {
+            number = static_cast<uint64_t>(static_cast<int64_t>(full_length));
+            return 0;
+        }
+        const size_t max_chars = static_cast<size_t>(buffer_size - 1);
+        const size_t copy_chars = static_cast<size_t>(full_length) < max_chars
+            ? static_cast<size_t>(full_length) : max_chars;
+        atom_name[copy_chars] = '\0';
+        if (!Memory::Virtual::user_range_writable(argument2, copy_chars + 1) ||
+            !Memory::Virtual::copy_to_user(argument2, atom_name,
+                                           copy_chars + 1))
+        {
+            number = EFAULT_VALUE;
+            return 0;
+        }
+        number = static_cast<uint64_t>(copy_chars);
         return 0;
     }
 

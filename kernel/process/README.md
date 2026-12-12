@@ -159,7 +159,7 @@ supported-export list below. It supports `ExitProcess`, `GetStdHandle`,
 `GetTickCount64`, `GetTickCount`, `QueryPerformanceCounter`,
 `QueryPerformanceFrequency`, `GetFileType`, `GetCurrentProcessId`,
 `GetCurrentProcess`, `GetCurrentThreadId`, `Sleep`, `GetFileSize`,
-`SetLastError`, `CloseHandle`, and CRT primitives `memcpy`, `memmove`, `memset`,
+`SetLastError`, `CloseHandle`, `AddAtomA`, `FindAtomA`, `GetAtomNameA`, and CRT primitives `memcpy`, `memmove`, `memset`,
 `memcmp`, `strlen`, `strcmp`, `strcpy`, `malloc`, `calloc`, `realloc`, and `free`.
 The bounded CRT `calloc(count, size)` stub rejects zero count/size and
 unsigned multiplication overflow before calling the existing per-process
@@ -252,6 +252,18 @@ running application; it does not allocate a handle or require a syscall.
 `GetCurrentThreadId` returns the scheduler's current thread ID as a Windows
 `DWORD`. Thread IDs are nonzero and remain stable for the lifetime of the
 thread.
+`AddAtomA`, `FindAtomA`, and `GetAtomNameA` bridge to syscalls 51-53 (`ADD_ATOM`,
+`FIND_ATOM`, `GET_ATOM_NAME`) backed by each user process's private 32-entry
+local string atom table (`0xC000..0xC01F`, max 255-byte names, cleared on
+process teardown in `clear_process`). Matching is ASCII case-insensitive while
+preserving first-added casing; `GetAtomNameA` safely NUL-terminates truncated
+buffers (`nSize > 0`) and returns `EBADF` (`ERROR_INVALID_HANDLE`) for unknown
+or foreign atoms, while exhausted tables set `ENOMEM` (`ERROR_NOT_ENOUGH_MEMORY`)
+and preserve duplicates of existing entries. Integer atoms (`MAKEINTATOM`),
+`DeleteAtom`, and global atom tables (`Global*Atom`) remain unsupported; the
+deterministic 4096-byte `ATOMTEST.EXE` fixture (`make ATOMTEST.EXE` /
+`build_memory_api_pe64.py --atom-suite`) and `make test-local-atom` cover
+these local atom semantics without claiming broader Win32 compatibility.
 `Sleep` rounds requested milliseconds up to the next 100 Hz PIT tick and
 sleeps in the kernel until that interval elapses. The timer resolution is
 10 ms; `Sleep(0)` yields to another runnable thread without waiting. The
@@ -265,7 +277,8 @@ All supported synchronous memory and file APIs (`CreateFileA`, `ReadFile`,
 a mapped Win32 error code on failure within the limits of HeartOS's syscall ABI:
 - `set_last_error_from_errno` translates kernel/VFS errnos `ENOENT` (-2) to
   `ERROR_FILE_NOT_FOUND` (2), `EBADF` (-9) to `ERROR_INVALID_HANDLE` (6),
-  `EACCES` (-13) to `ERROR_ACCESS_DENIED` (5), `EFAULT` (-14) to
+  `ENOMEM` (-12) to `ERROR_NOT_ENOUGH_MEMORY` (8), `EACCES` (-13) to
+  `ERROR_ACCESS_DENIED` (5), `EFAULT` (-14) to
   `ERROR_NOACCESS` (998), `EINVAL` (-22) to `ERROR_INVALID_PARAMETER` (87),
   `EMFILE` (-24) to `ERROR_TOO_MANY_OPEN_FILES` (4), and any other errno to
   `ERROR_GEN_FAILURE` (31).

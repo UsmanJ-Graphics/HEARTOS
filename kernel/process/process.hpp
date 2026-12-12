@@ -16,6 +16,9 @@ namespace Process
 {
     constexpr size_t MAX_PROCESSES = 16;
     constexpr uint32_t FIRST_FILE_DESCRIPTOR = 3;
+    constexpr size_t MAX_LOCAL_ATOMS = 32;
+    constexpr size_t MAX_LOCAL_ATOM_NAME_LENGTH = 255;
+    constexpr uint16_t FIRST_LOCAL_ATOM = 0xC000;
     constexpr int32_t PROTECT_TERMINATION_EXIT_CODE =
         HEARTOS_EXIT_PROTECT_TERMINATED;
     constexpr int32_t USER_FAULT_EXIT_CODE = HEARTOS_EXIT_USER_FAULT;
@@ -75,6 +78,11 @@ namespace Process
     /* Size of the file behind one of the current process's descriptors. */
     int64_t get_file_size(uint32_t descriptor);
     int32_t close_file(uint32_t descriptor);
+    /* Fixed-capacity per-process local string atom table (0xC000..0xC01F). */
+    int32_t add_local_atom(const char* name);
+    int32_t find_local_atom(const char* name);
+    int32_t get_local_atom_name(uint16_t atom, char* buffer,
+                                int32_t buffer_size);
     uint64_t current_id();
     void record_current_cpu_tick();
     uint64_t current_cpu_ticks();

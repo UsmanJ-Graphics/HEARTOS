@@ -18,13 +18,24 @@ namespace
     constexpr size_t MAX_USER_ALLOCATIONS = 64;
     constexpr size_t USER_HEAP_MAX_PAGES = 4096;
     constexpr uint64_t USER_HEAP_BASE = 0x7000000000ULL;
-    constexpr int32_t EBADF_VALUE = -9;
+    constexpr int32_t ENOENT_VALUE = -2;
     constexpr int32_t ESRCH_VALUE = -3;
+    constexpr int32_t EBADF_VALUE = -9;
+    constexpr int32_t ENOMEM_VALUE = -12;
+    constexpr int32_t EINVAL_VALUE = -22;
 
     struct ProcessFileDescriptor
     {
         bool used;
         VFS::Handle handle;
+    };
+
+    struct LocalAtom
+    {
+        bool used;
+        uint32_t reference_count;
+        uint8_t name_length;
+        char name[Process::MAX_LOCAL_ATOM_NAME_LENGTH + 1];
     };
 
     struct UserAllocation
@@ -57,7 +68,51 @@ namespace
         ProcessFileDescriptor file_descriptors[
             MAX_PROCESS_FILE_DESCRIPTORS];
         UserAllocation user_allocations[MAX_USER_ALLOCATIONS];
+        LocalAtom local_atoms[Process::MAX_LOCAL_ATOMS];
     };
+
+    static char ascii_lower(char ch)
+    {
+        return (ch >= 'A' && ch <= 'Z')
+            ? static_cast<char>(ch - 'A' + 'a') : ch;
+    }
+
+    static bool atom_name_length(const char* name, size_t* out_length)
+    {
+        if (!name || !out_length)
+            return false;
+        size_t len = 0;
+        while (len <= Process::MAX_LOCAL_ATOM_NAME_LENGTH && name[len] != '\0')
+            ++len;
+        if (len == 0 || len > Process::MAX_LOCAL_ATOM_NAME_LENGTH)
+            return false;
+        *out_length = len;
+        return true;
+    }
+
+    static bool equal_atom_names(const char* left, const char* right,
+                                 size_t length)
+    {
+        for (size_t i = 0; i < length; ++i)
+        {
+            if (ascii_lower(left[i]) != ascii_lower(right[i]))
+                return false;
+        }
+        return true;
+    }
+
+    static size_t find_atom_slot(const ProcessControlBlock* process,
+                                 const char* name, size_t length)
+    {
+        for (size_t index = 0; index < Process::MAX_LOCAL_ATOMS; ++index)
+        {
+            const LocalAtom& entry = process->local_atoms[index];
+            if (entry.used && entry.name_length == length &&
+                equal_atom_names(entry.name, name, length))
+                return index;
+        }
+        return Process::MAX_LOCAL_ATOMS;
+    }
 
     constexpr uint64_t USER_CODE_ADDRESS = 0x4000000000ULL;
     constexpr uint64_t USER_STACK_ADDRESS = 0x4000002000ULL;
@@ -315,6 +370,8 @@ namespace
         process->mailbox.reset();
         for (size_t index = 0; index < MAX_USER_ALLOCATIONS; ++index)
             process->user_allocations[index] = {};
+        for (size_t index = 0; index < Process::MAX_LOCAL_ATOMS; ++index)
+            process->local_atoms[index] = {};
     }
 
     static ProcessControlBlock* find_process(uint64_t process_id)
@@ -1849,6 +1906,119 @@ namespace Process
             file_descriptor = {};
         restore_interrupts(interrupt_flags);
         return result;
+    }
+
+    int32_t add_local_atom(const char* name)
+    {
+        size_t length = 0;
+        if (!atom_name_length(name, &length))
+            return EINVAL_VALUE;
+        if (!process_table_initialized)
+            return ESRCH_VALUE;
+
+        const uint64_t interrupt_flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(
+            Scheduler::current_process_id());
+        if (!process || process->state == State::Exited)
+        {
+            restore_interrupts(interrupt_flags);
+            return ESRCH_VALUE;
+        }
+
+        const size_t existing = find_atom_slot(process, name, length);
+        if (existing < MAX_LOCAL_ATOMS)
+        {
+            LocalAtom& entry = process->local_atoms[existing];
+            if (entry.reference_count < UINT32_MAX)
+                ++entry.reference_count;
+            restore_interrupts(interrupt_flags);
+            return static_cast<int32_t>(FIRST_LOCAL_ATOM + existing);
+        }
+
+        size_t free_slot = MAX_LOCAL_ATOMS;
+        for (size_t index = 0; index < MAX_LOCAL_ATOMS; ++index)
+        {
+            if (!process->local_atoms[index].used)
+            {
+                free_slot = index;
+                break;
+            }
+        }
+        if (free_slot == MAX_LOCAL_ATOMS)
+        {
+            restore_interrupts(interrupt_flags);
+            return ENOMEM_VALUE;
+        }
+
+        LocalAtom& slot = process->local_atoms[free_slot];
+        slot.used = true;
+        slot.reference_count = 1;
+        slot.name_length = static_cast<uint8_t>(length);
+        for (size_t i = 0; i < length; ++i)
+            slot.name[i] = name[i];
+        slot.name[length] = '\0';
+        restore_interrupts(interrupt_flags);
+        return static_cast<int32_t>(FIRST_LOCAL_ATOM + free_slot);
+    }
+
+    int32_t find_local_atom(const char* name)
+    {
+        size_t length = 0;
+        if (!atom_name_length(name, &length))
+            return EINVAL_VALUE;
+        if (!process_table_initialized)
+            return ESRCH_VALUE;
+
+        const uint64_t interrupt_flags = save_and_disable_interrupts();
+        const ProcessControlBlock* const process = find_process(
+            Scheduler::current_process_id());
+        if (!process || process->state == State::Exited)
+        {
+            restore_interrupts(interrupt_flags);
+            return ESRCH_VALUE;
+        }
+
+        const size_t existing = find_atom_slot(process, name, length);
+        restore_interrupts(interrupt_flags);
+        if (existing == MAX_LOCAL_ATOMS)
+            return ENOENT_VALUE;
+        return static_cast<int32_t>(FIRST_LOCAL_ATOM + existing);
+    }
+
+    int32_t get_local_atom_name(uint16_t atom, char* buffer, int32_t buffer_size)
+    {
+        if (!buffer || buffer_size <= 0)
+            return EINVAL_VALUE;
+        if (atom < FIRST_LOCAL_ATOM ||
+            static_cast<size_t>(atom - FIRST_LOCAL_ATOM) >= MAX_LOCAL_ATOMS)
+            return EBADF_VALUE;
+        if (!process_table_initialized)
+            return ESRCH_VALUE;
+
+        const uint64_t interrupt_flags = save_and_disable_interrupts();
+        const ProcessControlBlock* const process = find_process(
+            Scheduler::current_process_id());
+        if (!process || process->state == State::Exited)
+        {
+            restore_interrupts(interrupt_flags);
+            return ESRCH_VALUE;
+        }
+
+        const LocalAtom& entry = process->local_atoms[atom - FIRST_LOCAL_ATOM];
+        if (!entry.used)
+        {
+            restore_interrupts(interrupt_flags);
+            return EBADF_VALUE;
+        }
+
+        const size_t max_chars = static_cast<size_t>(buffer_size - 1);
+        const size_t copy_chars = entry.name_length < max_chars
+            ? entry.name_length : max_chars;
+        for (size_t i = 0; i < copy_chars; ++i)
+            buffer[i] = entry.name[i];
+        buffer[copy_chars] = '\0';
+        restore_interrupts(interrupt_flags);
+        return static_cast<int32_t>(copy_chars);
     }
 
     bool self_test()

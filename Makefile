@@ -363,8 +363,11 @@ $(BUILD)/LOWBASE.EXE: scripts/build_lowbase_pe64.py | $(BUILD)
 $(BUILD)/REALLOC.EXE: scripts/build_memory_api_pe64.py | $(BUILD)
 	$(PYTHON) $< $@ --realloc-suite
 
-prepare-ahci-launcher-disk: $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF $(BUILD)/BADPTR.ELF $(BUILD)/LOWBASE.EXE $(BUILD)/REALLOC.EXE | $(BUILD)
-	$(PYTHON) scripts/create_ahci_test_disk.py $(AHCI_LAUNCHER_DISK) $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF $(BUILD)/BADPTR.ELF $(BUILD)/LOWBASE.EXE $(BUILD)/REALLOC.EXE
+$(BUILD)/ATOMTEST.EXE: scripts/build_memory_api_pe64.py | $(BUILD)
+	$(PYTHON) $< $@ --atom-suite
+
+prepare-ahci-launcher-disk: $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF $(BUILD)/BADPTR.ELF $(BUILD)/LOWBASE.EXE $(BUILD)/REALLOC.EXE $(BUILD)/ATOMTEST.EXE | $(BUILD)
+	$(PYTHON) scripts/create_ahci_test_disk.py $(AHCI_LAUNCHER_DISK) $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF $(BUILD)/BADPTR.ELF $(BUILD)/LOWBASE.EXE $(BUILD)/REALLOC.EXE $(BUILD)/ATOMTEST.EXE
 
 $(BUILD)/fat32_path_host_test: tests/fat32_path_host_test.cpp kernel/filesystem/fat32.cpp kernel/filesystem/vfs.cpp kernel/filesystem/fat32.hpp kernel/filesystem/vfs.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \
@@ -416,6 +419,15 @@ $(BUILD)/user_realloc_host_test: tests/user_realloc_host_test.cpp kernel/process
 
 test-user-realloc: $(BUILD)/user_realloc_host_test
 	$(BUILD)/user_realloc_host_test
+
+$(BUILD)/local_atom_host_test: tests/local_atom_host_test.cpp kernel/process/process.cpp kernel/process/process.hpp kernel/ipc/message_queue.cpp kernel/filesystem/vfs.cpp kernel/memory/virtual.cpp kernel/memory/virtual.hpp kernel/memory/physical.cpp kernel/memory/physical.hpp | $(BUILD)
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -DHEARTOS_SCHEDULER_HOST_TEST -I. \
+		tests/local_atom_host_test.cpp kernel/process/process.cpp \
+		kernel/ipc/message_queue.cpp kernel/filesystem/vfs.cpp \
+		kernel/memory/virtual.cpp kernel/memory/physical.cpp -o $@
+
+test-local-atom: $(BUILD)/local_atom_host_test
+	$(BUILD)/local_atom_host_test
 
 $(BUILD)/vfs_seek_host_test: tests/vfs_seek_host_test.cpp kernel/filesystem/vfs.cpp kernel/filesystem/vfs.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \
@@ -561,6 +573,7 @@ test:
 	$(MAKE) test-pe-loader
 	$(MAKE) test-winapi-compat
 	$(MAKE) test-user-realloc
+	$(MAKE) test-local-atom
 	$(MAKE) test-vfs-seek
 	$(MAKE) test-memory
 	$(MAKE) test-nx-permissions

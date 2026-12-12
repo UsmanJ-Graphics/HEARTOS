@@ -54,6 +54,9 @@ namespace WinAPI
     constexpr uint32_t GET_MODULE_HANDLE_W_OFFSET = 0xA80;
     constexpr uint32_t GET_MODULE_FILE_NAME_A_OFFSET = 0xAC0;
     constexpr uint32_t GET_MODULE_FILE_NAME_W_OFFSET = 0xB40;
+    constexpr uint32_t ADD_ATOM_A_OFFSET = 0xB80;
+    constexpr uint32_t FIND_ATOM_A_OFFSET = 0xBA0;
+    constexpr uint32_t GET_ATOM_NAME_A_OFFSET = 0xBC0;
     constexpr uint32_t GET_COMMAND_LINE_A_OFFSET = 0xC00;
     constexpr uint32_t GET_COMMAND_LINE_W_OFFSET = 0xC20;
     constexpr uint32_t MODULE_PATH_DATA_OFFSET = 0xC40;

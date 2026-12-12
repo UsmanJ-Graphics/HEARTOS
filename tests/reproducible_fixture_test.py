@@ -20,6 +20,7 @@ FIXTURE_SCRIPTS = (
     ("build_syscall_buffer_probe_elf.py", "BADPTR.ELF", ()),
     ("build_lowbase_pe64.py", "LOWBASE.EXE", ()),
     ("build_memory_api_pe64.py", "REALLOC.EXE", ("--realloc-suite",)),
+    ("build_memory_api_pe64.py", "ATOMTEST.EXE", ("--atom-suite",)),
 )
 
 
@@ -43,6 +44,7 @@ def build_fixture_set(directory):
         "BADPTR.ELF": directory / "BADPTR.ELF",
         "LOWBASE.EXE": directory / "LOWBASE.EXE",
         "REALLOC.EXE": directory / "REALLOC.EXE",
+        "ATOMTEST.EXE": directory / "ATOMTEST.EXE",
     }
     for script, name, extra_args in FIXTURE_SCRIPTS:
         subprocess.run(
@@ -68,6 +70,7 @@ def build_fixture_set(directory):
             str(outputs["BADPTR.ELF"]),
             str(outputs["LOWBASE.EXE"]),
             str(outputs["REALLOC.EXE"]),
+            str(outputs["ATOMTEST.EXE"]),
         ],
         cwd=ROOT,
         check=True,

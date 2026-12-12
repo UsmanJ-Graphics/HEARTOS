@@ -63,6 +63,10 @@
 /* USER_MEMORY_REALLOCATE(base, new_size): resize a current-process allocation,
    copying min(old, new) bytes and preserving the old block on failure. */
 #define HEARTOS_SYSCALL_USER_MEMORY_REALLOCATE 50
+/* Per-process bounded local string atoms (0xC000..0xC01F). */
+#define HEARTOS_SYSCALL_ADD_ATOM 51
+#define HEARTOS_SYSCALL_FIND_ATOM 52
+#define HEARTOS_SYSCALL_GET_ATOM_NAME 53
 /* SEEK_FILE_EX extended mode marker in R8; safely reads offset at RSI and
    optionally writes the resulting int64_t position at RBX. */
 #define HEARTOS_SYSCALL_SEEK_FILE_EX_POINTER_MODE 0x53465058u

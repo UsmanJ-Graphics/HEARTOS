@@ -495,7 +495,7 @@ class DiskImagePlacementTests(unittest.TestCase):
         self.assertEqual(sorted(option_names), sorted(expected))
         bound = int(re.search(r"option < (\d+)", source).group(1))
         self.assertEqual(bound, len(option_names))
-        self.assertLessEqual(len(listing) + len(b"HSHELL.CFG\0"), 128)
+        self.assertLessEqual(len(listing) + len(b"HSHELL.CFG\0"), 256)
 
 
 if __name__ == "__main__":

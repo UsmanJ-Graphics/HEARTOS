@@ -63,6 +63,12 @@ SYS_GET_LAST_ERROR = 47                    # HEARTOS_SYSCALL_GET_LAST_ERROR
 SYS_SET_LAST_ERROR = 48                    # HEARTOS_SYSCALL_SET_LAST_ERROR
 SYS_QUERY_PERFORMANCE = 49                 # HEARTOS_SYSCALL_QUERY_PERFORMANCE
 SYS_REALLOC = 50                           # HEARTOS_SYSCALL_USER_MEMORY_REALLOCATE
+SYS_ADD_ATOM = 51                          # HEARTOS_SYSCALL_ADD_ATOM
+SYS_FIND_ATOM = 52                         # HEARTOS_SYSCALL_FIND_ATOM
+SYS_GET_ATOM_NAME = 53                     # HEARTOS_SYSCALL_GET_ATOM_NAME
+MAX_LOCAL_ATOMS = 32
+MAX_LOCAL_ATOM_NAME_LENGTH = 255
+FIRST_LOCAL_ATOM = 0xC000
 MAX_FILE_IO_LENGTH = 256
 HELLO_TXT = b"HeartOS disk-backed FAT32 read works.\r\n" * 16
 
@@ -82,6 +88,25 @@ class GuestKernel:
         self.process_id = 7
         self.thread_id = 11
         self.last_error = 0
+        self.atoms = []                 # ordered list of up to MAX_LOCAL_ATOMS names
+
+    def _cstr_bounded(self, addr, limit):
+        if not addr:
+            return None, EINVAL
+        out = bytearray()
+        for i in range(limit + 1):
+            try:
+                ch = bytes(self.uc.mem_read(addr + i, 1))[0]
+            except UcError:
+                return None, EFAULT
+            if ch == 0:
+                if i == 0:
+                    return None, EINVAL
+                return bytes(out).decode("latin1"), 0
+            if i == limit:
+                return None, EINVAL
+            out.append(ch)
+        return None, EINVAL
 
     def _cstr(self, addr):
         s = bytearray()
@@ -312,6 +337,38 @@ class GuestKernel:
                 ret = neg(EINVAL)
             else:
                 ret = 0 if self.open_fds.pop(a1, None) is not None else neg(EBADF)
+        elif rax in (SYS_ADD_ATOM, SYS_FIND_ATOM):
+            name, err = self._cstr_bounded(a1, MAX_LOCAL_ATOM_NAME_LENGTH)
+            if name is None:
+                ret = neg(err)
+            else:
+                low = name.lower()
+                existing = next((i for i, v in enumerate(self.atoms)
+                                 if v.lower() == low), None)
+                if existing is not None:
+                    ret = FIRST_LOCAL_ATOM + existing
+                elif rax == SYS_FIND_ATOM:
+                    ret = neg(-2)  # ENOENT
+                elif len(self.atoms) >= MAX_LOCAL_ATOMS:
+                    ret = neg(-12)  # ENOMEM
+                else:
+                    self.atoms.append(name)
+                    ret = FIRST_LOCAL_ATOM + len(self.atoms) - 1
+        elif rax == SYS_GET_ATOM_NAME:
+            buf_size = struct.unpack("<q", struct.pack("<Q", a3))[0]
+            if not a2 or buf_size <= 0 or buf_size > 0x7FFFFFFF:
+                ret = neg(EINVAL)
+            elif a1 < FIRST_LOCAL_ATOM or a1 >= FIRST_LOCAL_ATOM + len(self.atoms):
+                ret = neg(EBADF)
+            else:
+                stored = self.atoms[a1 - FIRST_LOCAL_ATOM].encode("latin1")
+                copied = min(len(stored), buf_size - 1)
+                payload = stored[:copied] + b"\0"
+                if not self._writable(a2, len(payload)):
+                    ret = neg(EFAULT)
+                else:
+                    uc.mem_write(a2, payload)
+                    ret = copied
         uc.reg_write(UC_X86_REG_RAX, ret)
 
 
@@ -437,6 +494,9 @@ class Env:
         by_name["GetModuleHandleW"] = "GetModuleHandleW"
         by_name["GetModuleFileNameA"] = "GetModuleFileNameA"
         by_name["GetModuleFileNameW"] = "GetModuleFileNameW"
+        by_name["AddAtomA"] = "AddAtomA"
+        by_name["FindAtomA"] = "FindAtomA"
+        by_name["GetAtomNameA"] = "GetAtomNameA"
         for iat_rva, name in _imports(pe):
             uc.mem_write(IMAGE_BASE + iat_rva, struct.pack("<Q", STUB_PAGE + offsets[by_name[name]]))
         uc.hook_add(UC_HOOK_INTR, self.k.on_int)
@@ -1411,6 +1471,14 @@ class MemtestAndStubTests(unittest.TestCase):
             "GetModuleHandleW", "GetModuleFileNameA", "GetModuleFileNameW",
         ))
 
+        e.uc.mem_write(tmp_buf, b"SysAtom\0")
+        a_sys = e.call_stub("AddAtomA", rcx=tmp_buf)[0]
+        self.assertEqual(a_sys, FIRST_LOCAL_ATOM)
+        self.assertEqual(e.call_stub("FindAtomA", rcx=tmp_buf)[0], a_sys)
+        self.assertEqual(e.call_stub("GetAtomNameA", rcx=a_sys, rdx=tmp_buf2, r8=32)[0], 7)
+        self.assertEqual(bytes(e.uc.mem_read(tmp_buf2, 8)), b"SysAtom\0")
+        covered.update(("AddAtomA", "FindAtomA", "GetAtomNameA"))
+
         # Verify ExitProcess forwards 32-bit exit code even with dirty upper RAX.
         e_exit = Env(self.pe, self.stubs, self.off, command_line_page=self.command_line_page)
         e_exit.call_stub("ExitProcess", rcx=0xDEAD00000000004D)
@@ -1514,6 +1582,69 @@ class MemtestAndStubTests(unittest.TestCase):
         self.assertEqual(e.run_program(), ("exit", 0))
         self.assertIn(b"CRT realloc passed.\r\n", bytes(e.k.out))
         self.assertEqual(e.k.heap, {})
+
+    def test_local_atom_semantics_and_last_error(self):
+        e = self.env()
+        s_buf = 0x40007000
+        out_buf = 0x40007200
+        e.call_stub("SetLastError", rcx=0xCAFE0001)
+
+        # Case-insensitive matching preserves initial case and LastError.
+        e.uc.mem_write(s_buf, b"MixedAtom\0")
+        a1, *_ = e.call_stub("AddAtomA", rcx=s_buf)
+        self.assertEqual(a1, FIRST_LOCAL_ATOM)
+        self.assertEqual(e.k.last_error, 0xCAFE0001)
+        e.uc.mem_write(s_buf, b"MIXEDATOM\0")
+        self.assertEqual(e.call_stub("AddAtomA", rcx=s_buf)[0], a1)
+        self.assertEqual(e.call_stub("FindAtomA", rcx=s_buf)[0], a1)
+
+        # Truncation vs full retrieval.
+        self.assertEqual(e.call_stub("GetAtomNameA", rcx=a1, rdx=out_buf, r8=6)[0], 5)
+        self.assertEqual(bytes(e.uc.mem_read(out_buf, 6)), b"Mixed\0")
+        self.assertEqual(e.call_stub("GetAtomNameA", rcx=a1, rdx=out_buf, r8=1)[0], 0)
+        self.assertEqual(bytes(e.uc.mem_read(out_buf, 1)), b"\0")
+        self.assertEqual(e.call_stub("GetAtomNameA", rcx=a1, rdx=out_buf, r8=32)[0], 9)
+        self.assertEqual(bytes(e.uc.mem_read(out_buf, 10)), b"MixedAtom\0")
+        self.assertEqual(e.k.last_error, 0xCAFE0001)
+
+        # Failure cases map errors cleanly.
+        e.uc.mem_write(s_buf, b"UnknownAtom\0")
+        self.assertEqual(e.call_stub("FindAtomA", rcx=s_buf)[0], 0)
+        self.assertEqual(e.k.last_error, 2)  # ERROR_FILE_NOT_FOUND
+        self.assertEqual(e.call_stub("AddAtomA", rcx=0)[0], 0)
+        self.assertEqual(e.k.last_error, 87)  # ERROR_INVALID_PARAMETER
+        self.assertEqual(e.call_stub("AddAtomA", rcx=0x50000000)[0], 0)
+        self.assertEqual(e.k.last_error, 998)  # ERROR_NOACCESS
+        self.assertEqual(e.call_stub("GetAtomNameA", rcx=0xC01F, rdx=out_buf, r8=16)[0], 0)
+        self.assertEqual(e.k.last_error, 6)  # ERROR_INVALID_HANDLE
+        self.assertEqual(e.call_stub("GetAtomNameA", rcx=a1, rdx=out_buf, r8=0xFFFFFFFF)[0], 0)
+        self.assertEqual(e.k.last_error, 87)  # negative int nSize -> ERROR_INVALID_PARAMETER
+
+        # Fill remaining 31 entries; 33rd fails ERROR_NOT_ENOUGH_MEMORY (8),
+        # while existing duplicate continues to resolve.
+        for i in range(1, MAX_LOCAL_ATOMS):
+            e.uc.mem_write(s_buf, f"Slot_{i}\0".encode("ascii"))
+            self.assertEqual(e.call_stub("AddAtomA", rcx=s_buf)[0],
+                             FIRST_LOCAL_ATOM + i)
+        e.uc.mem_write(s_buf, b"TooManyAtoms\0")
+        self.assertEqual(e.call_stub("AddAtomA", rcx=s_buf)[0], 0)
+        self.assertEqual(e.k.last_error, 8)  # ERROR_NOT_ENOUGH_MEMORY
+        e.uc.mem_write(s_buf, b"mixedatom\0")
+        self.assertEqual(e.call_stub("AddAtomA", rcx=s_buf)[0], a1)
+
+    def test_atom_suite_pe_fixture_exits_zero(self):
+        out = self.tmp / "ATOMTEST.EXE"
+        subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "build_memory_api_pe64.py"),
+             str(out), "--atom-suite"],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+        pe = out.read_bytes()
+        self.assertLessEqual(len(pe), 4096)
+        e = self.env(pe)
+        self.assertEqual(e.run_program(), ("exit", 0))
+        self.assertIn(b"Win32 local atoms passed.\r\n", bytes(e.k.out))
 
 
 if __name__ == "__main__":

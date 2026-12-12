@@ -98,9 +98,9 @@ def make_long_name_entries(name: str, short_name: bytes):
 
 
 def main() -> None:
-    if len(sys.argv) not in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11):
+    if len(sys.argv) not in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12):
         raise SystemExit(
-            f"usage: {sys.argv[0]} OUTPUT.img [HELLO.ELF [PROBE.ELF [CAPABILITY.ELF [HELLO.EXE [MEMTEST.EXE [BADWRITE.ELF [BADPTR.ELF [LOWBASE.EXE [REALLOC.EXE]]]]]]]]]"
+            f"usage: {sys.argv[0]} OUTPUT.img [HELLO.ELF [PROBE.ELF [CAPABILITY.ELF [HELLO.EXE [MEMTEST.EXE [BADWRITE.ELF [BADPTR.ELF [LOWBASE.EXE [REALLOC.EXE [ATOMTEST.EXE]]]]]]]]]]"
         )
 
     image_path = pathlib.Path(sys.argv[1])
@@ -112,7 +112,8 @@ def main() -> None:
     badwrite_elf = pathlib.Path(sys.argv[7]).read_bytes() if len(sys.argv) >= 8 else None
     badptr_elf = pathlib.Path(sys.argv[8]).read_bytes() if len(sys.argv) >= 9 else None
     lowbase_pe = pathlib.Path(sys.argv[9]).read_bytes() if len(sys.argv) >= 10 else None
-    realloc_pe = pathlib.Path(sys.argv[10]).read_bytes() if len(sys.argv) == 11 else None
+    realloc_pe = pathlib.Path(sys.argv[10]).read_bytes() if len(sys.argv) >= 11 else None
+    atom_pe = pathlib.Path(sys.argv[11]).read_bytes() if len(sys.argv) == 12 else None
     for name, elf in (("HELLO.ELF", hello_elf), ("PROBE.ELF", probe_elf),
                       ("CAPABILITY.ELF", capability_elf),
                       ("BADWRITE.ELF", badwrite_elf),
@@ -127,6 +128,8 @@ def main() -> None:
         raise SystemExit("LOWBASE.EXE must fit within the 4096-byte VFS file limit")
     if realloc_pe is not None and (not realloc_pe or len(realloc_pe) > 4096):
         raise SystemExit("REALLOC.EXE must fit within the 4096-byte VFS file limit")
+    if atom_pe is not None and (not atom_pe or len(atom_pe) > 4096):
+        raise SystemExit("ATOMTEST.EXE must fit within the 4096-byte VFS file limit")
     hello_pe_cluster_count = (
         (len(hello_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE
         if hello_pe is not None else 0
@@ -149,6 +152,11 @@ def main() -> None:
     realloc_pe_cluster_count = (
         (len(realloc_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE
         if realloc_pe is not None else 0
+    )
+    atom_pe_first_cluster = realloc_pe_first_cluster + realloc_pe_cluster_count
+    atom_pe_cluster_count = (
+        (len(atom_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE
+        if atom_pe is not None else 0
     )
     image_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -252,6 +260,11 @@ def main() -> None:
             next_cluster = (realloc_pe_first_cluster + index + 1
                             if index + 1 < realloc_pe_cluster_count else 0x0FFFFFFF)
             struct.pack_into("<I", fat, (realloc_pe_first_cluster + index) * 4, next_cluster)
+    if atom_pe is not None:
+        for index in range(atom_pe_cluster_count):
+            next_cluster = (atom_pe_first_cluster + index + 1
+                            if index + 1 < atom_pe_cluster_count else 0x0FFFFFFF)
+            struct.pack_into("<I", fat, (atom_pe_first_cluster + index) * 4, next_cluster)
 
     root_directory = bytearray(SECTOR_SIZE)
     root_directory[0:32] = make_directory_entry(
@@ -296,6 +309,10 @@ def main() -> None:
     if realloc_pe is not None:
         root_directory[352:384] = make_directory_entry(
             b"REALLOC EXE", 0x20, realloc_pe_first_cluster, len(realloc_pe)
+        )
+    if atom_pe is not None:
+        root_directory[384:416] = make_directory_entry(
+            b"ATOMTESTEXE", 0x20, atom_pe_first_cluster, len(atom_pe)
         )
 
     docs_directory = bytearray(SECTOR_SIZE)
@@ -390,6 +407,9 @@ def main() -> None:
         if realloc_pe is not None:
             image.seek((first_data_lba + realloc_pe_first_cluster - 2) * SECTOR_SIZE)
             image.write(realloc_pe)
+        if atom_pe is not None:
+            image.seek((first_data_lba + atom_pe_first_cluster - 2) * SECTOR_SIZE)
+            image.write(atom_pe)
         image.seek((first_data_lba + 3) * SECTOR_SIZE)
         image.write(docs_directory)
         image.seek((first_data_lba + 4) * SECTOR_SIZE)
@@ -422,6 +442,8 @@ def main() -> None:
         suffix += " and LOWBASE.EXE 0x400000 non-relocatable Win64 fixture"
     if realloc_pe is not None:
         suffix += " and REALLOC.EXE Win64 CRT realloc fixture"
+    if atom_pe is not None:
+        suffix += " and ATOMTEST.EXE Win64 local atom fixture"
     print(f"Created {image_path} with FAT32 read/write fixtures{suffix}.")
 
 

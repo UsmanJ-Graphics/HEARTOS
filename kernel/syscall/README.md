@@ -217,6 +217,23 @@ bytes across mapped pages via kernel physical aliases, and frees the old
 allocation only on success; on any error (foreign, interior, stale, invalid
 size, or allocation failure) it returns `0` and leaves the old allocation
 and contents intact.
+`ADD_ATOM` (`51`), `FIND_ATOM` (`52`), and `GET_ATOM_NAME` (`53`) manage a
+fixed-capacity per-process local string atom table (`Process::MAX_LOCAL_ATOMS` =
+32 entries, `Process::MAX_LOCAL_ATOM_NAME_LENGTH` = 255 bytes, atom IDs
+`0xC000..0xC01F`) cleared automatically when a process exits. `ADD_ATOM` and
+`FIND_ATOM` copy up to 255 non-NUL bytes from the user string in `RDI` via
+`copy_from_user` and perform ASCII case-insensitive matching while preserving the
+first-added casing; duplicate additions return the existing atom even when all
+32 slots are occupied, while new entries past 32 return `-12` (`ENOMEM`). `NULL`,
+empty, or >255-byte names return `-22` (`EINVAL`), unmapped strings return
+`-14` (`EFAULT`), and missing names in `FIND_ATOM` return `-2` (`ENOENT`).
+`GET_ATOM_NAME` copies up to `nSize - 1` characters plus NUL into the validated
+writable user buffer (`RSI`, byte length `nSize` in `RDX`) and returns the
+character count copied (`0` for `nSize == 1`), returning `-9` (`EBADF`) for
+invalid or foreign atom IDs, `-22` (`EINVAL`) for `nSize <= 0` or `NULL`
+buffers, and `-14` (`EFAULT`) for unwritable output spans without modifying
+user memory. Integer atoms (`MAKEINTATOM`), `DeleteAtom`, and global atom tables
+are unsupported.
 Unknown numbers return `-38` (`ENOSYS`). Eight unsupported user syscall numbers
 within one PIT second are additionally treated as a security probe: the kernel
 records a Heart security-breach event and enters PROTECT. The disposable QEMU

@@ -609,6 +609,239 @@ def build_realloc_suite(output_path: pathlib.Path) -> None:
     print(f"Created {output_path} ({len(output)} bytes).")
 
 
+def build_atom_suite(output_path: pathlib.Path) -> None:
+    """Build a deterministic 4096-byte PE32+ fixture testing local atom APIs."""
+    output = bytearray(0x1000)
+    pe = 0x80
+    optional = pe + 24
+    section_table = optional + 0xF0
+
+    output[:2] = b"MZ"
+    struct.pack_into("<I", output, 0x3C, pe)
+    struct.pack_into("<I", output, pe, 0x00004550)
+    struct.pack_into("<HHIIIHH", output, pe + 4,
+                     0x8664, 2, 0, 0, 0, 0xF0, 0x0022)
+    struct.pack_into("<H", output, optional, 0x20B)
+    output[optional + 2] = 14
+    struct.pack_into("<I", output, optional + 4, 0x800)
+    struct.pack_into("<I", output, optional + 16, 0x1000)
+    struct.pack_into("<I", output, optional + 20, 0x1000)
+    struct.pack_into("<Q", output, optional + 24, 0x140000000)
+    struct.pack_into("<II", output, optional + 32, 0x1000, 0x200)
+    struct.pack_into("<HH", output, optional + 40, 6, 0)
+    struct.pack_into("<HH", output, optional + 48, 6, 0)
+    struct.pack_into("<I", output, optional + 56, 0x3000)
+    struct.pack_into("<I", output, optional + 60, 0x200)
+    struct.pack_into("<H", output, optional + 68, 3)
+    struct.pack_into("<I", output, optional + 108, 16)
+    struct.pack_into("<II", output, optional + 112 + 8, 0x2000, 40)
+
+    def section(offset: int, name: bytes, virtual_size: int, rva: int,
+                raw_size: int, raw_offset: int, flags: int) -> None:
+        output[offset:offset + len(name)] = name
+        struct.pack_into("<IIII", output, offset + 8,
+                         virtual_size, rva, raw_size, raw_offset)
+        struct.pack_into("<I", output, offset + 36, flags)
+
+    section(section_table, b".text", 0x800, 0x1000, 0x800, 0x200, 0x60000020)
+    section(section_table + 40, b".idata", 0x600, 0x2000, 0x600, 0xA00, 0xC0000040)
+
+    code = bytearray()
+    iat_calls = {}
+    leas = []
+    fails = []
+
+    def emit(data: bytes) -> int:
+        at = len(code)
+        code.extend(data)
+        return at
+
+    def lea_rcx(label: str) -> None:
+        leas.append((emit(bytes((0x48, 0x8D, 0x0D, 0, 0, 0, 0))), label))
+
+    def lea_rdx(label: str) -> None:
+        leas.append((emit(bytes((0x48, 0x8D, 0x15, 0, 0, 0, 0))), label))
+
+    def call_import(name: str) -> None:
+        iat_calls.setdefault(name, []).append(
+            emit(bytes((0xFF, 0x15, 0, 0, 0, 0)))
+        )
+
+    def fail_jcc(opcode: int, code_val: int) -> None:
+        fails.append((emit(bytes((0x0F, opcode, 0, 0, 0, 0))), code_val))
+
+    # push rbx; sub rsp, 0x30
+    emit(bytes((0x53, 0x48, 0x83, 0xEC, 0x30)))
+    # SetLastError(0x11223344)
+    emit(bytes((0xB9, 0x44, 0x33, 0x22, 0x11)))
+    call_import("SetLastError")
+
+    # 1. AddAtomA("HeartAtom") -> >= 0xC000 and preserves LastError
+    lea_rcx("atom_mixed")
+    call_import("AddAtomA")
+    emit(bytes((0x3D, 0x00, 0xC0, 0x00, 0x00)))  # cmp eax, 0xC000
+    fail_jcc(0x82, 1)  # jb fail(1)
+    emit(bytes((0x89, 0xC3)))  # mov ebx, eax
+    call_import("GetLastError")
+    emit(bytes((0x3D, 0x44, 0x33, 0x22, 0x11)))
+    fail_jcc(0x85, 2)
+
+    # 2. Case-insensitive duplicate AddAtomA + FindAtomA return same atom ID
+    lea_rcx("atom_lower")
+    call_import("AddAtomA")
+    emit(bytes((0x39, 0xD8)))  # cmp eax, ebx
+    fail_jcc(0x85, 3)
+    lea_rcx("atom_upper")
+    call_import("FindAtomA")
+    emit(bytes((0x39, 0xD8)))
+    fail_jcc(0x85, 3)
+
+    # 3. GetAtomNameA(bx, out_buf, 32) -> 9, original "HeartAtom\0"
+    emit(bytes((0x89, 0xD9)))  # mov ecx, ebx
+    lea_rdx("out_buf")
+    emit(bytes((0x41, 0xB8, 32, 0, 0, 0)))  # mov r8d, 32
+    call_import("GetAtomNameA")
+    emit(bytes((0x83, 0xF8, 9)))
+    fail_jcc(0x85, 4)
+    lea_rdx("out_buf")
+    # Check first 8 bytes == "HeartAto" and byte[8..9] == "m\0"
+    emit(bytes((0x48, 0xB8)) + b"HeartAto")
+    emit(bytes((0x48, 0x39, 0x02)))  # cmp [rdx], rax
+    fail_jcc(0x85, 4)
+    emit(bytes((0x66, 0x81, 0x7A, 8)) + b"m\0")  # cmp word [rdx+8], 'm\0'
+    fail_jcc(0x85, 4)
+
+    # 4. Small buffer truncation: GetAtomNameA(bx, out_buf, 4) -> 3, "Hea\0"
+    emit(bytes((0x89, 0xD9)))
+    lea_rdx("out_buf")
+    emit(bytes((0x41, 0xB8, 4, 0, 0, 0)))
+    call_import("GetAtomNameA")
+    emit(bytes((0x83, 0xF8, 3)))
+    fail_jcc(0x85, 5)
+    lea_rdx("out_buf")
+    emit(bytes((0x81, 0x3A)) + b"Hea\0")  # cmp dword [rdx], "Hea\0"
+    fail_jcc(0x85, 5)
+
+    # 5. Missing atom sets ERROR_FILE_NOT_FOUND (2); empty/invalid set 87 / 6
+    lea_rcx("atom_missing")
+    call_import("FindAtomA")
+    emit(bytes((0x85, 0xC0)))
+    fail_jcc(0x85, 6)
+    call_import("GetLastError")
+    emit(bytes((0x83, 0xF8, 2)))
+    fail_jcc(0x85, 6)
+
+    lea_rcx("atom_empty")
+    call_import("AddAtomA")
+    emit(bytes((0x85, 0xC0)))
+    fail_jcc(0x85, 7)
+    call_import("GetLastError")
+    emit(bytes((0x83, 0xF8, 87)))
+    fail_jcc(0x85, 7)
+
+    emit(bytes((0xB9, 0x1F, 0xC0, 0x00, 0x00)))  # invalid unused atom 0xC01F
+    lea_rdx("out_buf")
+    emit(bytes((0x41, 0xB8, 16, 0, 0, 0)))
+    call_import("GetAtomNameA")
+    emit(bytes((0x85, 0xC0)))
+    fail_jcc(0x85, 7)
+    call_import("GetLastError")
+    emit(bytes((0x83, 0xF8, 6)))
+    fail_jcc(0x85, 7)
+
+    # Print success message and ExitProcess(0)
+    emit(bytes((0xB9, 0xF5, 0xFF, 0xFF, 0xFF)))
+    call_import("GetStdHandle")
+    msg = b"Win32 local atoms passed.\r\n"
+    emit(bytes((0x48, 0x89, 0xC1)))  # mov rcx, rax
+    lea_rdx("msg")
+    emit(bytes((0x41, 0xB8)) + struct.pack("<I", len(msg)))
+    emit(bytes((0x4C, 0x8D, 0x4C, 0x24, 0x28)))        # lea r9, [rsp+0x28]
+    emit(bytes((0x48, 0xC7, 0x44, 0x24, 0x20, 0, 0, 0, 0)))
+    call_import("WriteFile")
+    emit(bytes((0x31, 0xC9)))
+    call_import("ExitProcess")
+    emit(bytes((0x0F, 0x0B)))
+
+    fail_exit = len(code)
+    emit(bytes((0x89, 0xF9)))
+    call_import("ExitProcess")
+    emit(bytes((0x0F, 0x0B)))
+    for jcc_at, code_val in fails:
+        stub_at = len(code)
+        emit(bytes((0xBF, code_val & 0xFF, 0, 0, 0)))
+        jmp_at = emit(bytes((0xE9, 0, 0, 0, 0)))
+        struct.pack_into("<i", code, jcc_at + 2, stub_at - (jcc_at + 6))
+        struct.pack_into("<i", code, jmp_at + 1, fail_exit - (jmp_at + 5))
+
+    if len(code) > 0x800:
+        raise SystemExit(f"ATOMTEST.EXE .text exceeds 0x800 ({len(code)})")
+
+    names = ("ExitProcess", "GetStdHandle", "WriteFile", "GetLastError",
+             "SetLastError", "AddAtomA", "FindAtomA", "GetAtomNameA")
+    ilt_rva = 0x2040
+    iat_rva = 0x20A0
+    module_rva = 0x2100
+    name_cursor = 0x2120
+    name_rvas = {}
+    iat_rvas = {}
+    for index, name in enumerate(names):
+        iat_rvas[name] = iat_rva + index * 8
+        name_rvas[name] = name_cursor
+        name_cursor += 2 + len(name) + 1
+
+    extra_base_rva = (name_cursor + 7) & ~7
+    extra_cursor = extra_base_rva
+    extra_data = bytearray()
+    data_rvas = {}
+
+    def emit_idata(label: str, data: bytes) -> None:
+        nonlocal extra_cursor
+        data_rvas[label] = extra_cursor
+        extra_data.extend(data)
+        extra_cursor += len(data)
+
+    emit_idata("atom_mixed", b"HeartAtom\0")
+    emit_idata("atom_lower", b"heartatom\0")
+    emit_idata("atom_upper", b"HEARTATOM\0")
+    emit_idata("atom_missing", b"Missing\0")
+    emit_idata("atom_empty", b"\0")
+    emit_idata("msg", msg)
+    emit_idata("out_buf", b"\0" * 32)
+    if extra_cursor > 0x2600:
+        raise SystemExit("ATOMTEST.EXE .idata exceeds 0x600")
+
+    for lea, label in leas:
+        struct.pack_into("<i", code, lea + 3,
+                         data_rvas[label] - (0x1000 + lea + 7))
+    for name, insns in iat_calls.items():
+        for insn in insns:
+            struct.pack_into("<i", code, insn + 2,
+                             iat_rvas[name] - (0x1000 + insn + 6))
+
+    output[0x200:0x200 + len(code)] = code
+    idata_file = 0xA00
+    struct.pack_into("<IIIII", output, idata_file,
+                     ilt_rva, 0, 0, module_rva, iat_rva)
+    mod_off = idata_file + module_rva - 0x2000
+    mod_bytes = b"KERNELBASE.dll\0"
+    output[mod_off:mod_off + len(mod_bytes)] = mod_bytes
+    for index, name in enumerate(names):
+        struct.pack_into("<Q", output, idata_file + ilt_rva - 0x2000 + index * 8,
+                         name_rvas[name])
+        struct.pack_into("<Q", output, idata_file + iat_rva - 0x2000 + index * 8,
+                         name_rvas[name])
+    for name, name_rva in name_rvas.items():
+        off = idata_file + name_rva - 0x2000
+        struct.pack_into("<H", output, off, 0)
+        output[off + 2:off + 2 + len(name) + 1] = name.encode("ascii") + b"\0"
+    output[idata_file + extra_base_rva - 0x2000:
+           idata_file + extra_base_rva - 0x2000 + len(extra_data)] = extra_data
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_bytes(output)
+    print(f"Created {output_path} ({len(output)} bytes).")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", metavar="OUTPUT.EXE")
@@ -626,12 +859,18 @@ def main() -> None:
     parser.add_argument("--realloc-suite", action="store_true",
                         help="build a 4096-byte PE fixture exercising calloc "
                              "and realloc grow/shrink/null/zero/oom semantics")
+    parser.add_argument("--atom-suite", action="store_true",
+                        help="build a 4096-byte PE fixture exercising "
+                             "AddAtomA, FindAtomA, and GetAtomNameA")
     args = parser.parse_args()
     if args.error_suite:
         build_error_suite(pathlib.Path(args.output))
         return
     if args.realloc_suite:
         build_realloc_suite(pathlib.Path(args.output))
+        return
+    if args.atom_suite:
+        build_atom_suite(pathlib.Path(args.output))
         return
     expected_command_line = args.expect_command_line
     if expected_command_line is not None:

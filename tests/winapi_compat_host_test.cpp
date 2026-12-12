@@ -608,6 +608,71 @@ int main()
         }
     }
 
+    // Local atom imports (AddAtomA, FindAtomA, GetAtomNameA): resolve from
+    // KERNEL32/KERNELBASE/api-ms-win-core-* only, reject CRT DLLs, and keep
+    // stub code + tail error jumps strictly inside 0xB80..0xBFF.
+    {
+        Process::PE64::ImportModule kbase{};
+        Process::PE64::ImportModule apiset{};
+        Process::PE64::ImportModule ucrt{};
+        std::strcpy(kbase.name, "KERNELBASE.dll");
+        std::strcpy(apiset.name, "api-ms-win-core-atom-l1-1-0.dll");
+        std::strcpy(ucrt.name, "UCRTBASE.dll");
+        struct AtomCase { const char* name; uint32_t offset; };
+        const AtomCase cases[] = {
+            {"AddAtomA", Process::WinAPI::ADD_ATOM_A_OFFSET},
+            {"FindAtomA", Process::WinAPI::FIND_ATOM_A_OFFSET},
+            {"GetAtomNameA", Process::WinAPI::GET_ATOM_NAME_A_OFFSET},
+        };
+        for (const AtomCase& c : cases)
+        {
+            Process::PE64::Import imp{};
+            std::strcpy(imp.name, c.name);
+            uint64_t addr = 0;
+            Process::WinAPI::Error err{};
+            if (!Process::WinAPI::resolve_import(kbase, imp, 0x50000000ULL, &addr, &err) ||
+                addr != 0x50000000ULL + c.offset ||
+                !Process::WinAPI::resolve_import(apiset, imp, 0x50000000ULL, &addr, &err) ||
+                addr != 0x50000000ULL + c.offset ||
+                Process::WinAPI::resolve_import(ucrt, imp, 0x50000000ULL, &addr, &err) ||
+                err != Process::WinAPI::Error::UnsupportedImport)
+            {
+                std::fprintf(stderr, "FAIL: atom import resolution for %s\n", c.name);
+                return 1;
+            }
+        }
+        if (page[Process::WinAPI::ADD_ATOM_A_OFFSET] != 0x57 ||
+            page[Process::WinAPI::ADD_ATOM_A_OFFSET + 5] != 0x33 ||
+            !check_rel32_target(page, Process::WinAPI::ADD_ATOM_A_OFFSET + 16,
+                                5, 0xE9, tail_err_ret0) ||
+            page[Process::WinAPI::FIND_ATOM_A_OFFSET] != 0x57 ||
+            page[Process::WinAPI::FIND_ATOM_A_OFFSET + 5] != 0x34 ||
+            !check_rel32_target(page, Process::WinAPI::FIND_ATOM_A_OFFSET + 16,
+                                5, 0xE9, tail_err_ret0) ||
+            page[Process::WinAPI::GET_ATOM_NAME_A_OFFSET] != 0x57 ||
+            page[Process::WinAPI::GET_ATOM_NAME_A_OFFSET + 12] != 0x35 ||
+            !check_rel32_target(page, Process::WinAPI::GET_ATOM_NAME_A_OFFSET + 24,
+                                5, 0xE9, tail_err_ret0))
+        {
+            std::fputs("FAIL: atom stub bytes or tail-error jump offsets\n", stderr);
+            return 1;
+        }
+        // Verify ENOMEM (-12 -> 0xF4) -> 8 (ERROR_NOT_ENOUGH_MEMORY) entry is
+        // present inside set_last_error_from_errno table.
+        bool saw_enomem = false;
+        for (size_t i = 41; i < 63; i += 3)
+        {
+            const uint32_t off = Process::WinAPI::SET_LAST_ERROR_FROM_ERRNO_OFFSET + i;
+            if (page[off] == 0xF4 && page[off + 1] == 0x08 && page[off + 2] == 0x00)
+                saw_enomem = true;
+        }
+        if (!saw_enomem)
+        {
+            std::fputs("FAIL: missing ENOMEM mapping in errno table\n", stderr);
+            return 1;
+        }
+    }
+
     std::puts("PASS: bounded KERNEL32 console, process, memory, seek, and read-only file API stubs");
     std::puts("PASS: CRT calloc/realloc imports, overflow/zero/null/resize branches, and fixed stub bounds");
     std::puts("PASS: exact GetCommandLineA/W content, quoting, and length limits");
