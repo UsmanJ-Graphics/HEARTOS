@@ -158,6 +158,120 @@ namespace
         return false;
     }
 
+    constexpr size_t PE_IMPORT_ERROR_MAX = 160;
+
+    void append_literal(char* out, size_t capacity, size_t* length,
+                        const char* text, bool* truncated)
+    {
+        if (!out || !length || !text || capacity == 0)
+            return;
+        for (size_t i = 0; text[i] != '\0'; ++i)
+        {
+            if (*length + 1 >= capacity)
+            {
+                if (truncated)
+                    *truncated = true;
+                break;
+            }
+            out[(*length)++] = text[i];
+        }
+        out[*length] = '\0';
+    }
+
+    void append_sanitized_field(char* out, size_t capacity, size_t* length,
+                                const char* field, size_t field_size,
+                                bool* truncated)
+    {
+        if (!out || !length || capacity == 0)
+            return;
+        if (!field || field_size == 0 || field[0] == '\0')
+        {
+            append_literal(out, capacity, length, "<unknown>", truncated);
+            return;
+        }
+        bool saw_nul = false;
+        for (size_t i = 0; i < field_size; ++i)
+        {
+            const uint8_t byte = static_cast<uint8_t>(field[i]);
+            if (byte == 0)
+            {
+                saw_nul = true;
+                break;
+            }
+            if (*length + 1 >= capacity)
+            {
+                if (truncated)
+                    *truncated = true;
+                break;
+            }
+            const bool printable = byte >= 0x20 && byte <= 0x7E;
+            out[(*length)++] = printable ? static_cast<char>(byte) : '?';
+        }
+        if (!saw_nul && *length + 1 >= capacity && truncated)
+            *truncated = true;
+        out[*length] = '\0';
+    }
+
+    void append_u16_decimal(char* out, size_t capacity, size_t* length,
+                            uint16_t value, bool* truncated)
+    {
+        if (!out || !length || capacity == 0)
+            return;
+        char digits[5];
+        size_t count = 0;
+        uint16_t remaining = value;
+        do
+        {
+            digits[count++] = static_cast<char>('0' + (remaining % 10));
+            remaining = static_cast<uint16_t>(remaining / 10);
+        } while (remaining != 0);
+        while (count != 0)
+        {
+            if (*length + 1 >= capacity)
+            {
+                if (truncated)
+                    *truncated = true;
+                break;
+            }
+            out[(*length)++] = digits[--count];
+        }
+        out[*length] = '\0';
+    }
+
+    bool report_import_failure(const char* prefix,
+                               const Process::PE64::ImportModule& module,
+                               const Process::PE64::Import& import)
+    {
+        char message[PE_IMPORT_ERROR_MAX];
+        message[0] = '\0';
+        size_t length = 0;
+        bool truncated = false;
+        append_literal(message, sizeof(message), &length, prefix, &truncated);
+        append_sanitized_field(message, sizeof(message), &length,
+                               module.name, sizeof(module.name), &truncated);
+        if (import.by_ordinal)
+        {
+            append_literal(message, sizeof(message), &length, "#", &truncated);
+            append_u16_decimal(message, sizeof(message), &length,
+                               import.ordinal, &truncated);
+        }
+        else
+        {
+            append_literal(message, sizeof(message), &length, "!", &truncated);
+            append_sanitized_field(message, sizeof(message), &length,
+                                   import.name, sizeof(import.name),
+                                   &truncated);
+        }
+        if (truncated && sizeof(message) >= 4)
+        {
+            message[sizeof(message) - 4] = '.';
+            message[sizeof(message) - 3] = '.';
+            message[sizeof(message) - 2] = '.';
+        }
+        message[sizeof(message) - 1] = '\0';
+        return launch_error(message);
+    }
+
     void copy_to_physical(uint64_t destination, const uint8_t* source,
                           size_t length)
     {
@@ -278,14 +392,19 @@ namespace
         for (size_t i = 0; i < pe_plan.import_count; ++i)
         {
             const Process::PE64::Import& import = pe_plan.imports[i];
-            if (import.module_index >= pe_plan.import_module_count ||
-                !iat_writable(import.iat_rva))
-                return false;
+            if (import.module_index >= pe_plan.import_module_count)
+                return launch_error(
+                    "PE launcher rejected an invalid import module index.");
+            const Process::PE64::ImportModule& module =
+                pe_plan.import_modules[import.module_index];
+            if (!iat_writable(import.iat_rva))
+                return report_import_failure(
+                    "PE non-writable import IAT: ", module, import);
             uint64_t ignored = 0;
             if (!Process::WinAPI::resolve_import(
-                    pe_plan.import_modules[import.module_index], import,
-                    stub_base, &ignored))
-                return false;
+                    module, import, stub_base, &ignored))
+                return report_import_failure(
+                    "PE unsupported import: ", module, import);
         }
         return true;
     }
@@ -547,8 +666,14 @@ namespace PE64
             Process::PE64::make_paged_file_view(
                 pe_file_page_ptrs, pe_file_page_count,
                 Memory::Virtual::PAGE_SIZE, file_size);
-        if (!inspect(file_view, &pe_plan))
+        Process::PE64::Error inspect_error = Process::PE64::Error::None;
+        if (!inspect(file_view, &pe_plan, &inspect_error))
+        {
+            if (inspect_error == Process::PE64::Error::TooManyImports)
+                return launch_error(
+                    "PE image exceeds the 256-import or 8-DLL loader limit.");
             return launch_error("PE launcher rejected the PE32+ image.");
+        }
 
         Memory::Virtual::AddressSpace address_space{};
         if (!Memory::Virtual::create_address_space(&address_space))
@@ -563,11 +688,15 @@ namespace PE64
         if (!choose_image_layout(&address_space, pe_plan, &image_base,
                                  &image_end, &stub_base,
                                  &command_line_page_base, &stack_base,
-                                 &stack_top) ||
-            !preflight_imports(stub_base))
+                                 &stack_top))
         {
             release_image(&address_space, 0);
-            return launch_error("PE image has no free supported layout or imports.");
+            return launch_error("PE image has no free supported layout.");
+        }
+        if (!preflight_imports(stub_base))
+        {
+            release_image(&address_space, 0);
+            return false;
         }
 
         size_t owned_count = 0;
@@ -654,16 +783,28 @@ namespace PE64
         for (size_t i = 0; i < pe_plan.import_count; ++i)
         {
             const Import& import = pe_plan.imports[i];
-            uint64_t import_address = 0;
-            if (!WinAPI::resolve_import(
-                    pe_plan.import_modules[import.module_index], import,
-                    stub_base, &import_address) ||
-                !copy_to_child(&address_space,
-                    image_base + import.iat_rva, &import_address,
-                    sizeof(import_address)))
+            if (import.module_index >= pe_plan.import_module_count)
             {
                 release_image(&address_space, owned_count);
-                return launch_error("PE launcher could not bind a KERNEL32 import.");
+                return launch_error(
+                    "PE launcher rejected an invalid import module index.");
+            }
+            const ImportModule& module =
+                pe_plan.import_modules[import.module_index];
+            uint64_t import_address = 0;
+            if (!WinAPI::resolve_import(module, import, stub_base,
+                                        &import_address))
+            {
+                release_image(&address_space, owned_count);
+                return report_import_failure(
+                    "PE unsupported import: ", module, import);
+            }
+            if (!copy_to_child(&address_space, image_base + import.iat_rva,
+                               &import_address, sizeof(import_address)))
+            {
+                release_image(&address_space, owned_count);
+                return report_import_failure(
+                    "PE failed to bind import: ", module, import);
             }
         }
 

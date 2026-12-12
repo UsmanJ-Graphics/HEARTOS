@@ -270,7 +270,11 @@ and cleanup. Raising `PE64::MAX_IMPORTS` from `64` to `256` (with `Error::TooMan
 and overlapping `iat_rva` rejection in `parse_imports`) adds `~16.5 KiB` only to the
 static `.bss` `ImagePlan` in `pe_loader.cpp` while keeping all fixed WinAPI stub
 offsets inside one shared `4096`-byte stub page (tested on `64`, `65`, `145`,
-`256`, `257`, duplicate, and malformed import fixtures, plus stub-page bounds);
+`256`, `257`, duplicate, and malformed import fixtures, plus stub-page bounds), and
+`pe_loader.cpp` now separates layout selection from import preflight so unresolved
+or non-writable imports report a bounded sanitized `<DLL>!<func>` or
+`<DLL>#<ordinal>` message (and `TooManyImports` reports the 256-import/8-DLL limit)
+through `launch_error` while keeping unsupported imports fail-closed;
 unsupported imports among `baap programming.exe`'s `145` imports, missing DLL
 loading, and missing runtime features still prevent running `baap programming.exe`
 and general Windows applications; these CRT stubs remain single-CPU and await QEMU runs on Linux.

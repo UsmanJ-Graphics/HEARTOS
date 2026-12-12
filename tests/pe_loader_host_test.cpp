@@ -25,6 +25,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace
@@ -189,7 +190,10 @@ namespace
     std::vector<uint8_t> g_imports_145_pe;
     std::vector<uint8_t> g_imports_256_pe;
     std::vector<uint8_t> g_imports_257_pe;
+    std::vector<uint8_t> g_diag_pe;
     size_t g_ioerr_chunks = 0;
+    std::string g_last_launch_error;
+    size_t g_launch_error_count = 0;
 
     std::vector<uint8_t> build_many_imports_pe(size_t total_imports,
                                                uint64_t preferred_base)
@@ -485,6 +489,8 @@ namespace
             src = &g_imports_256_pe;
         else if (std::strcmp(path, "/IMPORTS257.EXE") == 0)
             src = &g_imports_257_pe;
+        else if (std::strcmp(path, "/DIAG.EXE") == 0)
+            src = &g_diag_pe;
         else if (std::strcmp(path, "/TOOBIG.EXE") == 0)
         {
             if (max_bytes < 4 * 1024 * 1024 + 512)
@@ -531,7 +537,13 @@ namespace
 
 namespace Log
 {
-    void error(const char* message) { (void)message; }
+    void error(const char* message)
+    {
+        CHECK(message != nullptr);
+        if (message)
+            g_last_launch_error = message;
+        ++g_launch_error_count;
+    }
 }
 
 namespace Process
@@ -884,8 +896,222 @@ int main()
         CHECK(avail() == free_imp);
 
         g_child = {};
+        g_last_launch_error.clear();
+        g_launch_error_count = 0;
         CHECK(!Process::PE64::launch("/IMPORTS257.EXE", "", &exit_code));
+        CHECK(g_last_launch_error ==
+              "PE image exceeds the 256-import or 8-DLL loader limit.");
         CHECK(avail() == free_imp);
+    }
+
+    // 14. Import diagnostic reporting and fail-closed checks:
+    // missing named import, missing ordinal import, max-length & overlong
+    // names, malformed control/non-ASCII/empty names, non-writable IAT, and
+    // zero error logs on supported imports.
+    {
+        auto build_diag_pe = [](const char* dll_name, const char* func_name,
+                                uint16_t ordinal, bool by_ordinal,
+                                bool writable_iat, bool prepend_exit_process) {
+            std::vector<uint8_t> img(0x800, 0);
+            auto w16 = [&](size_t off, uint16_t v) {
+                img[off] = static_cast<uint8_t>(v);
+                img[off + 1] = static_cast<uint8_t>(v >> 8);
+            };
+            auto w32 = [&](size_t off, uint32_t v) {
+                for (size_t b = 0; b < 4; ++b)
+                    img[off + b] = static_cast<uint8_t>(v >> (b * 8));
+            };
+            auto w64 = [&](size_t off, uint64_t v) {
+                w32(off, static_cast<uint32_t>(v));
+                w32(off + 4, static_cast<uint32_t>(v >> 32));
+            };
+            const size_t pe_off = 0x80;
+            const size_t opt = pe_off + 24;
+            const size_t sec = opt + 0xF0;
+            img[0] = 'M'; img[1] = 'Z';
+            w32(0x3C, pe_off);
+            w32(pe_off, 0x00004550);
+            w16(pe_off + 4, 0x8664);
+            w16(pe_off + 6, 2);
+            w16(pe_off + 20, 0xF0);
+            w16(pe_off + 22, 0x0002);
+            w16(opt, 0x20B);
+            w32(opt + 16, 0x1000);
+            w64(opt + 24, 0x140000000ULL);
+            w32(opt + 32, 0x1000);
+            w32(opt + 36, 0x200);
+            w32(opt + 56, 0x3000);
+            w32(opt + 60, 0x200);
+            w32(opt + 108, 16);
+            w32(opt + 112 + 8, 0x2100);
+            w32(opt + 112 + 12, prepend_exit_process ? 60 : 40);
+            // .text (RX)
+            w32(sec + 8, 0x1000);
+            w32(sec + 12, 0x1000);
+            w32(sec + 16, 0x200);
+            w32(sec + 20, 0x200);
+            w32(sec + 36, 0x60000020);
+            img[0x200] = 0xC3;
+            // .data (RW or RO)
+            w32(sec + 40 + 8, 0x1000);
+            w32(sec + 40 + 12, 0x2000);
+            w32(sec + 40 + 16, 0x400);
+            w32(sec + 40 + 20, 0x400);
+            w32(sec + 40 + 36, writable_iat ? 0xC0000040U : 0x40000040U);
+
+            size_t desc_off = 0x500;
+            size_t name_cursor = 0x580; // RVA = 0x2180
+            auto put_cstr = [&](const char* s, size_t len) -> uint32_t {
+                const uint32_t rva = static_cast<uint32_t>(0x2000 + (name_cursor - 0x400));
+                std::memcpy(&img[name_cursor], s, len);
+                img[name_cursor + len] = '\0';
+                name_cursor += len + 1;
+                return rva;
+            };
+
+            if (prepend_exit_process)
+            {
+                const uint32_t k32_rva = put_cstr("KERNEL32.dll", 12);
+                w16(name_cursor, 0);
+                const uint32_t hn_rva = static_cast<uint32_t>(0x2000 + (name_cursor - 0x400));
+                name_cursor += 2;
+                std::memcpy(&img[name_cursor], "ExitProcess", 12);
+                name_cursor += 12;
+                w64(0x420, hn_rva);
+                w64(0x450, hn_rva);
+                w32(desc_off, 0x2020);
+                w32(desc_off + 12, k32_rva);
+                w32(desc_off + 16, 0x2050);
+                desc_off += 20;
+            }
+
+            const size_t dll_len = std::strlen(dll_name);
+            const uint32_t dll_rva = put_cstr(dll_name, dll_len);
+            uint64_t thunk_val = 0;
+            if (by_ordinal)
+            {
+                thunk_val = (1ULL << 63) | ordinal;
+            }
+            else
+            {
+                const uint32_t hn_rva =
+                    static_cast<uint32_t>(0x2000 + (name_cursor - 0x400));
+                w16(name_cursor, 0);
+                name_cursor += 2;
+                const size_t fn_len = std::strlen(func_name);
+                std::memcpy(&img[name_cursor], func_name, fn_len + 1);
+                thunk_val = hn_rva;
+            }
+            w64(0x430, thunk_val);
+            w64(0x460, thunk_val);
+            w32(desc_off, 0x2030);
+            w32(desc_off + 12, dll_rva);
+            w32(desc_off + 16, 0x2060);
+            return img;
+        };
+
+        const uint64_t free_diag = avail();
+
+        // Missing named import in supported DLL (after a valid ExitProcess).
+        g_child = {};
+        g_diag_pe = build_diag_pe("KERNEL32.dll", "CreateFileW", 0, false, true, true);
+        g_last_launch_error.clear();
+        g_launch_error_count = 0;
+        CHECK(!Process::PE64::launch("/DIAG.EXE", "", &exit_code));
+        CHECK(!g_child.active);
+        CHECK(g_launch_error_count == 1);
+        CHECK(g_last_launch_error == "PE unsupported import: KERNEL32.dll!CreateFileW");
+        CHECK(avail() == free_diag);
+
+        // Missing named import in unsupported DLL.
+        g_diag_pe = build_diag_pe("USER32.dll", "MessageBoxA", 0, false, true, false);
+        g_last_launch_error.clear();
+        g_launch_error_count = 0;
+        CHECK(!Process::PE64::launch("/DIAG.EXE", "", &exit_code));
+        CHECK(g_launch_error_count == 1);
+        CHECK(g_last_launch_error == "PE unsupported import: USER32.dll!MessageBoxA");
+        CHECK(avail() == free_diag);
+
+        // Missing ordinal import (both supported DLL and unknown DLL).
+        g_diag_pe = build_diag_pe("KERNEL32.dll", "", 42, true, true, false);
+        g_last_launch_error.clear();
+        CHECK(!Process::PE64::launch("/DIAG.EXE", "", &exit_code));
+        CHECK(g_last_launch_error == "PE unsupported import: KERNEL32.dll#42");
+        CHECK(avail() == free_diag);
+
+        g_diag_pe = build_diag_pe("WS2_32.dll", "", 65535, true, true, false);
+        g_last_launch_error.clear();
+        CHECK(!Process::PE64::launch("/DIAG.EXE", "", &exit_code));
+        CHECK(g_last_launch_error == "PE unsupported import: WS2_32.dll#65535");
+        CHECK(avail() == free_diag);
+
+        // Max-length valid PE import names (31-char DLL + 63-char function) stay
+        // strictly bounded and report exact full identifiers without overflow.
+        const std::string max_dll(31, 'D');
+        const std::string max_fn(63, 'F');
+        g_diag_pe = build_diag_pe(max_dll.c_str(), max_fn.c_str(), 0, false, true, false);
+        g_last_launch_error.clear();
+        CHECK(!Process::PE64::launch("/DIAG.EXE", "", &exit_code));
+        CHECK(g_last_launch_error ==
+              ("PE unsupported import: " + max_dll + "!" + max_fn));
+        CHECK(g_last_launch_error.size() < 160);
+        CHECK(avail() == free_diag);
+
+        // Overlong DLL (>= 32) and overlong function (>= 64) names fail closed cleanly.
+        const std::string overlong_dll = "api-ms-win-crt-environment-l1-1-0.dll";
+        g_diag_pe = build_diag_pe(overlong_dll.c_str(), "malloc", 0, false, true, false);
+        g_last_launch_error.clear();
+        CHECK(!Process::PE64::launch("/DIAG.EXE", "", &exit_code));
+        CHECK(g_last_launch_error == "PE launcher rejected the PE32+ image.");
+        CHECK(avail() == free_diag);
+
+        const std::string overlong_fn(70, 'X');
+        g_diag_pe = build_diag_pe("KERNEL32.dll", overlong_fn.c_str(), 0, false, true, false);
+        g_last_launch_error.clear();
+        CHECK(!Process::PE64::launch("/DIAG.EXE", "", &exit_code));
+        CHECK(g_last_launch_error == "PE launcher rejected the PE32+ image.");
+        CHECK(avail() == free_diag);
+
+        // Malformed control/non-ASCII bytes in DLL or function name are sanitized
+        // to '?' with zero log injection, and empty names fail closed.
+        const char bad_dll[] = {'B', 'A', 'D', '\n', '\x1B', char(0x80), '.', 'd', 'l', 'l', '\0'};
+        const char bad_fn[] = {'B', 'a', 'd', '\r', 'F', 'u', 'n', 'c', char(0x7F), '\0'};
+        g_diag_pe = build_diag_pe(bad_dll, bad_fn, 0, false, true, false);
+        g_last_launch_error.clear();
+        CHECK(!Process::PE64::launch("/DIAG.EXE", "", &exit_code));
+        CHECK(g_last_launch_error == "PE unsupported import: BAD???.dll!Bad?Func?");
+        CHECK(avail() == free_diag);
+
+        g_diag_pe = build_diag_pe("KERNEL32.dll", "", 0, false, true, false);
+        g_last_launch_error.clear();
+        CHECK(!Process::PE64::launch("/DIAG.EXE", "", &exit_code));
+        CHECK(!g_last_launch_error.empty());
+        CHECK(avail() == free_diag);
+
+        // Non-writable IAT on an otherwise supported import fails cleanly.
+        g_diag_pe = build_diag_pe("KERNEL32.dll", "ExitProcess", 0, false, false, false);
+        g_last_launch_error.clear();
+        CHECK(!Process::PE64::launch("/DIAG.EXE", "", &exit_code));
+        CHECK(g_last_launch_error ==
+              "PE non-writable import IAT: KERNEL32.dll!ExitProcess");
+        CHECK(avail() == free_diag);
+
+        // Supported imports keep successful launch behavior and zero error logs.
+        g_child = {};
+        g_child.pre_launch_free = free_diag;
+        g_child.image_pages = 3;
+        g_child.min_used_pages = 9;
+        g_child.max_used_pages = 20;
+        g_child.extra_iat_rva = 0x2090;
+        g_child.extra_stub_offset = Process::WinAPI::CRT_REALLOC_OFFSET;
+        g_last_launch_error.clear();
+        g_launch_error_count = 0;
+        CHECK(Process::PE64::launch("/CRT_REALLOC.EXE", "", &exit_code));
+        CHECK(exit_code == 77);
+        CHECK(g_child.verified_child);
+        CHECK(g_launch_error_count == 0);
+        CHECK(g_last_launch_error.empty());
+        CHECK(avail() == free_diag);
     }
 
     (void)kt;

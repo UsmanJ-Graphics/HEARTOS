@@ -112,7 +112,10 @@ allocations: each resolved import patches an 8-byte IAT slot inside the PE
 image's own writable section while sharing one fixed 4 KiB WinAPI stub page
 (`WinAPI::STUB_PAGE_SIZE`, stub offsets `0x100`..`0xFA0`), and `parse_imports`
 rejects malformed tables including empty thunk arrays and overlapping IAT RVAs
-while returning `Error::TooManyImports` above 256 imports or 8 modules. Non-relocatable images
+while returning `Error::TooManyImports` above 256 imports or 8 modules; during
+launch preflight and IAT binding, `pe_loader.cpp` fails closed on unresolved or
+non-writable imports and emits a bounded, printable-ASCII diagnostic (`<DLL>!<func>`
+or `<DLL>#<ordinal>`) through `launch_error`. Non-relocatable images
 (such as `0x400000` binaries without valid `.reloc` DIR64 fixups) run only at
 their preferred base when safe and free; relocatable images try at most 64
 64 KiB-aligned candidates inside the safe low window before falling back to
