@@ -683,6 +683,8 @@ int main()
             {"SetEvent", Process::WinAPI::SET_EVENT_OFFSET},
             {"ResetEvent", Process::WinAPI::RESET_EVENT_OFFSET},
             {"WaitForSingleObject", Process::WinAPI::WAIT_FOR_SINGLE_OBJECT_OFFSET},
+            {"WaitForMultipleObjects",
+             Process::WinAPI::WAIT_FOR_MULTIPLE_OBJECTS_OFFSET},
             {"CreateMutexA", Process::WinAPI::CREATE_MUTEX_A_OFFSET},
             {"ReleaseMutex", Process::WinAPI::RELEASE_MUTEX_OFFSET},
             {"CreateSemaphoreA", Process::WinAPI::CREATE_SEMAPHORE_A_OFFSET},
@@ -701,19 +703,6 @@ int main()
                 return 1;
             }
         }
-        Process::PE64::Import unsupported{};
-        std::strcpy(unsupported.name, "WaitForMultipleObjects");
-        uint64_t unsupported_addr = 0;
-        Process::WinAPI::Error unsupported_error{};
-        if (Process::WinAPI::resolve_import(kbase, unsupported,
-                                            0x50000000ULL,
-                                            &unsupported_addr,
-                                            &unsupported_error) ||
-            unsupported_error != Process::WinAPI::Error::UnsupportedImport)
-        {
-            std::fputs("FAIL: unrelated synchronization API was accepted\n", stderr);
-            return 1;
-        }
         if (page[Process::WinAPI::CREATE_EVENT_A_OFFSET + 5] != 0x75 ||
             page[Process::WinAPI::CREATE_EVENT_A_OFFSET + 6] != 0x18 ||
             page[Process::WinAPI::CREATE_EVENT_A_OFFSET + 10] != 0x75 ||
@@ -721,6 +710,9 @@ int main()
             page[Process::WinAPI::SET_EVENT_OFFSET + 5] != 0x37 ||
             page[Process::WinAPI::RESET_EVENT_OFFSET + 5] != 0x38 ||
             page[Process::WinAPI::WAIT_FOR_SINGLE_OBJECT_OFFSET + 8] != 0x39 ||
+            page[Process::WinAPI::WAIT_FOR_MULTIPLE_OBJECTS_OFFSET + 15] != 0x3E ||
+            page[Process::WinAPI::WAIT_FOR_MULTIPLE_OBJECTS_OFFSET + 17] != 0xCD ||
+            page[Process::WinAPI::WAIT_FOR_MULTIPLE_OBJECTS_OFFSET + 18] != 0x80 ||
             page[Process::WinAPI::CREATE_MUTEX_A_OFFSET] != 0x57 ||
             page[Process::WinAPI::CREATE_MUTEX_A_OFFSET + 16] != 0x3A ||
             page[Process::WinAPI::RELEASE_MUTEX_OFFSET + 5] != 0x3B ||
@@ -738,6 +730,9 @@ int main()
             !check_rel32_target(page,
                 Process::WinAPI::WAIT_FOR_SINGLE_OBJECT_OFFSET + 20, 5, 0xE9,
                 tail_err_ret_dword_m1) ||
+            !check_rel32_target(page,
+                Process::WinAPI::WAIT_FOR_MULTIPLE_OBJECTS_OFFSET + 28,
+                5, 0xE9, tail_err_ret_dword_m1) ||
             !check_rel8_target(page,
                 Process::WinAPI::CREATE_MUTEX_A_OFFSET + 5, 0x75,
                 Process::WinAPI::CREATE_MUTEX_A_OFFSET + 33) ||
@@ -774,7 +769,8 @@ int main()
         }
     }
 
-    std::puts("PASS: bounded KERNEL32 console, process, memory, seek, file, and event API stubs");
+    std::puts("PASS: bounded KERNEL32 console, process, memory, seek, file, "
+              "event, and multiple-wait API stubs");
     std::puts("PASS: CRT calloc/realloc imports, overflow/zero/null/resize branches, and fixed stub bounds");
     std::puts("PASS: exact GetCommandLineA/W content, quoting, and length limits");
     return 0;

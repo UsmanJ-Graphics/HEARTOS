@@ -44,6 +44,7 @@ int main(int argc, char** argv)
         "\"GetCommandLineA\":%u,\"GetCommandLineW\":%u,"
         "\"AddAtomA\":%u,\"FindAtomA\":%u,\"GetAtomNameA\":%u,"
         "\"CreateEventA\":%u,\"SetEvent\":%u,\"ResetEvent\":%u,\"WaitForSingleObject\":%u,"
+        "\"WaitForMultipleObjects\":%u,"
         "\"CreateMutexA\":%u,\"ReleaseMutex\":%u,\"CreateSemaphoreA\":%u,\"ReleaseSemaphore\":%u,"
         "\"ReturnToExit\":%u,\"StubPageSize\":%u}\n",
         (unsigned)EXIT_PROCESS_OFFSET, (unsigned)GET_STD_HANDLE_OFFSET, (unsigned)WRITE_FILE_OFFSET,
@@ -85,6 +86,7 @@ int main(int argc, char** argv)
         (unsigned)SET_EVENT_OFFSET,
         (unsigned)RESET_EVENT_OFFSET,
         (unsigned)WAIT_FOR_SINGLE_OBJECT_OFFSET,
+        (unsigned)WAIT_FOR_MULTIPLE_OBJECTS_OFFSET,
         (unsigned)CREATE_MUTEX_A_OFFSET,
         (unsigned)RELEASE_MUTEX_OFFSET,
         (unsigned)CREATE_SEMAPHORE_A_OFFSET,

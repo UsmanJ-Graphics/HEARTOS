@@ -2307,8 +2307,11 @@ namespace Process
         return 0;
     }
 
-    int32_t try_wait_synchronization_object(uint32_t handle)
+    int32_t try_wait_synchronization_objects(const uint32_t* handles,
+                                             size_t count, bool wait_all)
     {
+        if (!handles || count == 0 || count > MAX_PROCESS_EVENTS)
+            return EINVAL_VALUE;
         if (!process_table_initialized)
             return ESRCH_VALUE;
         const uint64_t interrupt_flags = save_and_disable_interrupts();
@@ -2319,65 +2322,115 @@ namespace Process
             restore_interrupts(interrupt_flags);
             return ESRCH_VALUE;
         }
-        ProcessSyncObject* const object = lookup_process_object(process, handle);
-        if (!object)
+
+        ProcessSyncObject* objects[MAX_PROCESS_EVENTS]{};
+        for (size_t index = 0; index < count; ++index)
         {
-            restore_interrupts(interrupt_flags);
-            return EBADF_VALUE;
-        }
-        if (object->type == SyncObjectType::Event)
-        {
-            if (!object->signaled)
+            for (size_t previous = 0; previous < index; ++previous)
             {
-                restore_interrupts(interrupt_flags);
-                return EVENT_WAIT_TIMEOUT;
-            }
-            if (!object->manual_reset)
-                object->signaled = false;
-            restore_interrupts(interrupt_flags);
-            return EVENT_WAIT_OBJECT_0;
-        }
-        if (object->type == SyncObjectType::Mutex)
-        {
-            const uint64_t thread_id = Scheduler::current_thread_id();
-            if (object->owner_thread_id == 0)
-            {
-                object->owner_thread_id = thread_id;
-                object->recursion_count = 1;
-                object->signaled = false;
-            }
-            else if (object->owner_thread_id == thread_id)
-            {
-                if (object->recursion_count == UINT32_MAX)
+                if (handles[index] == handles[previous])
                 {
                     restore_interrupts(interrupt_flags);
                     return EINVAL_VALUE;
                 }
-                ++object->recursion_count;
             }
-            else
+            objects[index] = lookup_process_object(process, handles[index]);
+            if (!objects[index])
             {
                 restore_interrupts(interrupt_flags);
-                return EVENT_WAIT_TIMEOUT;
+                return EBADF_VALUE;
             }
-            restore_interrupts(interrupt_flags);
-            return EVENT_WAIT_OBJECT_0;
         }
-        if (object->type == SyncObjectType::Semaphore)
+
+        const uint64_t thread_id = Scheduler::current_thread_id();
+        const auto ready = [thread_id](const ProcessSyncObject* object)
         {
-            if (object->count == 0)
+            switch (object->type)
             {
-                object->signaled = false;
-                restore_interrupts(interrupt_flags);
-                return EVENT_WAIT_TIMEOUT;
+            case SyncObjectType::Event:
+                return object->signaled;
+            case SyncObjectType::Mutex:
+                return object->owner_thread_id == 0 ||
+                       object->owner_thread_id == thread_id;
+            case SyncObjectType::Semaphore:
+                return object->count != 0;
+            default:
+                return false;
             }
-            --object->count;
-            object->signaled = object->count != 0;
+        };
+        const auto acquire = [thread_id](ProcessSyncObject* object)
+        {
+            if (object->type == SyncObjectType::Event)
+            {
+                if (!object->manual_reset)
+                    object->signaled = false;
+            }
+            else if (object->type == SyncObjectType::Mutex)
+            {
+                if (object->owner_thread_id == 0)
+                {
+                    object->owner_thread_id = thread_id;
+                    object->recursion_count = 1;
+                }
+                else
+                {
+                    ++object->recursion_count;
+                }
+                object->signaled = false;
+            }
+            else if (object->type == SyncObjectType::Semaphore)
+            {
+                --object->count;
+                object->signaled = object->count != 0;
+            }
+        };
+
+        if (wait_all)
+        {
+            for (size_t index = 0; index < count; ++index)
+            {
+                if (!ready(objects[index]))
+                {
+                    restore_interrupts(interrupt_flags);
+                    return EVENT_WAIT_TIMEOUT;
+                }
+                if (objects[index]->type == SyncObjectType::Mutex &&
+                    objects[index]->owner_thread_id == thread_id &&
+                    objects[index]->recursion_count == UINT32_MAX)
+                {
+                    restore_interrupts(interrupt_flags);
+                    return EINVAL_VALUE;
+                }
+            }
+            for (size_t index = 0; index < count; ++index)
+                acquire(objects[index]);
             restore_interrupts(interrupt_flags);
             return EVENT_WAIT_OBJECT_0;
         }
+
+        for (size_t index = 0; index < count; ++index)
+        {
+            if (!ready(objects[index]))
+                continue;
+            if (objects[index]->type == SyncObjectType::Mutex &&
+                objects[index]->owner_thread_id == thread_id &&
+                objects[index]->recursion_count == UINT32_MAX)
+            {
+                restore_interrupts(interrupt_flags);
+                return EINVAL_VALUE;
+            }
+            acquire(objects[index]);
+            restore_interrupts(interrupt_flags);
+            return EVENT_WAIT_OBJECT_0 + static_cast<int32_t>(index);
+        }
+
         restore_interrupts(interrupt_flags);
-        return EBADF_VALUE;
+        return EVENT_WAIT_TIMEOUT;
+    }
+
+    int32_t try_wait_synchronization_object(uint32_t handle)
+    {
+        return try_wait_synchronization_objects(&handle, 1, false);
     }
 
     int32_t try_wait_local_event(uint32_t handle)

@@ -186,12 +186,13 @@ zero, and errors use negative errno-style results.
 Local event syscalls are `CREATE_EVENT` (54; manual-reset and initial-state
 booleans in `RDI`/`RSI`), `SET_EVENT` (55), `RESET_EVENT` (56), and
 `WAIT_SINGLE_OBJECT` (57; handle and timeout milliseconds in `RDI`/`RSI`).
-They operate on the current process's bounded event table. Handles `0x100` to
-`0x10F` are reserved for events; file descriptors retain their existing low
-values. Wait returns `0` when signaled, `258` on timeout, or a negative errno
-for invalid handles. `0xFFFFFFFF` waits indefinitely. This API currently has
-no user-thread wait queue or cross-process sharing; an infinite wait on an
-unsignaled event can therefore block its caller indefinitely.
+They operate on the current process's bounded synchronization-object table.
+Handles `0x100` to `0x10F` are private object handles; file descriptors retain
+their existing low values. Wait returns `0` when signaled, `258` on timeout,
+or a negative errno for invalid handles. `0xFFFFFFFF` waits indefinitely. This
+API currently has no user-thread wait queue or cross-process sharing. An
+infinite wait on an unsignaled object can therefore block its caller
+indefinitely.
 The event table is also used for unnamed local mutexes and semaphores:
 `CREATE_MUTEX` (58), `RELEASE_MUTEX` (59), `CREATE_SEMAPHORE` (60), and
 `RELEASE_SEMAPHORE` (61). `WAIT_SINGLE_OBJECT` (57) dispatches by explicit
@@ -199,6 +200,19 @@ object type. Mutex ownership is tied to the scheduler thread ID and recursion
 is thread-local; semaphores enforce initial/max counts and bounded increments.
 Abandoned-mutex recovery, cross-process handles, and user-mode thread creation
 are not implemented.
+`WAIT_MULTIPLE_OBJECTS` (62) takes `nCount` in `RDI`, a pointer to `nCount`
+64-bit handles in `RSI`, `bWaitAll` in `RDX`, and timeout milliseconds in
+`RBX`. The count must be 1–16; the kernel safely copies the full array and
+rejects invalid handles and duplicates before modifying any object. Wait-any
+returns the lowest ready array index and consumes only that object. Wait-all
+returns `0` only after every object is ready and all state changes can be
+committed atomically; an unsuccessful attempt consumes nothing. Success
+returns `WAIT_OBJECT_0 + index` for wait-any or `WAIT_OBJECT_0` for wait-all;
+timeout returns `258`, and negative errno results are translated by the Win64
+stub to `WAIT_FAILED` with last-error set. Zero, finite, and `INFINITE` waits
+use the same 100 Hz PIT timeout behavior as `WAIT_SINGLE_OBJECT`. Duplicate
+handles fail with `EINVAL`; abandoned mutexes, user-mode thread creation, and
+cross-process handle sharing remain unsupported.
 `GET_PATH_KIND` (number `41`) takes a bounded NUL-terminated absolute VFS path
 in `RDI` and returns `1` for an existing file or `2` for an existing
 directory. Missing or invalid paths return a negative errno-style result.

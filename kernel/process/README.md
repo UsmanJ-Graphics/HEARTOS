@@ -266,10 +266,10 @@ deterministic 4096-byte `ATOMTEST.EXE` fixture (`make ATOMTEST.EXE` /
 these local atom semantics and the event/mutex/semaphore behaviors below
 without claiming broader Win32 compatibility. The fixture checks unnamed
 mutex validation, initially-owned recursive acquire/release, semaphore initial
-and maximum counts, wait consumption/timeouts, previous-count output, and
-over-release rejection, then prints
-`Win32 local atoms/events/mutexes/semaphores passed.` Host and Unicorn success
-does not verify execution in QEMU; the QEMU run remains pending.
+and maximum counts, wait consumption/timeouts, previous-count output,
+over-release rejection, and one-object `WaitForMultipleObjects`, then prints
+`Win32 local atoms/events/mutexes/semaphores/multiple waits passed.` Host and
+Unicorn success does not verify execution in QEMU; the QEMU run remains pending.
 The Win64 shim also implements a deliberately small unnamed event subset:
 `CreateEventA`, `SetEvent`, `ResetEvent`, `WaitForSingleObject`, and event
 `CloseHandle`. Events use a fixed 16-slot handle table private to each
@@ -291,6 +291,16 @@ counts and reject releases that would exceed the maximum or overflow. Optional
 `lpPreviousCount` output is validated and copied safely. Abandoned mutex
 recovery is not implemented. Waits remain bounded by the 100 Hz PIT timeout
 behavior; cross-process handles and user-mode thread creation remain unsupported.
+`WaitForMultipleObjects` accepts 1–16 distinct handles from this same private
+table. Duplicate handles are rejected with `ERROR_INVALID_PARAMETER`. Wait-any
+selects the lowest-index ready object and consumes only it; wait-all checks and
+acquires all objects atomically, leaving every object unchanged on timeout.
+The Win64 handle array is safely copied from user memory before waiting.
+Zero, finite, and `INFINITE` timeouts use the same 100 Hz PIT polling behavior
+as `WaitForSingleObject`; no object-table lock is held while yielding or
+halting. Abandoned-mutex behavior remains unsupported. These APIs cannot
+provide production-grade multithreading without user-mode thread creation and
+cross-process handle sharing.
 `make test-local-atom` exercises the real process synchronization table on
 simulated RAM;
 `make test-winapi-compat` checks import binding, fixed code offsets, syscall

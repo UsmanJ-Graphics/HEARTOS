@@ -287,25 +287,24 @@ unchanged (`0xB80..0xBC0` inside the stub page), keeping integer/global atoms
 and `DeleteAtom` unsupported, and verified via `make test-local-atom`,
 `test-winapi-compat`, `test-pe64`, `test-pe-loader`, `test-elf64-disk`,
 `ATOMTEST.EXE` (`4096` bytes), and Unicorn ABI/semantic tests.
-`ATOMTEST.EXE` now imports and exercises mutex/semaphore stubs, including
-initial ownership and recursive waits/releases, unnamed/security-attribute
-validation, semaphore wait/decrement, zero-count timeout, previous-count
-reporting, and maximum-count rejection. Its expected success line is
-`Win32 local atoms/events/mutexes/semaphores passed.` Fixture size and
-reproducibility plus PE import binding are host-checked; Unicorn executes the
-generated stub paths. None of these host checks establishes QEMU execution:
-the Linux UEFI/QEMU fixture run is still pending.
-This Phase 17 increment adds unnamed, process-private Win64 events and the
-bounded mutex/semaphore compatibility slice
-(`CreateEventA`, `SetEvent`, `ResetEvent`, `CreateMutexA`, `ReleaseMutex`,
-`CreateSemaphoreA`, `ReleaseSemaphore`, `WaitForSingleObject`, and object
-`CloseHandle`) using explicit types in the existing 16-slot kernel table and
-syscall IDs 54–61. Host and Unicorn tests cover event reset modes, mutex
-recursive ownership, owner-only release, semaphore count bounds and overflow,
-optional previous-count output, process isolation, cleanup, import resolution,
-fixed offsets, and branch targets. Named objects, cross-process sharing,
-abandoned-mutex recovery, and user-mode thread creation/wakeups are not
-implemented; WaitForMultipleObjects and the target application's other missing
+`ATOMTEST.EXE` now imports and exercises mutex/semaphore stubs and a basic
+`WaitForMultipleObjects` wait-any call, including initial ownership and
+recursive waits/releases, unnamed/security-attribute validation, semaphore
+wait/decrement, zero-count timeout, previous-count reporting, and
+maximum-count rejection. Its expected success line is
+`Win32 local atoms/events/mutexes/semaphores/multiple waits passed.` Fixture
+size and reproducibility plus PE import binding are host-checked; Unicorn
+executes the generated stub paths. None of these host checks establishes QEMU
+execution: the Linux UEFI/QEMU fixture run is still pending.
+This Phase 17 increment adds unnamed, process-private Win64 events, mutexes,
+semaphores, and `WaitForMultipleObjects` using explicit object types in the
+existing 16-slot kernel table and syscall IDs 54–62. Host and Unicorn tests
+cover event reset modes, mutex recursive ownership, owner-only release,
+semaphore count bounds and overflow, optional previous-count output, process
+isolation, cleanup, atomic wait-all, lowest-index wait-any, duplicate
+rejection, import resolution, fixed offsets, and branch targets. Named
+objects, cross-process sharing, abandoned-mutex recovery, and user-mode thread
+creation/wakeups are not implemented. The target application's other missing
 imports and runtime features remain unsupported. This small synchronization
 subset does not imply that baap programming.exe or general Windows applications
 can run. QEMU boot and ring-3 synchronization execution remain pending.

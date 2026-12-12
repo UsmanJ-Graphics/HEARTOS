@@ -27,6 +27,7 @@ namespace WinAPI
     constexpr uint32_t CLOSE_HANDLE_OFFSET = 0x380;
     constexpr uint32_t SET_FILE_POINTER_OFFSET = 0x3A0;
     constexpr uint32_t CREATE_EVENT_A_OFFSET = 0x3E0;
+    constexpr uint32_t WAIT_FOR_MULTIPLE_OBJECTS_OFFSET = 0x410;
     constexpr uint32_t CREATE_MUTEX_A_OFFSET = 0xE20;
     constexpr uint32_t RELEASE_MUTEX_OFFSET = 0xE60;
     constexpr uint32_t SET_FILE_POINTER_EX_OFFSET = 0x7C0;

@@ -69,9 +69,11 @@ SYS_GET_ATOM_NAME = 53                     # HEARTOS_SYSCALL_GET_ATOM_NAME
 SYS_CREATE_EVENT, SYS_SET_EVENT, SYS_RESET_EVENT, SYS_WAIT_EVENT = 54, 55, 56, 57
 SYS_CREATE_MUTEX, SYS_RELEASE_MUTEX = 58, 59
 SYS_CREATE_SEMAPHORE, SYS_RELEASE_SEMAPHORE = 60, 61
+SYS_WAIT_MULTIPLE_OBJECTS = 62
 MAX_LOCAL_ATOMS = 32
 MAX_LOCAL_ATOM_NAME_LENGTH = 255
 FIRST_LOCAL_ATOM = 0xC000
+MAX_LOCAL_OBJECTS = 16
 MAX_FILE_IO_LENGTH = 256
 HELLO_TXT = b"HeartOS disk-backed FAT32 read works.\r\n" * 16
 
@@ -130,6 +132,77 @@ class GuestKernel:
             return True
         except UcError:
             return False
+
+    def _wait_multiple(self, count, handles_ptr, wait_all, timeout_ms):
+        if count < 1 or count > MAX_LOCAL_OBJECTS:
+            return EINVAL
+        if not handles_ptr:
+            return EFAULT
+        try:
+            raw = bytes(self.uc.mem_read(handles_ptr, count * 8))
+        except UcError:
+            return EFAULT
+        handles = struct.unpack("<" + "Q" * count, raw)
+        if any(handle > 0xFFFFFFFF for handle in handles):
+            return EBADF
+        if len(set(handles)) != count:
+            return EINVAL
+        objects = [self.events.get(handle) for handle in handles]
+        if any(obj is None for obj in objects):
+            return EBADF
+
+        def ready(obj):
+            if obj["type"] == "event":
+                return obj["signaled"]
+            if obj["type"] == "mutex":
+                return obj["owner"] in (0, self.thread_id)
+            if obj["type"] == "semaphore":
+                return obj["count"] > 0
+            return False
+
+        def acquire(obj):
+            if obj["type"] == "event":
+                if not obj["manual"]:
+                    obj["signaled"] = False
+            elif obj["type"] == "mutex":
+                if obj["owner"] == 0:
+                    obj["owner"] = self.thread_id
+                    obj["recursion"] = 1
+                else:
+                    obj["recursion"] += 1
+            elif obj["type"] == "semaphore":
+                obj["count"] -= 1
+                obj["signaled"] = obj["count"] != 0
+
+        if wait_all:
+            if not all(ready(obj) for obj in objects):
+                result = 258
+            elif any(obj["type"] == "mutex" and
+                     obj["owner"] == self.thread_id and
+                     obj["recursion"] == 0xFFFFFFFF for obj in objects):
+                result = EINVAL
+            else:
+                for obj in objects:
+                    acquire(obj)
+                return 0
+        else:
+            for index, obj in enumerate(objects):
+                if not ready(obj):
+                    continue
+                if (obj["type"] == "mutex" and
+                        obj["owner"] == self.thread_id and
+                        obj["recursion"] == 0xFFFFFFFF):
+                    return EINVAL
+                acquire(obj)
+                return index
+            result = 258
+
+        if result != 258 or timeout_ms == 0:
+            return result
+        if timeout_ms == 0xFFFFFFFF:
+            raise RuntimeError("unready infinite wait has no peer thread in Unicorn")
+        self.ticks += (timeout_ms + 9) // 10
+        return 258
 
     def on_int(self, uc, intno, _):
         if intno != 0x80:
@@ -442,6 +515,8 @@ class GuestKernel:
                     ret = 0
             else:
                 ret = neg(EBADF)
+        elif rax == SYS_WAIT_MULTIPLE_OBJECTS:
+            ret = neg(self._wait_multiple(a1, a2, a3 != 0, a4 & 0xFFFFFFFF))
         elif rax in (SYS_ADD_ATOM, SYS_FIND_ATOM):
             name, err = self._cstr_bounded(a1, MAX_LOCAL_ATOM_NAME_LENGTH)
             if name is None:
@@ -606,6 +681,7 @@ class Env:
         by_name["SetEvent"] = "SetEvent"
         by_name["ResetEvent"] = "ResetEvent"
         by_name["WaitForSingleObject"] = "WaitForSingleObject"
+        by_name["WaitForMultipleObjects"] = "WaitForMultipleObjects"
         by_name["CreateMutexA"] = "CreateMutexA"
         by_name["ReleaseMutex"] = "ReleaseMutex"
         by_name["CreateSemaphoreA"] = "CreateSemaphoreA"
@@ -1595,6 +1671,11 @@ class MemtestAndStubTests(unittest.TestCase):
 
         event = e.call_stub("CreateEventA", rcx=0, rdx=1, r8=0, r9=0)[0]
         self.assertEqual(e.call_stub("SetEvent", rcx=event)[0], 1)
+        multi_handles = 0x40007400
+        e.uc.mem_write(multi_handles, struct.pack("<Q", event))
+        self.assertEqual(e.call_stub(
+            "WaitForMultipleObjects", rcx=1, rdx=multi_handles,
+            r8=0, r9=0)[0], 0)
         self.assertEqual(e.call_stub("WaitForSingleObject", rcx=event, rdx=0)[0], 0)
         self.assertEqual(e.call_stub("ResetEvent", rcx=event)[0], 1)
         self.assertEqual(e.call_stub("CloseHandle", rcx=event)[0], 1)
@@ -1606,6 +1687,7 @@ class MemtestAndStubTests(unittest.TestCase):
         prev = 0x40007500
         self.assertEqual(e.call_stub("ReleaseSemaphore", rcx=sem, rdx=1, r8=prev)[0], 1)
         covered.update(("CreateEventA", "SetEvent", "WaitForSingleObject", "ResetEvent",
+                        "WaitForMultipleObjects",
                         "CreateMutexA", "ReleaseMutex", "CreateSemaphoreA",
                         "ReleaseSemaphore"))
 
@@ -1774,12 +1856,12 @@ class MemtestAndStubTests(unittest.TestCase):
         self.assertLessEqual(len(pe), 4096)
         imports = [name for _, name in _imports(pe)]
         for name in ("CreateMutexA", "ReleaseMutex", "CreateSemaphoreA",
-                     "ReleaseSemaphore"):
+                     "ReleaseSemaphore", "WaitForMultipleObjects"):
             self.assertIn(name, imports)
         e = self.env(pe)
         self.assertEqual(e.run_program(), ("exit", 0))
         self.assertIn(
-            b"Win32 local atoms/events/mutexes/semaphores passed.\r\n",
+            b"Win32 local atoms/events/mutexes/semaphores/multiple waits passed.\r\n",
             bytes(e.k.out))
         syscall_calls = {}
         for number, arguments in e.k.syscalls:
@@ -1804,6 +1886,9 @@ class MemtestAndStubTests(unittest.TestCase):
         self.assertEqual(syscall_calls[SYS_RELEASE_SEMAPHORE][2],
                          (semaphore_handle, 1, 0))
         self.assertEqual(len(syscall_calls[SYS_WAIT_EVENT]), 13)
+        self.assertEqual(len(syscall_calls[SYS_WAIT_MULTIPLE_OBJECTS]), 1)
+        self.assertEqual(syscall_calls[SYS_WAIT_MULTIPLE_OBJECTS][0][0], 1)
+        self.assertNotEqual(syscall_calls[SYS_WAIT_MULTIPLE_OBJECTS][0][1], 0)
 
     def test_local_event_stub_semantics_and_last_error(self):
         e = self.env()
@@ -1869,6 +1954,112 @@ class MemtestAndStubTests(unittest.TestCase):
                                      rcx=sem, rdx=3, r8=0)[0], 0)
         self.assertEqual(e.k.last_error, 87)
 
+    def test_wait_multiple_objects_semantics_and_last_error(self):
+        e = self.env()
+        handles_ptr = 0x40007100
+
+        def wait(handles, wait_all=False, timeout=0):
+            e.uc.mem_write(
+                handles_ptr,
+                b"".join(struct.pack("<Q", handle) for handle in handles))
+            return e.call_stub(
+                "WaitForMultipleObjects", rcx=len(handles),
+                rdx=handles_ptr, r8=int(wait_all), r9=timeout)[0]
+
+        # Wait-any selects the lowest ready array index and consumes only it.
+        first = e.call_stub("CreateEventA", rcx=0, rdx=0, r8=0, r9=0)[0]
+        second = e.call_stub("CreateEventA", rcx=0, rdx=0, r8=0, r9=0)[0]
+        e.call_stub("SetEvent", rcx=first)
+        e.call_stub("SetEvent", rcx=second)
+        self.assertEqual(wait((second, first)), 0)
+        self.assertEqual(e.call_stub("WaitForSingleObject",
+                                     rcx=second, rdx=0)[0], 258)
+        self.assertEqual(wait((second, first)), 1)
+
+        # A failed wait-all does not consume a ready semaphore. A successful
+        # wait-all consumes both the semaphore and auto-reset event.
+        sem = e.call_stub("CreateSemaphoreA", rcx=0, rdx=1, r8=1, r9=0)[0]
+        event = e.call_stub("CreateEventA", rcx=0, rdx=0, r8=0, r9=0)[0]
+        self.assertEqual(wait((sem, event), wait_all=True), 258)
+        self.assertEqual(e.call_stub("WaitForSingleObject",
+                                     rcx=sem, rdx=0)[0], 0)
+        self.assertEqual(e.call_stub("ReleaseSemaphore",
+                                     rcx=sem, rdx=1, r8=0)[0], 1)
+        e.call_stub("SetEvent", rcx=event)
+        self.assertEqual(wait((sem, event), wait_all=True), 0)
+        self.assertEqual(e.call_stub("WaitForSingleObject",
+                                     rcx=sem, rdx=0)[0], 258)
+        self.assertEqual(e.call_stub("WaitForSingleObject",
+                                     rcx=event, rdx=0)[0], 258)
+        any_sem = e.call_stub(
+            "CreateSemaphoreA", rcx=0, rdx=1, r8=1, r9=0)[0]
+        self.assertEqual(wait((any_sem,)), 0)
+        self.assertEqual(e.call_stub("WaitForSingleObject",
+                                     rcx=any_sem, rdx=0)[0], 258)
+
+        # Manual-reset events stay signaled; auto-reset events are consumed.
+        manual = e.call_stub("CreateEventA", rcx=0, rdx=1, r8=1, r9=0)[0]
+        self.assertEqual(wait((manual,), wait_all=True), 0)
+        self.assertEqual(wait((manual,)), 0)
+
+        # Mutex acquisition through wait-all recurses for the current thread.
+        mutex = e.call_stub("CreateMutexA", rcx=0, rdx=1, r8=0, r9=0)[0]
+        self.assertEqual(wait((mutex,), wait_all=True), 0)
+        self.assertEqual(e.call_stub("ReleaseMutex", rcx=mutex)[0], 1)
+        self.assertEqual(e.call_stub("WaitForSingleObject",
+                                     rcx=mutex, rdx=0)[0], 0)
+        self.assertEqual(e.call_stub("ReleaseMutex", rcx=mutex)[0], 1)
+        self.assertEqual(e.call_stub("ReleaseMutex", rcx=mutex)[0], 1)
+
+        # Zero/finite timeout behavior follows the 10 ms modeled PIT tick.
+        unsignaled = e.call_stub("CreateEventA", rcx=0, rdx=0, r8=0, r9=0)[0]
+        start_ticks = e.k.ticks
+        self.assertEqual(wait((unsignaled,), timeout=0), 258)
+        self.assertEqual(e.k.ticks, start_ticks)
+        self.assertEqual(wait((unsignaled,), timeout=15), 258)
+        self.assertEqual(e.k.ticks, start_ticks + 2)
+        self.assertEqual(wait((manual,), timeout=0xFFFFFFFF), 0)
+
+        # Count, handle, pointer, and duplicate failures set last-error. The
+        # duplicate policy is ERROR_INVALID_PARAMETER, with no state change.
+        self.assertEqual(wait((), timeout=0), 0xFFFFFFFF)
+        self.assertEqual(e.k.last_error, 87)
+        self.assertEqual(e.call_stub(
+            "WaitForMultipleObjects", rcx=17, rdx=handles_ptr,
+            r8=0, r9=0)[0], 0xFFFFFFFF)
+        self.assertEqual(e.k.last_error, 87)
+        self.assertEqual(e.call_stub(
+            "WaitForMultipleObjects", rcx=1, rdx=0x50000000,
+            r8=0, r9=0)[0], 0xFFFFFFFF)
+        self.assertEqual(e.k.last_error, 998)
+        self.assertEqual(e.call_stub(
+            "WaitForMultipleObjects", rcx=1, rdx=STACK_TOP - 4,
+            r8=0, r9=0)[0], 0xFFFFFFFF)
+        self.assertEqual(e.k.last_error, 998)
+        self.assertEqual(wait((0x1234,)), 0xFFFFFFFF)
+        self.assertEqual(e.k.last_error, 6)
+        self.assertEqual(wait((0x100000100,)), 0xFFFFFFFF)
+        self.assertEqual(e.k.last_error, 6)
+
+        duplicate_sem = e.call_stub(
+            "CreateSemaphoreA", rcx=0, rdx=1, r8=1, r9=0)[0]
+        self.assertEqual(wait((duplicate_sem, duplicate_sem)), 0xFFFFFFFF)
+        self.assertEqual(e.k.last_error, 87)
+        self.assertEqual(e.call_stub("WaitForSingleObject",
+                                     rcx=duplicate_sem, rdx=0)[0], 0)
+
+        # Invalid handles are validated before any object can be consumed.
+        untouched_sem = e.call_stub(
+            "CreateSemaphoreA", rcx=0, rdx=1, r8=1, r9=0)[0]
+        self.assertEqual(wait((untouched_sem, 0x1234)), 0xFFFFFFFF)
+        self.assertEqual(e.k.last_error, 6)
+        self.assertEqual(e.call_stub("WaitForSingleObject",
+                                     rcx=untouched_sem, rdx=0)[0], 0)
+
+        e.call_stub("SetLastError", rcx=0xCAFE0001)
+        e.call_stub("SetEvent", rcx=manual)
+        self.assertEqual(wait((manual,)), 0)
+        self.assertEqual(e.k.last_error, 0xCAFE0001)
 
 
 if __name__ == "__main__":

@@ -444,8 +444,8 @@ def main() -> None:
         suffix += " and REALLOC.EXE Win64 CRT realloc fixture"
     if atom_pe is not None:
         suffix += (
-            " and ATOMTEST.EXE Win64 local atom/event/mutex/semaphore"
-            " fixture"
+            " and ATOMTEST.EXE Win64 local atom/event/mutex/semaphore/"
+            "multiple-wait fixture"
         )
     print(f"Created {image_path} with FAT32 read/write fixtures{suffix}.")
 

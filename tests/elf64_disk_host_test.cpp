@@ -278,7 +278,8 @@ int main(int argc, char** argv)
         "ExitProcess", "GetStdHandle", "WriteFile", "GetLastError",
         "SetLastError", "AddAtomA", "FindAtomA", "GetAtomNameA",
         "CreateEventA", "SetEvent", "ResetEvent", "WaitForSingleObject",
-        "CloseHandle", "CreateMutexA", "ReleaseMutex",
+        "WaitForMultipleObjects", "CloseHandle", "CreateMutexA",
+        "ReleaseMutex",
         "CreateSemaphoreA", "ReleaseSemaphore"
     };
     constexpr size_t atom_import_count =

@@ -775,6 +775,12 @@ def build_atom_suite(output_path: pathlib.Path) -> None:
     call_import("WaitForSingleObject")
     emit(bytes((0x85, 0xC0)))
     fail_jcc(0x85, 8)
+    emit(bytes((0xB9, 1, 0, 0, 0)))
+    lea_rdx("multi_wait_handle")
+    emit(bytes((0x45, 0x31, 0xC0, 0x45, 0x31, 0xC9)))
+    call_import("WaitForMultipleObjects")
+    emit(bytes((0x85, 0xC0)))
+    fail_jcc(0x85, 8)
     emit(bytes((0x89, 0xD9)))
     call_import("ResetEvent")
     emit(bytes((0x83, 0xF8, 1)))
@@ -956,7 +962,7 @@ def build_atom_suite(output_path: pathlib.Path) -> None:
     # Print success message and ExitProcess(0)
     emit(bytes((0xB9, 0xF5, 0xFF, 0xFF, 0xFF)))
     call_import("GetStdHandle")
-    msg = b"Win32 local atoms/events/mutexes/semaphores passed.\r\n"
+    msg = b"Win32 local atoms/events/mutexes/semaphores/multiple waits passed.\r\n"
     emit(bytes((0x48, 0x89, 0xC1)))  # mov rcx, rax
     lea_rdx("msg")
     emit(bytes((0x41, 0xB8)) + struct.pack("<I", len(msg)))
@@ -984,12 +990,13 @@ def build_atom_suite(output_path: pathlib.Path) -> None:
     names = ("ExitProcess", "GetStdHandle", "WriteFile", "GetLastError",
              "SetLastError", "AddAtomA", "FindAtomA", "GetAtomNameA",
              "CreateEventA", "SetEvent", "ResetEvent",
-             "WaitForSingleObject", "CloseHandle", "CreateMutexA",
+             "WaitForSingleObject", "WaitForMultipleObjects", "CloseHandle",
+             "CreateMutexA",
              "ReleaseMutex", "CreateSemaphoreA", "ReleaseSemaphore")
     ilt_rva = 0x2040
-    iat_rva = 0x20D0
-    module_rva = 0x2170
-    name_cursor = 0x2190
+    iat_rva = 0x20E0
+    module_rva = 0x2180
+    name_cursor = 0x21A0
     name_rvas = {}
     iat_rvas = {}
     for index, name in enumerate(names):
@@ -1015,6 +1022,7 @@ def build_atom_suite(output_path: pathlib.Path) -> None:
     emit_idata("atom_empty", b"\0")
     emit_idata("msg", msg)
     emit_idata("out_buf", b"\0" * 32)
+    emit_idata("multi_wait_handle", struct.pack("<Q", 0x100))
     if extra_cursor > 0x2600:
         raise SystemExit("ATOMTEST.EXE .idata exceeds 0x600")
 

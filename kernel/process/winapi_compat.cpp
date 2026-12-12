@@ -171,6 +171,9 @@ namespace WinAPI
             offset = SET_FILE_POINTER_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "CreateEventA"))
             offset = CREATE_EVENT_A_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name,
+                                               "WaitForMultipleObjects"))
+            offset = WAIT_FOR_MULTIPLE_OBJECTS_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "CreateMutexA"))
             offset = CREATE_MUTEX_A_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "ReleaseMutex"))
@@ -585,6 +588,22 @@ namespace WinAPI
             0xE9, 0, 0, 0, 0                          // .fail: jmp tail_err_ret0
         };
         constexpr uint32_t CREATE_EVENT_A_ERRNO_JMP_OFFSET = 36;
+        /* HANDLE values are copied and validated by the syscall before waits. */
+        static const uint8_t wait_for_multiple_objects[] = {
+            0x53, 0x57, 0x56,                         // preserve rbx,rdi,rsi
+            0x89, 0xCF,                               // mov edi,ecx (count)
+            0x48, 0x89, 0xD6,                         // mov rsi,rdx (handles)
+            0x44, 0x89, 0xC2,                         // mov edx,r8d (waitAll)
+            0x44, 0x89, 0xCB,                         // mov ebx,r9d (timeout)
+            0x6A, 0x3E, 0x58,                         // push WAIT_MULTIPLE; pop rax
+            0xCD, 0x80,
+            0x5E, 0x5F, 0x5B,
+            0x48, 0x85, 0xC0,
+            0x78, 0x01,
+            0xC3,
+            0xE9, 0, 0, 0, 0
+        };
+        constexpr uint32_t WAIT_FOR_MULTIPLE_OBJECTS_ERRNO_JMP_OFFSET = 28;
         /* CreateMutexA/ReleaseMutex: unnamed mutexes, owned by the current
            scheduler thread and recursive for that thread. */
         static const uint8_t create_mutex_a[] = {
@@ -1311,11 +1330,17 @@ namespace WinAPI
         static_assert(sizeof(set_file_pointer) <=
                       CREATE_EVENT_A_OFFSET - SET_FILE_POINTER_OFFSET,
                       "stub overlap");
-        static_assert(sizeof(create_event_a) <=
-                      GET_FILE_SIZE_EX_OFFSET - CREATE_EVENT_A_OFFSET,
-                      "stub overlap");
         static_assert(CREATE_EVENT_A_OFFSET + sizeof(create_event_a) <=
-                      GET_FILE_SIZE_EX_OFFSET, "event stub outside slot");
+                      WAIT_FOR_MULTIPLE_OBJECTS_OFFSET,
+                      "event stub outside slot");
+        static_assert(sizeof(wait_for_multiple_objects) <=
+                      GET_FILE_SIZE_EX_OFFSET -
+                          WAIT_FOR_MULTIPLE_OBJECTS_OFFSET,
+                      "multiple-wait stub overlap");
+        static_assert(WAIT_FOR_MULTIPLE_OBJECTS_OFFSET +
+                          sizeof(wait_for_multiple_objects) <=
+                      GET_FILE_SIZE_EX_OFFSET,
+                      "multiple-wait stub outside slot");
         static_assert(sizeof(get_file_size_ex) <=
                       GET_FILE_ATTRIBUTES_A_OFFSET - GET_FILE_SIZE_EX_OFFSET,
                       "stub overlap");
@@ -1453,6 +1478,9 @@ namespace WinAPI
                   sizeof(set_file_pointer));
         copy_code(page, CREATE_EVENT_A_OFFSET, create_event_a,
                   sizeof(create_event_a));
+        copy_code(page, WAIT_FOR_MULTIPLE_OBJECTS_OFFSET,
+                  wait_for_multiple_objects,
+                  sizeof(wait_for_multiple_objects));
         copy_code(page, SET_FILE_POINTER_EX_OFFSET, set_file_pointer_ex,
                   sizeof(set_file_pointer_ex));
         copy_code(page, GET_FILE_SIZE_EX_OFFSET, get_file_size_ex,
@@ -1624,6 +1652,10 @@ namespace WinAPI
             !patch_rel32_branch(page,
                                 WAIT_FOR_SINGLE_OBJECT_OFFSET +
                                     WAIT_FOR_SINGLE_OBJECT_ERRNO_JMP_OFFSET,
+                                5, TAIL_ERR_RET_DWORD_M1_OFFSET) ||
+            !patch_rel32_branch(page,
+                                WAIT_FOR_MULTIPLE_OBJECTS_OFFSET +
+                                    WAIT_FOR_MULTIPLE_OBJECTS_ERRNO_JMP_OFFSET,
                                 5, TAIL_ERR_RET_DWORD_M1_OFFSET) ||
             !patch_rel32_branch(page,
                                 CREATE_MUTEX_A_OFFSET +

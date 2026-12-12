@@ -103,6 +103,8 @@ namespace Process
     int32_t release_local_semaphore(uint32_t handle, uint32_t release_count,
                                     uint32_t* previous_count);
     int32_t try_wait_synchronization_object(uint32_t handle);
+    int32_t try_wait_synchronization_objects(const uint32_t* handles,
+                                             size_t count, bool wait_all);
     uint64_t current_id();
     void record_current_cpu_tick();
     uint64_t current_cpu_ticks();

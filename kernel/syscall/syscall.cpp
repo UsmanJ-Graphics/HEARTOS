@@ -60,6 +60,7 @@ namespace
 
     constexpr uint64_t ENOSYS_VALUE = static_cast<uint64_t>(-38);
     constexpr uint64_t EFAULT_VALUE = static_cast<uint64_t>(-14);
+    constexpr uint64_t EBADF_VALUE = static_cast<uint64_t>(-9);
     constexpr uint64_t EINVAL_VALUE = static_cast<uint64_t>(-22);
     constexpr uint64_t EAGAIN_VALUE = static_cast<uint64_t>(-11);
     constexpr uint64_t ENOEXEC_VALUE = static_cast<uint64_t>(-8);
@@ -168,6 +169,36 @@ namespace
     {
         return copy_user_text(destination, user_path,
                               VFS::MAX_PATH_LENGTH + 1, false);
+    }
+
+    static int32_t wait_for_local_objects(const uint32_t* handles,
+                                          size_t count, bool wait_all,
+                                          uint32_t timeout_ms)
+    {
+        int32_t result = Process::try_wait_synchronization_objects(
+            handles, count, wait_all);
+        if (result != Process::EVENT_WAIT_TIMEOUT || timeout_ms == 0)
+            return result;
+
+        const uint64_t wait_ticks =
+            (static_cast<uint64_t>(timeout_ms) + 9) / 10;
+        const uint64_t start = Interrupts::timer_ticks();
+        for (;;)
+        {
+            result = Process::try_wait_synchronization_objects(
+                handles, count, wait_all);
+            if (result != Process::EVENT_WAIT_TIMEOUT)
+                return result;
+            if (timeout_ms != Process::EVENT_WAIT_INFINITE &&
+                Interrupts::timer_ticks() - start >= wait_ticks)
+            {
+                return Process::EVENT_WAIT_TIMEOUT;
+            }
+            if (Scheduler::ready_count() != 0)
+                Scheduler::yield();
+            else
+                __asm__ __volatile__("sti; hlt; cli" ::: "memory");
+        }
     }
 }
 
@@ -1281,37 +1312,46 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         }
         const uint32_t handle = static_cast<uint32_t>(argument1);
         const uint32_t timeout_ms = static_cast<uint32_t>(argument2);
-        int32_t wait_result = Process::try_wait_synchronization_object(handle);
-        if (wait_result < 0 ||
-            wait_result == Process::EVENT_WAIT_OBJECT_0 ||
-            timeout_ms == 0)
+        const int32_t wait_result = wait_for_local_objects(
+            &handle, 1, false, timeout_ms);
+        number = static_cast<uint64_t>(static_cast<int64_t>(wait_result));
+        return 0;
+    }
+
+    if (number == Syscall::WAIT_MULTIPLE_OBJECTS)
+    {
+        if (argument1 == 0 || argument1 > Process::MAX_PROCESS_EVENTS ||
+            argument4 > UINT32_MAX)
         {
-            number = static_cast<uint64_t>(static_cast<int64_t>(wait_result));
+            number = EINVAL_VALUE;
             return 0;
         }
-        const uint64_t wait_ticks = (static_cast<uint64_t>(timeout_ms) + 9) / 10;
-        const uint64_t start = Interrupts::timer_ticks();
-        for (;;)
+
+        const size_t count = static_cast<size_t>(argument1);
+        uint64_t raw_handles[Process::MAX_PROCESS_EVENTS]{};
+        if (!argument2 || !Memory::Virtual::copy_from_user(
+                raw_handles, argument2, count * sizeof(raw_handles[0])))
         {
-            wait_result = Process::try_wait_synchronization_object(handle);
-            if (wait_result < 0 ||
-                wait_result == Process::EVENT_WAIT_OBJECT_0)
-            {
-                number = static_cast<uint64_t>(
-                    static_cast<int64_t>(wait_result));
-                return 0;
-            }
-            if (timeout_ms != Process::EVENT_WAIT_INFINITE &&
-                Interrupts::timer_ticks() - start >= wait_ticks)
-            {
-                number = static_cast<uint64_t>(Process::EVENT_WAIT_TIMEOUT);
-                return 0;
-            }
-            if (Scheduler::ready_count() != 0)
-                Scheduler::yield();
-            else
-                __asm__ __volatile__("sti; hlt; cli" ::: "memory");
+            number = EFAULT_VALUE;
+            return 0;
         }
+
+        uint32_t handles[Process::MAX_PROCESS_EVENTS]{};
+        for (size_t index = 0; index < count; ++index)
+        {
+            if (raw_handles[index] > UINT32_MAX)
+            {
+                number = EBADF_VALUE;
+                return 0;
+            }
+            handles[index] = static_cast<uint32_t>(raw_handles[index]);
+        }
+
+        const int32_t wait_result = wait_for_local_objects(
+            handles, count, argument3 != 0,
+            static_cast<uint32_t>(argument4));
+        number = static_cast<uint64_t>(static_cast<int64_t>(wait_result));
+        return 0;
     }
 
     if (number == Syscall::RUN_PROGRAM)

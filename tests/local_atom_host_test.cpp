@@ -413,6 +413,87 @@ int main()
     CHECK(Process::close_local_event(static_cast<uint32_t>(owned_mutex)) == 0);
     CHECK(Process::close_local_event(static_cast<uint32_t>(semaphore)) == 0);
 
+    // Multi-object waits reject duplicates and invalid handles before changing
+    // any object's state, and return the lowest ready index for wait-any.
+    const int32_t any_first = Process::create_local_event(false, true);
+    const int32_t any_second = Process::create_local_event(false, true);
+    const uint32_t any_handles[] = {
+        static_cast<uint32_t>(any_first), static_cast<uint32_t>(any_second)};
+    CHECK(Process::try_wait_synchronization_objects(
+              any_handles, 2, false) == Process::EVENT_WAIT_OBJECT_0);
+    CHECK(Process::try_wait_synchronization_objects(
+              any_handles, 2, false) == Process::EVENT_WAIT_OBJECT_0 + 1);
+    CHECK(Process::try_wait_synchronization_objects(
+              any_handles, 2, false) == Process::EVENT_WAIT_TIMEOUT);
+
+    // A failed wait-all does not consume an earlier auto-reset event or a
+    // semaphore; once both are ready, both are consumed in one operation.
+    const int32_t atomic_event = Process::create_local_event(false, true);
+    const int32_t atomic_semaphore = Process::create_local_semaphore(0, 1);
+    const uint32_t atomic_handles[] = {
+        static_cast<uint32_t>(atomic_event),
+        static_cast<uint32_t>(atomic_semaphore)};
+    CHECK(Process::try_wait_synchronization_objects(
+              atomic_handles, 2, true) == Process::EVENT_WAIT_TIMEOUT);
+    CHECK(Process::try_wait_synchronization_object(
+              static_cast<uint32_t>(atomic_event)) ==
+          Process::EVENT_WAIT_OBJECT_0);
+    CHECK(Process::set_local_event(static_cast<uint32_t>(atomic_event)) == 0);
+    CHECK(Process::release_local_semaphore(
+              static_cast<uint32_t>(atomic_semaphore), 1, nullptr) == 0);
+    CHECK(Process::try_wait_synchronization_objects(
+              atomic_handles, 2, true) == Process::EVENT_WAIT_OBJECT_0);
+    CHECK(Process::try_wait_synchronization_object(
+              static_cast<uint32_t>(atomic_event)) ==
+          Process::EVENT_WAIT_TIMEOUT);
+    CHECK(Process::try_wait_synchronization_object(
+              static_cast<uint32_t>(atomic_semaphore)) ==
+          Process::EVENT_WAIT_TIMEOUT);
+
+    // Manual-reset events stay signaled; auto-reset events are consumed.
+    const int32_t multi_manual = Process::create_local_event(true, true);
+    const uint32_t manual_handles[] = {
+        static_cast<uint32_t>(multi_manual)};
+    CHECK(Process::try_wait_synchronization_objects(
+              manual_handles, 1, true) == Process::EVENT_WAIT_OBJECT_0);
+    CHECK(Process::try_wait_synchronization_objects(
+              manual_handles, 1, true) == Process::EVENT_WAIT_OBJECT_0);
+
+    const int32_t multi_mutex = Process::create_local_mutex(true);
+    const uint32_t mutex_handles[] = {static_cast<uint32_t>(multi_mutex)};
+    CHECK(Process::try_wait_synchronization_objects(
+              mutex_handles, 1, true) == Process::EVENT_WAIT_OBJECT_0);
+    CHECK(Process::release_local_mutex(static_cast<uint32_t>(multi_mutex)) == 0);
+    CHECK(Process::release_local_mutex(static_cast<uint32_t>(multi_mutex)) == 0);
+
+    const uint32_t duplicate_handles[] = {
+        static_cast<uint32_t>(atomic_semaphore),
+        static_cast<uint32_t>(atomic_semaphore)};
+    CHECK(Process::try_wait_synchronization_objects(
+              duplicate_handles, 2, false) == -22);
+    CHECK(Process::release_local_semaphore(
+              static_cast<uint32_t>(atomic_semaphore), 1, nullptr) == 0);
+    const uint32_t invalid_handles[] = {
+        static_cast<uint32_t>(atomic_semaphore), 0x1234};
+    CHECK(Process::try_wait_synchronization_objects(
+              invalid_handles, 2, false) == -9);
+    CHECK(Process::try_wait_synchronization_objects(nullptr, 1, false) == -22);
+    CHECK(Process::try_wait_synchronization_objects(any_handles, 0, false) == -22);
+    CHECK(Process::try_wait_synchronization_objects(
+              any_handles, Process::MAX_PROCESS_EVENTS + 1, false) == -22);
+    CHECK(Process::try_wait_synchronization_object(
+              static_cast<uint32_t>(atomic_semaphore)) ==
+          Process::EVENT_WAIT_OBJECT_0);
+    CHECK(Process::try_wait_synchronization_object(
+              static_cast<uint32_t>(atomic_semaphore)) ==
+          Process::EVENT_WAIT_TIMEOUT);
+
+    for (const int32_t handle : {any_first, any_second, atomic_event,
+                                 atomic_semaphore, multi_manual, multi_mutex})
+    {
+        CHECK(Process::close_local_event(static_cast<uint32_t>(handle)) == 0);
+    }
+
     const int32_t p1_isolation_event =
         Process::create_local_event(false, false);
     CHECK(p1_isolation_event ==
@@ -474,6 +555,6 @@ int main()
     Memory::host_phys_base = nullptr;
     if (failures != 0)
         return 1;
-    std::puts("PASS: bounded per-process local atoms/events, reset modes, bounds, isolation, cleanup");
+    std::puts("PASS: bounded per-process atoms and synchronization objects, atomic waits, isolation, cleanup");
     return 0;
 }
