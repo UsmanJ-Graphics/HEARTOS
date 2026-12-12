@@ -54,7 +54,7 @@ int main(int argc, char** argv)
 
     char root_names[128]{};
     constexpr char expected_root_names[] =
-        "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0";
+        "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0";
     const int64_t root_bytes = VFS::list_root(root_names, sizeof(root_names));
     if (root_bytes != static_cast<int64_t>(sizeof(expected_root_names) - 1))
     {
@@ -171,6 +171,28 @@ int main(int argc, char** argv)
         exit_process != 0x140003100ULL)
     {
         std::cerr << "HELLO.EXE imports did not bind to expected KERNEL32 stubs\n";
+        return 1;
+    }
+
+    image_size = 0;
+    if (VFS::load_file("/LOWBASE.EXE", image, sizeof(image), &image_size) !=
+            VFS::FileLoadResult::Loaded)
+    {
+        std::cerr << "VFS did not load LOWBASE.EXE\n";
+        return 1;
+    }
+    Process::PE64::ImagePlan lowbase_plan{};
+    if (!Process::PE64::inspect(image, image_size, &lowbase_plan) ||
+        lowbase_plan.preferred_base != 0x400000ULL ||
+        lowbase_plan.entry != 0x401000ULL ||
+        lowbase_plan.relocation_count != 0 ||
+        lowbase_plan.import_count != 3 ||
+        !Process::PE64::materialize(image, image_size, &lowbase_plan,
+                                    mapped_image, sizeof(mapped_image)) ||
+        !Process::PE64::bind_imports(mapped_image, sizeof(mapped_image),
+                                    &lowbase_plan, 0x403000ULL))
+    {
+        std::cerr << "LOWBASE.EXE failed 0x400000 PE32+ inspection or IAT binding\n";
         return 1;
     }
 

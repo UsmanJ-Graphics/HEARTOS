@@ -16,6 +16,21 @@ namespace
     constexpr uint32_t IMAGE_SCN_MEM_WRITE = 0x80000000;
     constexpr uint64_t USER_CANONICAL_LIMIT = 0x0000800000000000ULL;
 
+    bool is_supported_image_range(uint64_t base, uint64_t size,
+                                  uint64_t high_limit)
+    {
+        if ((base & 0xFFFF) != 0 || size == 0)
+            return false;
+        if (base >= Process::PE64::LOW_USER_MIN_ADDRESS &&
+            base < Process::PE64::LOW_USER_MAX_ADDRESS)
+        {
+            return size <= Process::PE64::LOW_USER_MAX_ADDRESS - base;
+        }
+        return base >= Process::PE64::HIGH_USER_MIN_ADDRESS &&
+               base < high_limit &&
+               size <= high_limit - base;
+    }
+
     uint16_t read_u16(const uint8_t* bytes)
     {
         return static_cast<uint16_t>(bytes[0]) |
@@ -436,16 +451,14 @@ namespace PE64
         const uint32_t image_size_field = read_u32(optional + 56);
         const uint32_t headers_size = read_u32(optional + 60);
         const uint32_t directory_count = read_u32(optional + 108);
-        if (preferred_base < 0x100000000ULL ||
-            preferred_base >= USER_CANONICAL_LIMIT ||
+        if (!is_supported_image_range(preferred_base, image_size_field,
+                                      USER_CANONICAL_LIMIT) ||
             section_alignment < 4096 ||
             (section_alignment & (section_alignment - 1)) != 0 ||
             file_alignment == 0 ||
             (file_alignment & (file_alignment - 1)) != 0 ||
-            image_size_field == 0 || image_size_field > MAX_IMAGE_SIZE ||
+            image_size_field > MAX_IMAGE_SIZE ||
             image_size_field % section_alignment != 0 ||
-            (preferred_base & 0xFFFF) != 0 ||
-            image_size_field > USER_CANONICAL_LIMIT - preferred_base ||
             headers_size == 0 || headers_size > image_size ||
             headers_size > image_size_field ||
             directory_count > (optional_size - PE32_PLUS_FIXED_SIZE) / 8)
@@ -661,9 +674,8 @@ namespace PE64
                            const ImagePlan* plan, uint64_t load_base)
     {
         if (!mapped_image || !plan || mapped_size < plan->image_size ||
-            load_base < 0x100000000ULL ||
-            load_base >= USER_CANONICAL_LIMIT || (load_base & 0xFFFF) != 0 ||
-            plan->image_size > USER_CANONICAL_LIMIT - load_base)
+            !is_supported_image_range(load_base, plan->image_size,
+                                      USER_CANONICAL_LIMIT))
             return false;
         if (load_base == plan->preferred_base)
             return true;

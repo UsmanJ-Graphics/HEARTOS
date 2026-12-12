@@ -9,6 +9,7 @@
 #include "../process/scheduler.hpp"
 #include "../process/process.hpp"
 #include "../memory/physical.hpp"
+#include "../memory/phys_access.hpp"
 #include "../memory/virtual.hpp"
 #include "../heart/instincts.hpp"
 #include "../heart/state_machine.hpp"
@@ -361,7 +362,7 @@ namespace Interrupts
 
         volatile uint32_t* const regs =
             reinterpret_cast<volatile uint32_t*>(
-                static_cast<uintptr_t>(base));
+                Memory::phys_to_ptr(base));
         const uint32_t version = lapic_read(regs, LAPIC_VERSION) & 0xFFU;
         if (version < 0x10 || version > 0xFE)
             return fail("local APIC version register looks invalid");

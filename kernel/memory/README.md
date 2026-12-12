@@ -17,8 +17,16 @@ previously unused virtual ranges. It preserves existing 2 MiB and 1 GiB mappings
 and reclaims its own empty page-table pages. It can also create a private page-
 table root by copying the kernel PML4 and cloning its low-address PDPT, switch
 CR3 to that root, and destroy the clone. Existing lower-level kernel mappings
-remain shared. User pages can be mapped above 4 GiB and below 512 GiB within
-the isolated PML4 entry, then unmapped. User mappings carry the x86 user
+remain shared. User pages can be mapped either in the verified-safe low
+user window `[0x400000, 0x40000000)` (preserving the null and first-4 MiB
+kernel guard and splitting shared `2 MiB` large pages into private,
+supervisor-protected `4 KiB` subtrees inside the child address space) or above
+4 GiB and below 512 GiB within the isolated PML4 entry, then unmapped and
+reclaimed. To prevent low `0x400000` user mappings from shadowing kernel
+physical dereferences when a child CR3 is active, `Virtual::initialize()`
+installs a supervisor-only 4 GiB direct-map alias at `PML4[510]`
+(`PHYS_DIRECT_MAP_BASE = 0xFFFFFF0000000000ULL`), which `Memory::phys_to_ptr`
+uses for physical access while leaving kernel mappings supervisor-only. User mappings carry the x86 user
 permission bit while shared kernel mappings remain supervisor-only. User-page
 permissions enforce read/write/execute policy with x86 NX. Initialization
 checks CPUID extended leaf `0x80000001`, EDX bit 20, then sets EFER.NXE only
@@ -159,8 +167,12 @@ held.
 - Kernel heap: a single allocation is limited to 4032 bytes, search is a linear
   first-fit walk, and a block reused after `free` is not zeroed (only frames
   from the frame allocator are).
-- Virtual memory: 4 KiB mappings only. User virtual addresses must be at least
-  4 GiB and below 512 GiB (one isolated PML4 entry). Anonymous RW/NX regions
+- Virtual memory: 4 KiB user mappings (plus supervisor 2 MiB / 1 GiB boot
+  leaves, split privately below 1 GiB on user demand). User virtual addresses
+  must lie in `[0x400000, 0x40000000)` (when `is_low_user_range_safe` confirms
+  no kernel, stack, boot-info, memory-map, RSDP, framebuffer, or non-conventional
+  RAM overlap) or `[0x100000000, 0x8000000000)`. `[0, 0x400000)` and
+  `[0x40000000, 0x100000000)` remain closed to ring 3. Anonymous RW/NX regions
   requested through user-memory syscalls reserve bounded virtual ranges;
   zero-filled pages are committed on valid user read/write faults and reclaimed
   at free or process exit. File-backed `mmap`, swapping, copy-on-write, ASLR,

@@ -4,9 +4,10 @@
 // virtual.cpp, and physical.cpp against a simulated 16 MiB RAM buffer via
 // Memory::phys_to_ptr and Memory::Virtual::HostTest (CR3/INVLPG/CPUID/EFER).
 // Process::create_user_process, Process::wait_for_process, Log::error, and the
-// VFS read-only stream source are host test doubles. This verifies the real
-// transient-page file loading, bounds enforcement, and error rollback paths,
-// without claiming QEMU/OVMF/AHCI hardware execution.
+// VFS read-only stream source are host test doubles. This verifies transient-page
+// file loading, <4 GiB non-relocatable 0x400000 mapping, kernel/firmware collision
+// checks, large-page splitting, and error rollback paths, without claiming
+// QEMU/OVMF/AHCI hardware execution.
 
 #include "kernel/core/logger.hpp"
 #include "kernel/filesystem/vfs.hpp"
@@ -70,7 +71,16 @@ namespace
         uint64_t pd0 = 0;
     };
 
-    KernelTables init_kernel_vm()
+    struct BootOptions
+    {
+        uint64_t kernel_base = 0x100000ULL;
+        uint64_t kernel_size = 0x2F0000ULL; // ends at 0x3F0000 (< 0x400000)
+        uint64_t framebuffer_base = 0;
+        uint64_t framebuffer_size = 0;
+        bool block_4mb_non_conventional = false;
+    };
+
+    KernelTables init_kernel_vm(const BootOptions& opts = BootOptions{})
     {
         std::memset(Memory::host_phys_base, 0xA5, RAM_BYTES);
         std::memset(&boot, 0, sizeof(boot));
@@ -78,13 +88,32 @@ namespace
         boot.version = HEARTOS_BOOT_VERSION;
         boot.size = sizeof(boot);
         boot.boot_protocol = HEARTOS_BOOT_PROTOCOL_UEFI;
+        boot.kernel_base = opts.kernel_base;
+        boot.kernel_size = opts.kernel_size;
+        boot.framebuffer.base = opts.framebuffer_base;
+        boot.framebuffer.size = opts.framebuffer_size;
         boot.memory_map = MAP_ADDRESS;
         boot.memory_map_descriptor_size = sizeof(HeartOSMemoryMap);
         boot.memory_map_descriptor_version = 1;
-        boot.memory_map_size = sizeof(HeartOSMemoryMap);
         HeartOSMemoryMap* map = reinterpret_cast<HeartOSMemoryMap*>(
             Memory::phys_to_ptr(MAP_ADDRESS));
-        map[0] = {7, 0, FIRST_MANAGED, 0, TOTAL_PAGES, 0};
+        if (opts.block_4mb_non_conventional)
+        {
+            boot.memory_map_size = 3 * sizeof(HeartOSMemoryMap);
+            // Leave [0x400000, 0x420000) as EfiReservedMemoryType (type 0).
+            const uint64_t before_pages = (0x400000ULL - FIRST_MANAGED) / PAGE;
+            const uint64_t reserved_pages = 0x20000ULL / PAGE;
+            const uint64_t after_base = 0x420000ULL;
+            const uint64_t after_pages = (RAM_BYTES - after_base) / PAGE;
+            map[0] = {7, 0, FIRST_MANAGED, 0, before_pages, 0};
+            map[1] = {0, 0, 0x400000ULL, 0, reserved_pages, 0};
+            map[2] = {7, 0, after_base, 0, after_pages, 0};
+        }
+        else
+        {
+            boot.memory_map_size = sizeof(HeartOSMemoryMap);
+            map[0] = {7, 0, FIRST_MANAGED, 0, TOTAL_PAGES, 0};
+        }
         CHECK(Memory::Physical::initialize(&boot));
         HT::reset_state();
 
@@ -140,13 +169,19 @@ namespace
         bool active = false;
         bool fail_create = false;
         uint64_t pre_launch_free = 0;
+        uint64_t image_pages = 97;
+        uint64_t min_used_pages = 103;
+        uint64_t max_used_pages = 120;
+        bool check_low_guard = false;
         bool verified_child = false;
     } g_child;
 
     std::vector<uint8_t> g_large_pe;
     std::vector<uint8_t> g_bad_pe;
     std::vector<uint8_t> g_lowbase_pe;
-    std::vector<uint8_t> g_too_many_imports_pe;
+    std::vector<uint8_t> g_lowbase_noreloc_pe;
+    std::vector<uint8_t> g_lowbase_reloc_small_pe;
+    std::vector<uint8_t> g_below_guard_pe;
     size_t g_ioerr_chunks = 0;
 
     std::vector<uint8_t> build_large_17_section_pe(uint64_t preferred_base)
@@ -227,6 +262,80 @@ namespace
         return img;
     }
 
+    std::vector<uint8_t> build_small_pe(uint64_t preferred_base, bool with_relocs)
+    {
+        constexpr size_t FILE_BYTES = 0x800;
+        std::vector<uint8_t> img(FILE_BYTES, 0);
+        auto w16 = [&](size_t off, uint16_t v) {
+            img[off] = static_cast<uint8_t>(v);
+            img[off + 1] = static_cast<uint8_t>(v >> 8);
+        };
+        auto w32 = [&](size_t off, uint32_t v) {
+            for (size_t b = 0; b < 4; ++b)
+                img[off + b] = static_cast<uint8_t>(v >> (b * 8));
+        };
+        auto w64 = [&](size_t off, uint64_t v) {
+            w32(off, static_cast<uint32_t>(v));
+            w32(off + 4, static_cast<uint32_t>(v >> 32));
+        };
+        const size_t pe_off = 0x80;
+        const size_t opt = pe_off + 24;
+        const size_t sec_tbl = opt + 0xF0;
+        img[0] = 'M'; img[1] = 'Z';
+        w32(0x3C, pe_off);
+        w32(pe_off, 0x00004550);
+        w16(pe_off + 4, 0x8664);
+        w16(pe_off + 6, 2);
+        w16(pe_off + 20, 0xF0);
+        w16(pe_off + 22, 0x0002);
+        w16(opt, 0x20B);
+        w32(opt + 16, 0x1000);
+        w64(opt + 24, preferred_base);
+        w32(opt + 32, 0x1000);
+        w32(opt + 36, 0x200);
+        w32(opt + 56, 0x3000);
+        w32(opt + 60, 0x200);
+        w32(opt + 108, 16);
+        w32(opt + 112 + 8, 0x2100);
+        w32(opt + 112 + 12, 40);
+        if (with_relocs)
+        {
+            w32(opt + 112 + 5 * 8, 0x2080);
+            w32(opt + 112 + 5 * 8 + 4, 10);
+        }
+
+        // .text (RX) at RVA 0x1000, raw 0x200
+        w32(sec_tbl + 8, 0x1000);
+        w32(sec_tbl + 12, 0x1000);
+        w32(sec_tbl + 16, 0x200);
+        w32(sec_tbl + 20, 0x200);
+        w32(sec_tbl + 36, 0x60000020);
+        // .data (RW) at RVA 0x2000, raw 0x400
+        w32(sec_tbl + 40 + 8, 0x1000);
+        w32(sec_tbl + 40 + 12, 0x2000);
+        w32(sec_tbl + 40 + 16, 0x200);
+        w32(sec_tbl + 40 + 20, 0x400);
+        w32(sec_tbl + 40 + 36, 0xC0000040);
+
+        img[0x200] = 0xC3;
+        w32(0x500, 0x2040);
+        w32(0x500 + 12, 0x2020);
+        w32(0x500 + 16, 0x2050);
+        std::memcpy(&img[0x420], "KERNEL32.dll", 13);
+        w64(0x440, 0x2060);
+        w64(0x450, 0x2060);
+        w16(0x460, 0);
+        std::memcpy(&img[0x462], "ExitProcess", 12);
+        if (with_relocs)
+        {
+            w64(0x470, preferred_base + 0x1000ULL);
+            w32(0x480, 0x2000);
+            w32(0x484, 10);
+            w16(0x488, 0xA070); // DIR64 at RVA 0x2070
+        }
+        return img;
+    }
+
     VFS::ReadOnlyLoadResult test_file_streamer(const char* path, size_t max_bytes,
                                              VFS::FileChunkSink sink,
                                              void* context, size_t* file_size)
@@ -242,6 +351,12 @@ namespace
             src = &g_bad_pe;
         else if (std::strcmp(path, "/LOWBASE.EXE") == 0)
             src = &g_lowbase_pe;
+        else if (std::strcmp(path, "/LOWBASE_NORELOC.EXE") == 0)
+            src = &g_lowbase_noreloc_pe;
+        else if (std::strcmp(path, "/LOWBASE_RELOC.EXE") == 0)
+            src = &g_lowbase_reloc_small_pe;
+        else if (std::strcmp(path, "/BELOW_GUARD.EXE") == 0)
+            src = &g_below_guard_pe;
         else if (std::strcmp(path, "/TOOBIG.EXE") == 0)
         {
             if (max_bytes < 4 * 1024 * 1024 + 512)
@@ -308,24 +423,32 @@ namespace Process
         g_child.active = true;
         *process_id = 42;
 
-        // Verify transient file buffer pages (75 pages for 300 KiB) are already
-        // freed BEFORE entering ring 3: child uses 97 image + 1 stub + 1 cmd +
-        // 4 stack = 103 owned pages plus a few page-table pages (< 120 total;
-        // retaining the 75 file pages would exceed 178).
+        // Verify transient file buffer pages are freed BEFORE ring-3 spawn.
         const uint64_t used_by_child = g_child.pre_launch_free - g_child.avail_at_launch;
-        CHECK(used_by_child >= 103 && used_by_child < 120);
+        CHECK(used_by_child >= g_child.min_used_pages &&
+              used_by_child <= g_child.max_used_pages);
 
         // Verify bound IAT ExitProcess stub address in the mapped child image.
         const uint64_t image_base = user_entry - 0x1000ULL;
-        const uint64_t stub_base = image_base + 97 * 0x1000ULL;
+        const uint64_t stub_base = image_base + g_child.image_pages * 0x1000ULL;
         uint64_t phys_iat = 0;
+        bool guards_ok = true;
+        if (g_child.check_low_guard)
+        {
+            uint64_t dummy = 0;
+            guards_ok =
+                !V::translate_user_in_address_space(&g_child.space, 0, &dummy) &&
+                !V::translate_user_in_address_space(&g_child.space, 0x10000ULL, &dummy) &&
+                !V::translate_user_in_address_space(&g_child.space, 0x3FF000ULL, &dummy) &&
+                !V::translate_user_in_address_space(&g_child.space, 0x80000000ULL, &dummy);
+        }
         if (V::translate_user_in_address_space(&g_child.space,
                                                image_base + 0x2050, &phys_iat,
                                                true))
         {
             uint64_t bound = 0;
             std::memcpy(&bound, Memory::phys_to_ptr(phys_iat), sizeof(bound));
-            g_child.verified_child =
+            g_child.verified_child = guards_ok &&
                 (bound == stub_base + Process::WinAPI::EXIT_PROCESS_OFFSET);
         }
         return true;
@@ -358,6 +481,9 @@ int main()
     g_bad_pe = g_large_pe;
     g_bad_pe[0] = 'X';
     g_lowbase_pe = build_large_17_section_pe(0x400000ULL);
+    g_lowbase_noreloc_pe = build_small_pe(0x400000ULL, false);
+    g_lowbase_reloc_small_pe = build_small_pe(0x400000ULL, true);
+    g_below_guard_pe = build_small_pe(0x100000ULL, true);
 
     const uint64_t baseline_free = avail();
     int32_t exit_code = 0;
@@ -372,7 +498,6 @@ int main()
 
     // 2. Partial allocation OOM during file stream -> 0 leaked pages.
     {
-        // Leave reserve + 5 pages free so streaming fails mid-file.
         auto held = squeeze(69);
         const uint64_t before = avail();
         CHECK(!Process::PE64::launch("/LARGE17.EXE", "", &exit_code));
@@ -395,15 +520,40 @@ int main()
     CHECK(!Process::PE64::launch("/TOOBIG.EXE", "", &exit_code));
     CHECK(avail() == baseline_free);
 
-    // 6. Stage 1 preserves USER_MIN_ADDRESS floor: 0x400000 PE still fails cleanly.
-    CHECK(!Process::PE64::launch("/LOWBASE.EXE", "", &exit_code));
+    // 6a. Non-relocatable PE32+ at 0x400000 loads at exact preferred base,
+    // preserves guard/kernel supervisor protection, and frees all tables on exit.
+    g_child = {};
+    g_child.pre_launch_free = baseline_free;
+    g_child.image_pages = 3;
+    g_child.min_used_pages = 9;
+    g_child.max_used_pages = 20;
+    g_child.check_low_guard = true;
+    CHECK(Process::PE64::launch("/LOWBASE_NORELOC.EXE", "", &exit_code));
+    CHECK(exit_code == 77);
+    CHECK(g_child.entry == 0x401000ULL);
+    CHECK(g_child.stack_top == 0x409000ULL - 40);
+    CHECK(g_child.verified_child);
     CHECK(avail() == baseline_free);
 
-    // 7. OOM after file load succeeds (mid child map_owned_page) -> both
-    // transient file pages and partial child pages/tables roll back completely.
+    // 6b. 17-section 300 KiB PE32+ preferring 0x400000 also loads at 0x400000
+    // when the low window is free and rolls back cleanly on teardown.
+    g_child = {};
+    g_child.pre_launch_free = baseline_free;
+    g_child.image_pages = 97;
+    g_child.min_used_pages = 103;
+    g_child.max_used_pages = 120;
+    g_child.check_low_guard = true;
+    CHECK(Process::PE64::launch("/LOWBASE.EXE", "", &exit_code));
+    CHECK(g_child.entry == 0x401000ULL);
+    CHECK(g_child.verified_child);
+    CHECK(avail() == baseline_free);
+
+    // 6c. Preferred base < 0x400000 (0x100000) is always rejected.
+    CHECK(!Process::PE64::launch("/BELOW_GUARD.EXE", "", &exit_code));
+    CHECK(avail() == baseline_free);
+
+    // 7. OOM after file load succeeds (mid child map_owned_page) -> rollback.
     {
-        // Reserve 64 + 75 transient file pages + 6 child pages = 145 free, which
-        // suffices to finish streaming (70 left) but fails mid child map (103+ needed).
         auto held = squeeze(145);
         const uint64_t before = avail();
         g_child = {};
@@ -420,11 +570,75 @@ int main()
     CHECK(!Process::PE64::launch("/LARGE17.EXE", "", &exit_code));
     CHECK(avail() == baseline_free);
 
+    // 9. Kernel overlap at 0x400000 rejects non-relocatable 0x400000 PE while
+    // relocatable 0x400000 PE cleanly rebases to >= 4 GiB.
+    {
+        BootOptions kernel_overlaps{};
+        kernel_overlaps.kernel_base = 0x100000ULL;
+        kernel_overlaps.kernel_size = 0x304000ULL; // reaches 0x404000
+        init_kernel_vm(kernel_overlaps);
+        VFS::set_read_only_file_streamer(test_file_streamer);
+        const uint64_t free_now = avail();
+
+        CHECK(!Process::PE64::launch("/LOWBASE_NORELOC.EXE", "", &exit_code));
+        CHECK(avail() == free_now);
+
+        g_child = {};
+        g_child.pre_launch_free = free_now;
+        g_child.image_pages = 3;
+        g_child.min_used_pages = 9;
+        g_child.max_used_pages = 20;
+        CHECK(Process::PE64::launch("/LOWBASE_RELOC.EXE", "", &exit_code));
+        CHECK(g_child.entry == 0x411000ULL);
+        CHECK(g_child.verified_child);
+        CHECK(avail() == free_now);
+
+        // Relocatable image near 1 GiB limit (0x3FFE0000) jumps to 4 GiB when blocked.
+        g_lowbase_reloc_small_pe = build_small_pe(0x3FFE0000ULL, true);
+        BootOptions near_1g_blocked{};
+        near_1g_blocked.framebuffer_base = 0x3FFE0000ULL;
+        near_1g_blocked.framebuffer_size = 0x20000ULL;
+        init_kernel_vm(near_1g_blocked);
+        VFS::set_read_only_file_streamer(test_file_streamer);
+        const uint64_t free_1g = avail();
+        g_child = {};
+        g_child.pre_launch_free = free_1g;
+        g_child.image_pages = 3;
+        g_child.min_used_pages = 9;
+        g_child.max_used_pages = 20;
+        CHECK(Process::PE64::launch("/LOWBASE_RELOC.EXE", "", &exit_code));
+        CHECK(g_child.entry == 0x100001000ULL);
+        CHECK(g_child.verified_child);
+        CHECK(avail() == free_1g);
+        g_lowbase_reloc_small_pe = build_small_pe(0x400000ULL, true);
+    }
+
+    // 10. Framebuffer overlap and non-conventional EFI memory block 0x400000
+    // non-relocatable launches with zero leaks.
+    {
+        BootOptions fb_overlaps{};
+        fb_overlaps.framebuffer_base = 0x405000ULL; // overlaps child stack
+        fb_overlaps.framebuffer_size = 0x1000ULL;
+        init_kernel_vm(fb_overlaps);
+        VFS::set_read_only_file_streamer(test_file_streamer);
+        const uint64_t free_now = avail();
+        CHECK(!Process::PE64::launch("/LOWBASE_NORELOC.EXE", "", &exit_code));
+        CHECK(avail() == free_now);
+
+        BootOptions reserved_4mb{};
+        reserved_4mb.block_4mb_non_conventional = true;
+        init_kernel_vm(reserved_4mb);
+        VFS::set_read_only_file_streamer(test_file_streamer);
+        const uint64_t free_res = avail();
+        CHECK(!Process::PE64::launch("/LOWBASE_NORELOC.EXE", "", &exit_code));
+        CHECK(avail() == free_res);
+    }
+
     (void)kt;
     Memory::host_phys_base = nullptr;
 
     if (failures != 0)
         return 1;
-    std::puts("PASS: PE32+ transient-page loader loads >256 KiB 17-section PE and cleans up on all failure paths");
+    std::puts("PASS: PE32+ transient-page loader handles >256 KiB 17-section PE, non-relocatable 0x400000 images, and collision/OOM cleanup");
     return 0;
 }

@@ -5,6 +5,7 @@
 #include "../filesystem/vfs.hpp"
 #include "../core/logger.hpp"
 #include "../memory/physical.hpp"
+#include "../memory/phys_access.hpp"
 #include "../memory/virtual.hpp"
 
 #include <stddef.h>
@@ -74,8 +75,7 @@ namespace
     void copy_to_physical(uint64_t destination, const uint8_t* source,
                           size_t length)
     {
-        volatile uint8_t* output = reinterpret_cast<volatile uint8_t*>(
-            static_cast<uintptr_t>(destination));
+        volatile uint8_t* output = Memory::phys_to_ptr(destination);
         for (size_t index = 0; index < length; ++index)
             output[index] = source[index];
     }

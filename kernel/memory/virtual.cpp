@@ -18,9 +18,31 @@ namespace
     constexpr uint64_t ADDRESS_MASK = 0x000FFFFFFFFFF000ULL;
     constexpr uint64_t MAX_PHYSICAL_ADDRESS = 0x100000000ULL;
     constexpr uint64_t MAX_VIRTUAL_ADDRESS = 0x0000800000000000ULL;
+    constexpr uint64_t USER_LOW_WINDOW_MIN = 0x400000ULL;
+    constexpr uint64_t USER_LOW_WINDOW_MAX = 0x40000000ULL;
     constexpr uint64_t USER_MIN_ADDRESS = 0x100000000ULL;
     /* The current address-space clone isolates PML4 entry zero only. */
     constexpr uint64_t USER_MAX_ADDRESS = 0x0000008000000000ULL;
+
+    static_assert(USER_LOW_WINDOW_MIN < USER_LOW_WINDOW_MAX &&
+                      USER_LOW_WINDOW_MAX <= USER_MIN_ADDRESS,
+                  "Low user window must stay below 4 GiB and keep the 4 MiB guard");
+
+    bool is_user_address(uint64_t virtual_address)
+    {
+        return (virtual_address >= USER_LOW_WINDOW_MIN &&
+                virtual_address < USER_LOW_WINDOW_MAX) ||
+               (virtual_address >= USER_MIN_ADDRESS &&
+                virtual_address < USER_MAX_ADDRESS);
+    }
+
+#if !defined(HEARTOS_HOST_TEST)
+    constexpr unsigned int PHYS_DIRECT_MAP_PML4_INDEX = 510;
+    static_assert(((Memory::PHYS_DIRECT_MAP_BASE >> 39) & 0x1FF) ==
+                      PHYS_DIRECT_MAP_PML4_INDEX,
+                  "Physical direct-map base must match PML4[510]");
+    alignas(Memory::Virtual::PAGE_SIZE) uint64_t high_phys_pdpt[512] = {};
+#endif
 
     uint64_t root_table_address = 0;
     bool paging_initialized = false;
@@ -244,8 +266,8 @@ namespace
         uint64_t root_table, uint64_t virtual_address,
         uint64_t* physical_address, bool require_writable)
     {
-        if (!root_table || virtual_address < USER_MIN_ADDRESS ||
-            virtual_address >= USER_MAX_ADDRESS || !canonical(virtual_address))
+        if (!root_table || !is_user_address(virtual_address) ||
+            !canonical(virtual_address))
             return false;
         const unsigned int pml4_index =
             static_cast<unsigned int>((virtual_address >> 39) & 0x1FF);
@@ -411,6 +433,9 @@ namespace Memory
     {
         bool initialize()
         {
+#if !defined(HEARTOS_HOST_TEST)
+            Memory::high_phys_window_enabled = false;
+#endif
             nx_active = enable_cpu_nx();
             if (!nx_active)
             {
@@ -432,6 +457,50 @@ namespace Memory
                 root_table_address = 0;
                 return false;
             }
+#if !defined(HEARTOS_HOST_TEST)
+            volatile uint64_t* const pml4 = table_at(root);
+            const uint64_t pml4_entry0 = pml4[0];
+            const uint64_t high_pdpt_phys =
+                Memory::ptr_to_phys(high_phys_pdpt);
+            if (!(pml4_entry0 & PRESENT) || (pml4_entry0 & LARGE_PAGE) ||
+                high_pdpt_phys >= MAX_PHYSICAL_ADDRESS ||
+                ((pml4[PHYS_DIRECT_MAP_PML4_INDEX] & PRESENT) != 0 &&
+                 (pml4[PHYS_DIRECT_MAP_PML4_INDEX] & ADDRESS_MASK) !=
+                     high_pdpt_phys))
+            {
+                paging_initialized = false;
+                root_table_address = 0;
+                return false;
+            }
+
+            volatile uint64_t* const kernel_pdpt = table_at(pml4_entry0);
+            for (unsigned int index = 0; index < 512; ++index)
+                high_phys_pdpt[index] = 0;
+            for (unsigned int gigabyte = 0; gigabyte < 4; ++gigabyte)
+            {
+                if (kernel_pdpt[gigabyte] & PRESENT)
+                {
+                    high_phys_pdpt[gigabyte] =
+                        kernel_pdpt[gigabyte] &
+                        ~(OWNED_TABLE | USER_ACCESSIBLE);
+                }
+            }
+
+            pml4[PHYS_DIRECT_MAP_PML4_INDEX] =
+                high_pdpt_phys | PRESENT | WRITABLE;
+            hw_write_cr3(root);
+
+            uint64_t direct_translated = 0;
+            if (!translate(Memory::PHYS_DIRECT_MAP_BASE + 0x10000,
+                           &direct_translated) ||
+                direct_translated != 0x10000)
+            {
+                paging_initialized = false;
+                root_table_address = 0;
+                return false;
+            }
+            Memory::high_phys_window_enabled = true;
+#endif
             return true;
         }
 
@@ -812,8 +881,7 @@ namespace Memory
             if (!paging_initialized || !nx_active ||
                 !valid_user_page_permissions(permissions) ||
                 !valid_address_space(address_space) ||
-                virtual_address < USER_MIN_ADDRESS ||
-                virtual_address >= USER_MAX_ADDRESS ||
+                !is_user_address(virtual_address) ||
                 !canonical(virtual_address) ||
                 (virtual_address & (PAGE_SIZE - 1)) != 0 ||
                 physical_address >= MAX_PHYSICAL_ADDRESS ||
@@ -832,6 +900,147 @@ namespace Memory
             volatile uint64_t* const root =
                 table_at(address_space->root_physical_address);
             volatile uint64_t* const pdpt = table_at(root[0]);
+            const uint64_t pte_value =
+                physical_address | PRESENT | USER_ACCESSIBLE |
+                (user_page_permission_has(permissions, UserPageWrite)
+                    ? WRITABLE : 0) |
+                (user_page_permission_has(permissions, UserPageExecute)
+                    ? 0 : NO_EXECUTE);
+
+            if (pdpt_index == 0)
+            {
+                const uint64_t saved_pdpt0 = pdpt[0];
+                uint64_t created_pd = 0;
+                bool cloned_pd = false;
+                volatile uint64_t* pd = nullptr;
+
+                if ((saved_pdpt0 & PRESENT) && (saved_pdpt0 & OWNED_TABLE))
+                {
+                    if (saved_pdpt0 & LARGE_PAGE)
+                        return false;
+                    pd = table_at(saved_pdpt0);
+                }
+                else
+                {
+                    created_pd = Memory::Physical::allocate_page();
+                    if (!created_pd || created_pd >= MAX_PHYSICAL_ADDRESS)
+                        return false;
+                    pd = table_at(created_pd);
+                    if (saved_pdpt0 & PRESENT)
+                    {
+                        if (saved_pdpt0 & LARGE_PAGE)
+                        {
+                            const uint64_t base_1g = saved_pdpt0 & ADDRESS_MASK &
+                                                     ~((1ULL << 30) - 1);
+                            const uint64_t inherited =
+                                PRESENT |
+                                (saved_pdpt0 & (WRITABLE | NO_EXECUTE)) |
+                                LARGE_PAGE;
+                            for (unsigned int index = 0; index < 512; ++index)
+                            {
+                                pd[index] =
+                                    (base_1g +
+                                     static_cast<uint64_t>(index) *
+                                         (1ULL << 21)) |
+                                    inherited;
+                            }
+                        }
+                        else
+                        {
+                            copy_table(created_pd, saved_pdpt0 & ADDRESS_MASK);
+                            for (unsigned int index = 0; index < 512; ++index)
+                                pd[index] &= ~(OWNED_TABLE | USER_ACCESSIBLE);
+                        }
+                    }
+                    cloned_pd = true;
+                }
+
+                const uint64_t saved_pde = pd[pd_index];
+                uint64_t created_pt = 0;
+                volatile uint64_t* pt = nullptr;
+
+                if ((saved_pde & PRESENT) && (saved_pde & OWNED_TABLE))
+                {
+                    if (saved_pde & LARGE_PAGE)
+                    {
+                        if (cloned_pd)
+                            Memory::Physical::free_page(created_pd);
+                        return false;
+                    }
+                    pt = table_at(saved_pde);
+                    if ((pt[pt_index] & (PRESENT | USER_ACCESSIBLE)) ==
+                        (PRESENT | USER_ACCESSIBLE))
+                    {
+                        if (cloned_pd)
+                            Memory::Physical::free_page(created_pd);
+                        return false;
+                    }
+                }
+                else if ((saved_pde & PRESENT) && (saved_pde & LARGE_PAGE))
+                {
+                    created_pt = Memory::Physical::allocate_page();
+                    if (!created_pt || created_pt >= MAX_PHYSICAL_ADDRESS)
+                    {
+                        if (cloned_pd)
+                            Memory::Physical::free_page(created_pd);
+                        return false;
+                    }
+                    pt = table_at(created_pt);
+                    const uint64_t base_2m =
+                        saved_pde & ADDRESS_MASK & ~((1ULL << 21) - 1);
+                    const uint64_t inherited =
+                        PRESENT | (saved_pde & (WRITABLE | NO_EXECUTE));
+                    for (unsigned int index = 0; index < 512; ++index)
+                    {
+                        pt[index] =
+                            (base_2m +
+                             static_cast<uint64_t>(index) * PAGE_SIZE) |
+                            inherited;
+                    }
+                }
+                else if (saved_pde & PRESENT)
+                {
+                    if (cloned_pd)
+                        Memory::Physical::free_page(created_pd);
+                    return false;
+                }
+                else
+                {
+                    created_pt = Memory::Physical::allocate_page();
+                    if (!created_pt || created_pt >= MAX_PHYSICAL_ADDRESS)
+                    {
+                        if (cloned_pd)
+                            Memory::Physical::free_page(created_pd);
+                        return false;
+                    }
+                    pt = table_at(created_pt);
+                }
+
+                pt[pt_index] = pte_value;
+                if (created_pt != 0)
+                {
+                    pd[pd_index] = created_pt | PRESENT | WRITABLE |
+                                   USER_ACCESSIBLE | OWNED_TABLE;
+                }
+                else
+                {
+                    pd[pd_index] |= USER_ACCESSIBLE | WRITABLE;
+                }
+                if (cloned_pd)
+                {
+                    pdpt[0] = created_pd | PRESENT | WRITABLE |
+                              USER_ACCESSIBLE | OWNED_TABLE;
+                }
+                else
+                {
+                    pdpt[0] |= USER_ACCESSIBLE | WRITABLE;
+                }
+                root[0] |= USER_ACCESSIBLE | WRITABLE;
+                if (current_cr3() == address_space->root_physical_address)
+                    invalidate(virtual_address);
+                return true;
+            }
+
             /* Never make a pre-existing shared kernel subtree user-accessible. */
             if ((pdpt[pdpt_index] & PRESENT) &&
                 !(pdpt[pdpt_index] & OWNED_TABLE))
@@ -871,11 +1080,7 @@ namespace Memory
                 return false;
             }
 
-            pt[pt_index] = physical_address | PRESENT | USER_ACCESSIBLE |
-                (user_page_permission_has(permissions, UserPageWrite)
-                    ? WRITABLE : 0) |
-                (user_page_permission_has(permissions, UserPageExecute)
-                    ? 0 : NO_EXECUTE);
+            pt[pt_index] = pte_value;
             root[0] |= USER_ACCESSIBLE | WRITABLE;
             if (current_cr3() == address_space->root_physical_address)
                 invalidate(virtual_address);
@@ -887,8 +1092,7 @@ namespace Memory
         {
             Memory::IrqSpinLockGuard lock_guard(page_table_lock);
             if (!paging_initialized || !valid_address_space(address_space) ||
-                virtual_address < USER_MIN_ADDRESS ||
-                virtual_address >= USER_MAX_ADDRESS ||
+                !is_user_address(virtual_address) ||
                 !canonical(virtual_address) ||
                 (virtual_address & (PAGE_SIZE - 1)) != 0)
             {
@@ -917,6 +1121,114 @@ namespace Memory
             volatile uint64_t* const pt_entry = &pt[pt_index];
             if (!(*pt_entry & PRESENT) || !(*pt_entry & USER_ACCESSIBLE))
                 return false;
+
+            if (pdpt_index == 0)
+            {
+                if (!(*pdpt_entry & OWNED_TABLE) || !(*pd_entry & OWNED_TABLE))
+                    return false;
+
+                volatile uint64_t* const kernel_root =
+                    table_at(root_table_address);
+                uint64_t orig_pdpt0 = 0;
+                if ((kernel_root[0] & PRESENT) &&
+                    !(kernel_root[0] & LARGE_PAGE))
+                {
+                    orig_pdpt0 = table_at(kernel_root[0])[0] &
+                                 ~(OWNED_TABLE | USER_ACCESSIBLE);
+                }
+
+                uint64_t orig_pde = 0;
+                if ((orig_pdpt0 & PRESENT) && (orig_pdpt0 & LARGE_PAGE))
+                {
+                    const uint64_t base_1g =
+                        orig_pdpt0 & ADDRESS_MASK & ~((1ULL << 30) - 1);
+                    orig_pde =
+                        (base_1g +
+                         static_cast<uint64_t>(pd_index) * (1ULL << 21)) |
+                        PRESENT | (orig_pdpt0 & (WRITABLE | NO_EXECUTE)) |
+                        LARGE_PAGE;
+                }
+                else if (orig_pdpt0 & PRESENT)
+                {
+                    orig_pde = table_at(orig_pdpt0)[pd_index] &
+                               ~(OWNED_TABLE | USER_ACCESSIBLE);
+                }
+
+                if ((orig_pde & PRESENT) && (orig_pde & LARGE_PAGE))
+                {
+                    const uint64_t base_2m =
+                        orig_pde & ADDRESS_MASK & ~((1ULL << 21) - 1);
+                    *pt_entry =
+                        (base_2m +
+                         static_cast<uint64_t>(pt_index) * PAGE_SIZE) |
+                        PRESENT | (orig_pde & (WRITABLE | NO_EXECUTE));
+                    if (current_cr3() == address_space->root_physical_address)
+                        invalidate(virtual_address);
+
+                    bool any_user_pte = false;
+                    for (unsigned int index = 0; index < 512; ++index)
+                    {
+                        if ((pt[index] & (PRESENT | USER_ACCESSIBLE)) ==
+                            (PRESENT | USER_ACCESSIBLE))
+                        {
+                            any_user_pte = true;
+                            break;
+                        }
+                    }
+                    if (!any_user_pte)
+                    {
+                        const uint64_t saved_pde = *pd_entry;
+                        *pd_entry = orig_pde;
+                        invalidate(Memory::ptr_to_phys(
+                            const_cast<uint64_t*>(pt)));
+                        if (!Memory::Physical::free_page(
+                                saved_pde & ADDRESS_MASK))
+                        {
+                            *pd_entry = saved_pde;
+                            return false;
+                        }
+                    }
+                }
+                else
+                {
+                    *pt_entry = 0;
+                    if (current_cr3() == address_space->root_physical_address)
+                        invalidate(virtual_address);
+                    if (!release_owned_empty_table(pd_entry, pt))
+                        return false;
+                }
+
+                bool any_owned_pt = false;
+                for (unsigned int index = 0; index < 512; ++index)
+                {
+                    if ((pd[index] & OWNED_TABLE) != 0)
+                    {
+                        any_owned_pt = true;
+                        break;
+                    }
+                }
+                if (!any_owned_pt)
+                {
+                    if (orig_pdpt0 & PRESENT)
+                    {
+                        const uint64_t saved_pdpt0 = *pdpt_entry;
+                        *pdpt_entry = orig_pdpt0;
+                        invalidate(Memory::ptr_to_phys(
+                            const_cast<uint64_t*>(pd)));
+                        if (!Memory::Physical::free_page(
+                                saved_pdpt0 & ADDRESS_MASK))
+                        {
+                            *pdpt_entry = saved_pdpt0;
+                            return false;
+                        }
+                    }
+                    else if (!release_owned_empty_table(pdpt_entry, pd))
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            }
 
             *pt_entry = 0;
             if (current_cr3() == address_space->root_physical_address)
@@ -956,8 +1268,7 @@ namespace Memory
         {
             Memory::IrqSpinLockGuard lock_guard(page_table_lock);
             if (!permissions || !valid_address_space(address_space) ||
-                virtual_address < USER_MIN_ADDRESS ||
-                virtual_address >= USER_MAX_ADDRESS ||
+                !is_user_address(virtual_address) ||
                 !canonical(virtual_address))
                 return false;
             const unsigned int pml4_index =

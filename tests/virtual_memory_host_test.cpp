@@ -958,6 +958,146 @@ static void test_allocation_exhaustion_and_rollback()
     finish_case(k);
 }
 
+static void test_low_user_large_page_split_and_isolation()
+{
+    Kernel k = boot_kernel(true);
+    const uint64_t before = avail();
+    const uint64_t low_base = 0x400000ULL;
+    const uint64_t low_end_test = 0x3FFFF000ULL;
+    uint64_t pa = 0;
+
+    V::AddressSpace a{};
+    V::AddressSpace b{};
+    CHECK(V::create_address_space(&a));
+    CHECK(V::create_address_space(&b));
+
+    const uint64_t code_a = take();
+    const uint64_t data_a = take();
+    const uint64_t code_b = take();
+    const uint64_t high_a = take();
+    const uint64_t after_pages = avail();
+
+    // Null and kernel guard [0, 0x400000) and [1 GiB, 4 GiB) must be rejected
+    // cleanly without touching tables or leaking pages.
+    CHECK(!V::map_user_page(&a, 0, code_a, V::USER_PAGE_READ));
+    CHECK(!V::map_user_page(&a, PAGE, code_a, V::USER_PAGE_READ));
+    CHECK(!V::map_user_page(&a, 0x10000ULL, code_a, V::USER_PAGE_READ));
+    CHECK(!V::map_user_page(&a, 0x100000ULL, code_a, V::USER_PAGE_READ));
+    CHECK(!V::map_user_page(&a, 0x3FF000ULL, code_a, V::USER_PAGE_READ));
+    CHECK(!V::map_user_page(&a, GIB, code_a, V::USER_PAGE_READ_WRITE));
+    CHECK(!V::map_user_page(&a, 0x80000000ULL, code_a, V::USER_PAGE_READ_WRITE));
+    CHECK(!V::map_user_page(&a, 0xFFFFF000ULL, code_a, V::USER_PAGE_READ_WRITE));
+    CHECK(avail() == after_pages);
+    CHECK(unchanged(k.pdpt, k.pdpt_before));
+    CHECK(unchanged(k.pd0, k.pd0_before));
+
+    // Mapping at 0x400000 splits cloned PD (1 page) + PT for pd0[2] (1 page).
+    CHECK(V::map_user_page(&a, low_base, code_a, V::USER_PAGE_READ_EXECUTE));
+    CHECK(avail() == after_pages - 2);
+    // Mapping a second page inside the same 2 MiB block allocates 0 tables.
+    CHECK(V::map_user_page(&a, low_base + PAGE, data_a, V::USER_PAGE_READ_WRITE));
+    CHECK(avail() == after_pages - 2);
+    // Mapping near top of safe <1 GiB window (pd0[511]) allocates 1 PT.
+    CHECK(V::map_user_page(&a, low_end_test, high_a, V::USER_PAGE_READ));
+    CHECK(avail() == after_pages - 3);
+
+    // Shared kernel tables must remain byte-for-byte untouched and supervisor-only.
+    CHECK(unchanged(k.pdpt, k.pdpt_before));
+    CHECK(unchanged(k.pd0, k.pd0_before));
+    CHECK((table(k.pd0)[2] & (P | PS | US)) == (P | PS));
+    CHECK(!V::translate_user_in_address_space(&a, 0x10000ULL, &pa));
+    CHECK(!V::translate_user_in_address_space(&a, 0x200000ULL, &pa));
+    // Unclaimed 4 KiB sibling in split pd0[2] remains supervisor identity map,
+    // NOT user-accessible.
+    CHECK(!V::translate_user_in_address_space(&a, low_base + 2 * PAGE, &pa));
+    CHECK(V::translate_in_address_space(&a, low_base + 2 * PAGE, &pa) &&
+          pa == low_base + 2 * PAGE);
+    const uint64_t* sibling_pte = walk_pte(a.root_physical_address, low_base + 2 * PAGE);
+    CHECK(sibling_pte && (*sibling_pte & (P | W | US)) == (P | W));
+    CHECK(!V::unmap_user_page(&a, low_base + 2 * PAGE));
+
+    // Verify user PTE permissions, translation, and W^X / duplicate rejection.
+    const uint64_t* pte0 = walk_pte(a.root_physical_address, low_base);
+    const uint64_t* pte1 = walk_pte(a.root_physical_address, low_base + PAGE);
+    CHECK(pte0 && (*pte0 & MASK) == code_a &&
+          (*pte0 & (P | W | US | NX)) == (P | US));
+    CHECK(pte1 && (*pte1 & MASK) == data_a &&
+          (*pte1 & (P | W | US | NX)) == (P | W | US | NX));
+    V::UserPagePermissions perm = 0;
+    CHECK(V::user_page_permissions_in_address_space(&a, low_base, &perm) &&
+          perm == V::USER_PAGE_READ_EXECUTE);
+    CHECK(V::user_page_permissions_in_address_space(&a, low_base + PAGE, &perm) &&
+          perm == V::USER_PAGE_READ_WRITE);
+    CHECK(!V::user_page_permissions_in_address_space(&a, low_base + 2 * PAGE, &perm));
+    CHECK(!V::map_user_page(&a, low_base, code_b, V::USER_PAGE_READ)); // duplicate user page
+    CHECK(V::translate_user_in_address_space(&a, low_base + 0x42, &pa) &&
+          pa == code_a + 0x42);
+    CHECK(V::translate_user_in_address_space(&a, low_base + PAGE, &pa, true) &&
+          pa == data_a);
+    CHECK(!V::translate_user_in_address_space(&a, low_base, &pa, true));
+
+    // Unclaimed PDE pd0[0..1] in clone a remains supervisor-only 2 MiB leaf.
+    const uint64_t a_pd = table(clone_root_pdpt(a))[0] & MASK;
+    CHECK((table(a_pd)[0] & (P | PS | US | OWNED)) == (P | PS));
+    CHECK((table(a_pd)[1] & (P | PS | US | OWNED)) == (P | PS));
+    CHECK((table(a_pd)[2] & (P | W | US | OWNED)) == (P | W | US | OWNED));
+
+    // Process isolation: clone b maps the exact same VA 0x400000 independently,
+    // while active kernel root still translates 0x400000 -> 0x400000 supervisor.
+    CHECK(V::map_user_page(&b, low_base, code_b, V::USER_PAGE_READ_EXECUTE));
+    CHECK(V::translate_user_in_address_space(&b, low_base, &pa) && pa == code_b);
+    CHECK(V::translate_user_in_address_space(&a, low_base, &pa) && pa == code_a);
+    CHECK(V::translate(low_base, &pa) && pa == low_base);
+    CHECK(V::activate_address_space(&a));
+    CHECK(V::user_range_readable(low_base, 2 * PAGE));
+    CHECK(!V::user_range_readable(low_base, 3 * PAGE));
+    CHECK(V::user_range_writable(low_base + PAGE, PAGE));
+    CHECK(!V::user_range_writable(low_base, PAGE));
+    CHECK(!V::user_range_readable(0x3FF000ULL, PAGE));
+    const V::AddressSpace original_k{k.root};
+    CHECK(V::activate_address_space(&original_k));
+
+    // Unmapping every user page in a restores split PT -> 2 MiB leaf and PD -> shared PD.
+    CHECK(V::unmap_user_page(&a, low_base));
+    CHECK(V::unmap_user_page(&a, low_base + PAGE));
+    CHECK((table(a_pd)[2] & (P | PS | US | OWNED)) == (P | PS));
+    CHECK(V::unmap_user_page(&a, low_end_test));
+    CHECK(table(clone_root_pdpt(a))[0] == k.pdpt_before[0]);
+    CHECK(avail() == after_pages - 2); // only clone b holds PD + PT
+
+    // OOM rollback during low-address split (needs PD + PT = 2 pages on clean clone).
+    {
+        CHECK(V::destroy_address_space(&a));
+        CHECK(V::create_address_space(&a));
+        const std::vector<uint64_t> a_pdpt_before = snapshot(clone_root_pdpt(a));
+        {
+            std::vector<uint64_t> taken = squeeze(0);
+            CHECK(!V::map_user_page(&a, low_base, code_a, V::USER_PAGE_READ_EXECUTE));
+            CHECK(avail() == 0);
+            CHECK(unchanged(clone_root_pdpt(a), a_pdpt_before));
+            give_back(taken);
+        }
+        {
+            std::vector<uint64_t> taken = squeeze(1); // enough for PD, not PT
+            CHECK(!V::map_user_page(&a, low_base, code_a, V::USER_PAGE_READ_EXECUTE));
+            CHECK(avail() == 1);
+            CHECK(unchanged(clone_root_pdpt(a), a_pdpt_before));
+            give_back(taken);
+        }
+    }
+
+    // destroy_address_space frees b's owned PD+PT cleanly without freeing shared leaves.
+    CHECK(V::destroy_address_space(&a));
+    CHECK(V::destroy_address_space(&b));
+    CHECK(avail() == before - 4);
+    CHECK(Memory::Physical::free_page(code_a));
+    CHECK(Memory::Physical::free_page(data_a));
+    CHECK(Memory::Physical::free_page(code_b));
+    CHECK(Memory::Physical::free_page(high_a));
+    CHECK(avail() == before);
+    finish_case(k);
+}
+
 static void test_real_self_tests_on_simulated_ram()
 {
     // The kernel's own boot self-tests run against the simulated root. The
@@ -976,13 +1116,11 @@ static void test_real_self_tests_on_simulated_ram()
 
 int main()
 {
-    void* ram = std::aligned_alloc(PAGE, RAM_BYTES);
-    if (!ram)
-    {
-        std::fputs("FAIL: cannot allocate simulated RAM\n", stderr);
-        return 1;
-    }
-    Memory::host_phys_base = static_cast<uint8_t*>(ram);
+    std::vector<uint8_t> backing(RAM_BYTES + PAGE);
+    const uintptr_t raw = reinterpret_cast<uintptr_t>(backing.data());
+    uint8_t* const ram = reinterpret_cast<uint8_t*>((raw + PAGE - 1) &
+                                                    ~uintptr_t(PAGE - 1));
+    Memory::host_phys_base = ram;
 
     test_initialize_and_nx_failsafe();
     test_alignment_canonical_range_rejection();
@@ -993,9 +1131,10 @@ int main()
     test_clone_shares_kernel_tables_without_owning_them();
     test_user_mapping_requires_nx();
     test_allocation_exhaustion_and_rollback();
+    test_low_user_large_page_split_and_isolation();
     test_real_self_tests_on_simulated_ram();
 
-    std::free(ram);
+    Memory::host_phys_base = nullptr;
     if (failures != 0)
     {
         std::fprintf(stderr, "%d check(s) failed\n", failures);

@@ -272,6 +272,45 @@ int main()
     make_relocated_image(); put32(0x484, 9);
     if (!rejected("reject malformed relocation block size", Error::InvalidRelocations)) return 1;
 
+    // Low <4 GiB preferred base handling: [0x400000, 0x40000000) is accepted,
+    // while <0x400000 and [0x40000000, 0x100000000) are rejected.
+    valid_image();
+    put64(OPTIONAL_OFFSET + 24, 0x400000ULL);
+    if (!Process::PE64::inspect(image, sizeof(image), &plan, &error) ||
+        plan.preferred_base != 0x400000ULL || plan.entry != 0x401000ULL ||
+        plan.relocation_count != 0)
+    {
+        std::fputs("FAIL: accept preferred base 0x400000 without relocations\n",
+                   stderr);
+        return 1;
+    }
+    make_relocated_image();
+    put64(OPTIONAL_OFFSET + 24, 0x800000ULL);
+    if (!Process::PE64::inspect(image, sizeof(image), &plan, &error) ||
+        !Process::PE64::materialize(image, sizeof(image), &plan,
+                                    mapped_image, sizeof(mapped_image)) ||
+        !Process::PE64::apply_relocations(mapped_image, sizeof(mapped_image),
+                                          &plan, 0x400000ULL) ||
+        Process::PE64::apply_relocations(mapped_image, sizeof(mapped_image),
+                                         &plan, 0x100000ULL) ||
+        Process::PE64::apply_relocations(mapped_image, sizeof(mapped_image),
+                                         &plan, 0x80000000ULL))
+    {
+        std::fputs("FAIL: validate <4 GiB safe window in apply_relocations\n",
+                   stderr);
+        return 1;
+    }
+    valid_image(); put64(OPTIONAL_OFFSET + 24, 0x100000ULL);
+    if (!rejected("reject low kernel preferred base 0x100000", Error::InvalidHeader)) return 1;
+    valid_image(); put64(OPTIONAL_OFFSET + 24, 0x200000ULL);
+    if (!rejected("reject below-guard preferred base 0x200000", Error::InvalidHeader)) return 1;
+    valid_image(); put64(OPTIONAL_OFFSET + 24, 0x80000000ULL);
+    if (!rejected("reject unsafe 2 GiB preferred base 0x80000000", Error::InvalidHeader)) return 1;
+    valid_image(); put64(OPTIONAL_OFFSET + 24, 0x3FFF0000ULL);
+    put32(OPTIONAL_OFFSET + 56, 0x20000);
+    // Image spans [0x3FFF0000, 0x40010000) crossing the 1 GiB safe boundary.
+    if (!rejected("reject low-window overflow crossing 1 GiB boundary", Error::InvalidHeader)) return 1;
+
     // Test >256 KiB PE with 17 sections (and 32 max) over noncontiguous 4 KiB
     // FileView pages, including a relocation + import + 32nd section past 256 KiB.
     {

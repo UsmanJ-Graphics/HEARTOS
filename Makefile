@@ -63,10 +63,10 @@ $(BUILD)/stage2.bin: boot/HeartBoot/stage2/stage2.asm boot/HeartBoot/stage2/gdt.
 $(BUILD)/kernel_entry.o: kernel/core/kernel_entry.asm | $(BUILD)
 	$(NASM) -f elf64 $< -o $@
 
-$(BUILD)/kernel_main.o: kernel/core/kernel_main.cpp kernel/core/logger.hpp kernel/core/shell.hpp kernel/cpu/segments.hpp kernel/cpu/user_mode.hpp kernel/interrupts/interrupts.hpp kernel/drivers/keyboard.hpp kernel/drivers/mouse.hpp kernel/drivers/pci.hpp kernel/drivers/ahci.hpp kernel/memory/physical.hpp kernel/memory/heap.hpp kernel/memory/virtual.hpp kernel/process/scheduler.hpp kernel/process/process.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp kernel/filesystem/partition_table.hpp kernel/filesystem/fat32.hpp kernel/security/valve_manager.hpp kernel/heart/state_machine.hpp kernel/heart/instincts.hpp kernel/telemetry/cpu_accounting.hpp include/heartos_ipc.h include/heartos_boot.h | $(BUILD)
+$(BUILD)/kernel_main.o: kernel/core/kernel_main.cpp kernel/core/logger.hpp kernel/core/shell.hpp kernel/cpu/segments.hpp kernel/cpu/user_mode.hpp kernel/interrupts/interrupts.hpp kernel/drivers/keyboard.hpp kernel/drivers/mouse.hpp kernel/drivers/pci.hpp kernel/drivers/ahci.hpp kernel/memory/physical.hpp kernel/memory/phys_access.hpp kernel/memory/heap.hpp kernel/memory/virtual.hpp kernel/process/scheduler.hpp kernel/process/process.hpp kernel/process/pe_loader.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp kernel/filesystem/partition_table.hpp kernel/filesystem/fat32.hpp kernel/security/valve_manager.hpp kernel/heart/state_machine.hpp kernel/heart/instincts.hpp kernel/telemetry/cpu_accounting.hpp include/heartos_ipc.h include/heartos_boot.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/kernel_main_uefi.o: kernel/core/kernel_main.cpp kernel/core/logger.hpp kernel/core/shell.hpp kernel/cpu/segments.hpp kernel/cpu/user_mode.hpp kernel/interrupts/interrupts.hpp kernel/drivers/keyboard.hpp kernel/drivers/mouse.hpp kernel/drivers/pci.hpp kernel/drivers/ahci.hpp kernel/memory/physical.hpp kernel/memory/heap.hpp kernel/memory/virtual.hpp kernel/process/scheduler.hpp kernel/process/process.hpp kernel/process/user_shell.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp kernel/filesystem/partition_table.hpp kernel/filesystem/fat32.hpp kernel/security/valve_manager.hpp kernel/heart/state_machine.hpp kernel/heart/instincts.hpp kernel/telemetry/cpu_accounting.hpp include/heartos_ipc.h include/heartos_boot.h | $(BUILD)
+$(BUILD)/kernel_main_uefi.o: kernel/core/kernel_main.cpp kernel/core/logger.hpp kernel/core/shell.hpp kernel/cpu/segments.hpp kernel/cpu/user_mode.hpp kernel/interrupts/interrupts.hpp kernel/drivers/keyboard.hpp kernel/drivers/mouse.hpp kernel/drivers/pci.hpp kernel/drivers/ahci.hpp kernel/memory/physical.hpp kernel/memory/phys_access.hpp kernel/memory/heap.hpp kernel/memory/virtual.hpp kernel/process/scheduler.hpp kernel/process/process.hpp kernel/process/pe_loader.hpp kernel/process/user_shell.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp kernel/filesystem/partition_table.hpp kernel/filesystem/fat32.hpp kernel/security/valve_manager.hpp kernel/heart/state_machine.hpp kernel/heart/instincts.hpp kernel/telemetry/cpu_accounting.hpp include/heartos_ipc.h include/heartos_boot.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -DHEARTOS_ENABLE_USER_SHELL -c $< -o $@
 
 $(BUILD)/user_shell.o: user/shell/main.c heart/HeartAI/bridge_shell.h user/shell/shell_api.h user/shell/shell_config.h user/shell/cpu_sample.h user/monitor/monitor.h user/gui/desktop.h include/heartos_syscall.h include/heartos_keyboard.h include/heartos_mouse.h include/heartos_ipc.h include/heartos_telemetry.h include/heartos_heart.h | $(BUILD)
@@ -107,7 +107,7 @@ $(BUILD)/user_shell_blob.o: $(BUILD)/user_shell.bin
 $(BUILD)/segments.o: kernel/cpu/segments.cpp kernel/cpu/segments.hpp kernel/process/scheduler.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/user_mode.o: kernel/cpu/user_mode.cpp kernel/cpu/user_mode.hpp kernel/cpu/segments.hpp kernel/core/logger.hpp kernel/interrupts/interrupts.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp kernel/process/scheduler.hpp kernel/syscall/syscall.hpp kernel/heart/self_test_history.hpp kernel/heart/state_machine.hpp include/heartos_syscall.h | $(BUILD)
+$(BUILD)/user_mode.o: kernel/cpu/user_mode.cpp kernel/cpu/user_mode.hpp kernel/cpu/segments.hpp kernel/core/logger.hpp kernel/interrupts/interrupts.hpp kernel/memory/physical.hpp kernel/memory/phys_access.hpp kernel/memory/virtual.hpp kernel/process/scheduler.hpp kernel/syscall/syscall.hpp kernel/heart/self_test_history.hpp kernel/heart/state_machine.hpp include/heartos_syscall.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/syscall.o: kernel/syscall/syscall.cpp kernel/syscall/syscall.hpp kernel/core/logger.hpp kernel/interrupts/interrupts.hpp kernel/memory/virtual.hpp kernel/memory/physical.hpp kernel/drivers/serial.hpp kernel/drivers/vga.hpp kernel/drivers/keyboard.hpp kernel/drivers/mouse.hpp kernel/process/scheduler.hpp kernel/process/process.hpp kernel/process/elf_loader.hpp kernel/process/pe_loader.hpp kernel/security/authorization.hpp kernel/security/valve_manager.hpp kernel/heart/state_machine.hpp kernel/heart/instincts.hpp kernel/telemetry/cpu_accounting.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp kernel/filesystem/fat32.hpp include/heartos_syscall.h include/heartos_keyboard.h include/heartos_mouse.h include/heartos_ipc.h include/heartos_telemetry.h include/heartos_heart.h | $(BUILD)
@@ -119,7 +119,7 @@ $(BUILD)/user_mode_entry.o: kernel/cpu/user_mode.asm | $(BUILD)
 $(BUILD)/shell.o: kernel/core/shell.cpp kernel/core/shell.hpp kernel/drivers/keyboard.hpp kernel/drivers/serial.hpp kernel/drivers/vga.hpp kernel/interrupts/interrupts.hpp kernel/memory/physical.hpp kernel/process/scheduler.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/interrupts.o: kernel/interrupts/interrupts.cpp kernel/interrupts/interrupts.hpp kernel/drivers/serial.hpp kernel/drivers/keyboard.hpp kernel/drivers/mouse.hpp kernel/process/scheduler.hpp kernel/process/process.hpp kernel/memory/physical.hpp kernel/heart/instincts.hpp kernel/heart/state_machine.hpp kernel/telemetry/cpu_accounting.hpp | $(BUILD)
+$(BUILD)/interrupts.o: kernel/interrupts/interrupts.cpp kernel/interrupts/interrupts.hpp kernel/drivers/serial.hpp kernel/drivers/keyboard.hpp kernel/drivers/mouse.hpp kernel/process/scheduler.hpp kernel/process/process.hpp kernel/memory/physical.hpp kernel/memory/phys_access.hpp kernel/heart/instincts.hpp kernel/heart/state_machine.hpp kernel/telemetry/cpu_accounting.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/physical.o: kernel/memory/physical.cpp kernel/memory/physical.hpp kernel/memory/critical_section.hpp kernel/memory/phys_access.hpp include/heartos_boot.h | $(BUILD)
@@ -128,7 +128,7 @@ $(BUILD)/physical.o: kernel/memory/physical.cpp kernel/memory/physical.hpp kerne
 $(BUILD)/heap.o: kernel/memory/heap.cpp kernel/memory/heap.hpp kernel/memory/physical.hpp kernel/memory/critical_section.hpp kernel/memory/phys_access.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/virtual.o: kernel/memory/virtual.cpp kernel/memory/virtual.hpp kernel/memory/user_permissions.hpp kernel/memory/nx.hpp kernel/memory/physical.hpp kernel/memory/critical_section.hpp | $(BUILD)
+$(BUILD)/virtual.o: kernel/memory/virtual.cpp kernel/memory/virtual.hpp kernel/memory/phys_access.hpp kernel/memory/user_permissions.hpp kernel/memory/nx.hpp kernel/memory/physical.hpp kernel/memory/critical_section.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/isr.o: kernel/interrupts/isr.asm | $(BUILD)
@@ -140,7 +140,7 @@ $(BUILD)/logger.o: kernel/core/logger.cpp kernel/core/logger.hpp kernel/drivers/
 $(BUILD)/vga.o: kernel/drivers/vga.cpp kernel/drivers/vga.hpp include/heartos_boot.h include/heartos_syscall.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/ahci.o: kernel/drivers/ahci.cpp kernel/drivers/ahci.hpp kernel/drivers/pci.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp | $(BUILD)
+$(BUILD)/ahci.o: kernel/drivers/ahci.cpp kernel/drivers/ahci.hpp kernel/drivers/pci.hpp kernel/memory/physical.hpp kernel/memory/phys_access.hpp kernel/memory/virtual.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/pci.o: kernel/drivers/pci.cpp kernel/drivers/pci.hpp kernel/drivers/io.hpp | $(BUILD)
@@ -158,7 +158,7 @@ $(BUILD)/mouse.o: kernel/drivers/mouse.cpp kernel/drivers/mouse.hpp kernel/drive
 $(BUILD)/scheduler.o: kernel/process/scheduler.cpp kernel/process/scheduler.hpp kernel/memory/heap.hpp kernel/memory/virtual.hpp kernel/cpu/segments.hpp kernel/interrupts/interrupts.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/process.o: kernel/process/process.cpp kernel/process/process.hpp kernel/process/user_process_policy.hpp kernel/process/scheduler.hpp kernel/memory/virtual.hpp kernel/memory/physical.hpp kernel/cpu/user_mode.hpp kernel/interrupts/interrupts.hpp kernel/syscall/syscall.hpp kernel/core/logger.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp kernel/security/capabilities.hpp include/heartos_ipc.h include/heartos_syscall.h | $(BUILD)
+$(BUILD)/process.o: kernel/process/process.cpp kernel/process/process.hpp kernel/process/user_process_policy.hpp kernel/process/scheduler.hpp kernel/memory/virtual.hpp kernel/memory/physical.hpp kernel/memory/phys_access.hpp kernel/cpu/user_mode.hpp kernel/interrupts/interrupts.hpp kernel/syscall/syscall.hpp kernel/core/logger.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp kernel/security/capabilities.hpp include/heartos_ipc.h include/heartos_syscall.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/elf64.o: kernel/process/elf64.cpp kernel/process/elf64.hpp kernel/memory/user_permissions.hpp | $(BUILD)
@@ -173,7 +173,7 @@ $(BUILD)/winapi_compat.o: kernel/process/winapi_compat.cpp kernel/process/winapi
 $(BUILD)/pe_loader.o: kernel/process/pe_loader.cpp kernel/process/pe_loader.hpp kernel/process/pe64.hpp kernel/process/winapi_compat.hpp kernel/process/process.hpp kernel/filesystem/vfs.hpp kernel/memory/phys_access.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp kernel/memory/user_permissions.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/elf_loader.o: kernel/process/elf_loader.cpp kernel/process/elf_loader.hpp kernel/process/elf64.hpp kernel/process/process.hpp kernel/core/logger.hpp kernel/filesystem/vfs.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp kernel/memory/user_permissions.hpp include/heartos_syscall.h | $(BUILD)
+$(BUILD)/elf_loader.o: kernel/process/elf_loader.cpp kernel/process/elf_loader.hpp kernel/process/elf64.hpp kernel/process/process.hpp kernel/core/logger.hpp kernel/filesystem/vfs.hpp kernel/memory/physical.hpp kernel/memory/phys_access.hpp kernel/memory/virtual.hpp kernel/memory/user_permissions.hpp include/heartos_syscall.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/valve_manager.o: kernel/security/valve_manager.cpp kernel/security/valve_manager.hpp kernel/security/capabilities.hpp | $(BUILD)
@@ -299,7 +299,7 @@ $(BUILD)/partition_table.o: kernel/filesystem/partition_table.cpp kernel/filesys
 $(BUILD)/fat32.o: kernel/filesystem/fat32.cpp kernel/filesystem/fat32.hpp kernel/filesystem/vfs.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/user_shell_loader.o: kernel/process/user_shell.cpp kernel/process/user_shell.hpp kernel/process/process.hpp kernel/core/logger.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp kernel/memory/user_permissions.hpp kernel/security/capabilities.hpp | $(BUILD)
+$(BUILD)/user_shell_loader.o: kernel/process/user_shell.cpp kernel/process/user_shell.hpp kernel/process/process.hpp kernel/core/logger.hpp kernel/memory/physical.hpp kernel/memory/phys_access.hpp kernel/memory/virtual.hpp kernel/memory/user_permissions.hpp kernel/security/capabilities.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c kernel/process/user_shell.cpp -o $@
 
 $(BUILD)/HELLO.ELF: scripts/build_hello_elf.py | $(BUILD)
@@ -357,8 +357,11 @@ $(BUILD)/HELLO.EXE: scripts/build_hello_pe64.py | $(BUILD)
 $(BUILD)/MEMTEST.EXE: scripts/build_memory_api_pe64.py | $(BUILD)
 	$(PYTHON) $< $@ --expect-command-line 'C:\memtest.exe marker-123'
 
-prepare-ahci-launcher-disk: $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF $(BUILD)/BADPTR.ELF | $(BUILD)
-	$(PYTHON) scripts/create_ahci_test_disk.py $(AHCI_LAUNCHER_DISK) $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF $(BUILD)/BADPTR.ELF
+$(BUILD)/LOWBASE.EXE: scripts/build_lowbase_pe64.py | $(BUILD)
+	$(PYTHON) $< $@
+
+prepare-ahci-launcher-disk: $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF $(BUILD)/BADPTR.ELF $(BUILD)/LOWBASE.EXE | $(BUILD)
+	$(PYTHON) scripts/create_ahci_test_disk.py $(AHCI_LAUNCHER_DISK) $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF $(BUILD)/BADPTR.ELF $(BUILD)/LOWBASE.EXE
 
 $(BUILD)/fat32_path_host_test: tests/fat32_path_host_test.cpp kernel/filesystem/fat32.cpp kernel/filesystem/vfs.cpp kernel/filesystem/fat32.hpp kernel/filesystem/vfs.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \

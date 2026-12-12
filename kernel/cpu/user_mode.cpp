@@ -4,6 +4,7 @@
 #include "../interrupts/interrupts.hpp"
 #include "../core/logger.hpp"
 #include "../memory/physical.hpp"
+#include "../memory/phys_access.hpp"
 #include "../memory/virtual.hpp"
 #include "../process/scheduler.hpp"
 #include "../syscall/syscall.hpp"
@@ -87,13 +88,11 @@ namespace
     static void copy_test_code(uint64_t physical_page)
     {
         volatile uint8_t* const destination =
-            reinterpret_cast<volatile uint8_t*>(
-                static_cast<uintptr_t>(physical_page));
+            Memory::phys_to_ptr(physical_page);
         for (size_t index = 0; index < sizeof(user_test_code); ++index)
             destination[index] = user_test_code[index];
         volatile uint8_t* const message_destination =
-            reinterpret_cast<volatile uint8_t*>(
-                static_cast<uintptr_t>(physical_page + 0x200));
+            Memory::phys_to_ptr(physical_page + 0x200);
         for (size_t index = 0; index < sizeof(user_test_message); ++index)
             message_destination[index] =
                 static_cast<uint8_t>(user_test_message[index]);

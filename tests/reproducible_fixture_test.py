@@ -18,6 +18,7 @@ FIXTURE_SCRIPTS = (
     ("build_memory_api_pe64.py", "MEMTEST.EXE"),
     ("build_overwrite_pointer_probe_elf.py", "BADWRITE.ELF"),
     ("build_syscall_buffer_probe_elf.py", "BADPTR.ELF"),
+    ("build_lowbase_pe64.py", "LOWBASE.EXE"),
 )
 
 
@@ -39,6 +40,7 @@ def build_fixture_set(directory):
         "MEMTEST.EXE": directory / "MEMTEST.EXE",
         "BADWRITE.ELF": directory / "BADWRITE.ELF",
         "BADPTR.ELF": directory / "BADPTR.ELF",
+        "LOWBASE.EXE": directory / "LOWBASE.EXE",
     }
     for script, name in FIXTURE_SCRIPTS:
         subprocess.run(
@@ -61,6 +63,7 @@ def build_fixture_set(directory):
             str(outputs["MEMTEST.EXE"]),
             str(outputs["BADWRITE.ELF"]),
             str(outputs["BADPTR.ELF"]),
+            str(outputs["LOWBASE.EXE"]),
         ],
         cwd=ROOT,
         check=True,

@@ -3,6 +3,7 @@
 #include "process.hpp"
 #include "../core/logger.hpp"
 #include "../memory/physical.hpp"
+#include "../memory/phys_access.hpp"
 #include "../memory/virtual.hpp"
 
 #include <stddef.h>
@@ -30,8 +31,7 @@ namespace
                           size_t source_bytes)
     {
         volatile uint8_t* const destination =
-            reinterpret_cast<volatile uint8_t*>(
-                static_cast<uintptr_t>(physical_page));
+            Memory::phys_to_ptr(physical_page);
         for (size_t index = 0; index < source_bytes; ++index)
             destination[index] = source[index];
     }

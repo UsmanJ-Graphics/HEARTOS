@@ -297,23 +297,33 @@ namespace
     {
         if (!image_end || !stub_base || !command_line_page_base ||
             !stack_base || !stack_top ||
-            image_base < 0x100000000ULL ||
-            (image_base & 0xFFFF) != 0 ||
-            image_base >= USER_ADDRESS_LIMIT ||
-            image_size > USER_ADDRESS_LIMIT - image_base)
+            (image_base & 0xFFFF) != 0 || image_size == 0)
+            return false;
+
+        const uint64_t extra_bytes =
+            (2 + PE_STACK_PAGES) * Memory::Virtual::PAGE_SIZE;
+        const bool low_window =
+            image_base >= Process::PE64::LOW_USER_MIN_ADDRESS &&
+            image_base < Process::PE64::LOW_USER_MAX_ADDRESS;
+        const uint64_t range_limit = low_window
+            ? Process::PE64::LOW_USER_MAX_ADDRESS
+            : USER_ADDRESS_LIMIT;
+        if ((!low_window &&
+             image_base < Process::PE64::HIGH_USER_MIN_ADDRESS) ||
+            image_base >= range_limit ||
+            image_size > range_limit - image_base)
             return false;
 
         *image_end = image_base + image_size;
         if ((*image_end & (Memory::Virtual::PAGE_SIZE - 1)) != 0 ||
-            *image_end > USER_ADDRESS_LIMIT -
-                (2 + PE_STACK_PAGES) * Memory::Virtual::PAGE_SIZE)
+            *image_end > range_limit - extra_bytes)
             return false;
         *stub_base = *image_end;
         *command_line_page_base = *stub_base + Memory::Virtual::PAGE_SIZE;
         *stack_base = *command_line_page_base + Memory::Virtual::PAGE_SIZE;
         *stack_top = *stack_base + PE_STACK_PAGES *
             Memory::Virtual::PAGE_SIZE;
-        return *stack_top <= USER_ADDRESS_LIMIT;
+        return *stack_top <= range_limit;
     }
 
     bool layout_is_free(Memory::Virtual::AddressSpace* address_space,
@@ -321,6 +331,16 @@ namespace
                         uint64_t stub_base, uint64_t command_line_page_base,
                         uint64_t stack_base)
     {
+        if (image_base < Process::PE64::HIGH_USER_MIN_ADDRESS)
+        {
+            const uint64_t total_span =
+                static_cast<uint64_t>(image_size) +
+                (2 + PE_STACK_PAGES) * Memory::Virtual::PAGE_SIZE;
+            if (!Memory::Physical::is_low_user_range_safe(image_base,
+                                                          total_span))
+                return false;
+        }
+
         uint64_t ignored_physical = 0;
         for (uint64_t offset = 0; offset < image_size;
              offset += Memory::Virtual::PAGE_SIZE)
@@ -365,6 +385,8 @@ namespace
         if (candidate_stride < span)
             return false;
 
+        const bool has_relocations =
+            plan.relocation_size != 0 && plan.relocation_count != 0;
         uint64_t candidate = plan.preferred_base;
         for (size_t index = 0; index < PE_MAX_BASE_CANDIDATES; ++index)
         {
@@ -381,9 +403,7 @@ namespace
                                candidate_stub, candidate_command_line,
                                candidate_stack))
             {
-                if (candidate != plan.preferred_base &&
-                    (plan.relocation_size == 0 ||
-                     plan.relocation_count == 0))
+                if (candidate != plan.preferred_base && !has_relocations)
                     return false;
                 *image_base = candidate;
                 *image_end = candidate_end;
@@ -394,8 +414,22 @@ namespace
                 return true;
             }
 
-            if (candidate > USER_ADDRESS_LIMIT - candidate_stride)
+            if (!has_relocations)
+                return false;
+
+            if (candidate < Process::PE64::LOW_USER_MAX_ADDRESS)
+            {
+                if (candidate >= Process::PE64::LOW_USER_MAX_ADDRESS -
+                                     candidate_stride)
+                {
+                    candidate = Process::PE64::HIGH_USER_MIN_ADDRESS;
+                    continue;
+                }
+            }
+            else if (candidate > USER_ADDRESS_LIMIT - candidate_stride)
+            {
                 break;
+            }
             candidate += candidate_stride;
         }
         return false;

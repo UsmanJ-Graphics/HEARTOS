@@ -100,10 +100,17 @@ held by an exiting thread.
 
 The PE32+ loader validates bounded AMD64 executable headers, up to 32 sections
 (`MAX_SECTIONS`), up to 64 imports (`MAX_IMPORTS`), and DIR64 relocations; it
-maps supported images into a ring-3 process (requiring `image_base >=
-0x100000000` and `W^X` page permissions), builds a Windows-style entry stack,
-and waits for process exit. Relocatable images can use a bounded search for a
-free 64 KiB-aligned image base. Instead of pinning a multi-megabyte static PE
+maps supported images into a ring-3 process (permitting `image_base` in either
+the safe low window `[0x400000, 0x40000000)` when
+`Memory::Physical::is_low_user_range_safe` confirms no kernel, boot, firmware,
+framebuffer, or non-conventional memory collision, or `[0x100000000,
+0x8000000000)` above 4 GiB, always enforcing `W^X` page permissions and keeping
+`< 0x400000` and `[0x40000000, 0x100000000)` closed to ring 3), builds a
+Windows-style entry stack, and waits for process exit. Non-relocatable images
+(such as `0x400000` binaries without valid `.reloc` DIR64 fixups) run only at
+their preferred base when safe and free; relocatable images can use a bounded
+search for a free 64 KiB-aligned placement, jumping from the top of the safe
+low window to `>= 4 GiB`. Instead of pinning a multi-megabyte static PE
 buffer in kernel `.bss`, `PE64::launch` streams disk-backed PE files via
 `VFS::load_file_stream` / `FAT32::stream_file_result` into transient 4 KiB
 physical pages up to a 4 MiB cap (`PE_MAX_FILE_SIZE`, 1024 pages, preserving a
@@ -112,12 +119,18 @@ noncontiguous pages through `PE64::FileView`, and releases all transient file
 pages before entering ring 3 as well as on every partial allocation, read,
 inspection, mapping, or launch failure. The RAM VFS's own cached files remain
 limited to 4096 bytes. Host tests (`make test-pe64`, `make test-pe-loader`,
-`make test-elf64-disk`) cover noncontiguous >256 KiB / 17-section PE loading
-and rollback on simulated RAM; `PE64::launch` still requires UEFI QEMU execution
-for real OVMF paging and AHCI hardware reads, and larger targets such as
-`baap programming.exe` or general desktop Windows applications remain
-blocked by low `< 4 GiB` image bases, 64-import bounds, missing dynamic DLLs,
-and missing runtime/OS subsystems.
+`make test-virtual-memory`, `make test-elf64-disk`) cover noncontiguous
+`>256 KiB` / 17-section PE loading, non-relocatable `0x400000` image placement,
+low-window collision rejection, `2 MiB` large-page splitting, and rollback on
+simulated RAM; `scripts/build_lowbase_pe64.py` stages a non-relocatable
+`0x400000` `LOWBASE.EXE` fixture on `prepare-ahci-launcher-disk`, and boot
+self-tests in `process.cpp` / `kernel_main.cpp` exercise low-address (`0x400000`)
+ring-3 execution, protected kernel/sibling read `#PF` termination at `RIP ~
+0x400000`, and `/LOWBASE.EXE` launch during UEFI QEMU boot. Real OVMF
+paging, ring-3 privilege separation, and AHCI hardware reads still require UEFI
+QEMU execution, and larger targets such as `baap programming.exe` or general
+desktop Windows applications remain blocked by 145 imports (`> 64`), missing
+dynamic DLLs, CRT/thread/TLS/SEH gaps, and missing OS subsystems.
 
 The current shim resolves its supported exports from `KERNEL32.dll`,
 `KERNELBASE.dll`, and `api-ms-win-core-*` API-set contracts (plus minimal

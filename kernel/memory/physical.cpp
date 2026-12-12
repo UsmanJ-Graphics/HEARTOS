@@ -23,6 +23,8 @@ namespace
 
     /* One bit per 4 KiB frame across the identity-mapped first 4 GiB. */
     uint64_t frame_bitmap[BITMAP_WORD_COUNT];
+    HeartOSBootInfo stored_boot_info{};
+    uint64_t boot_info_physical = 0;
     const HeartOSBootInfo* active_boot_info = nullptr;
     uint64_t free_page_count = 0;
     uint64_t managed_page_count = 0;
@@ -55,9 +57,7 @@ namespace
                overlaps(page_address, boot->framebuffer.base,
                         boot->framebuffer.size) ||
                overlaps(page_address, boot->memory_map, boot->memory_map_size) ||
-               overlaps(page_address,
-                        static_cast<uint64_t>(reinterpret_cast<uintptr_t>(boot)),
-                        sizeof(*boot));
+               overlaps(page_address, boot_info_physical, sizeof(*boot));
     }
 
     static const uint8_t* memory_map_bytes(const HeartOSBootInfo* boot)
@@ -153,6 +153,8 @@ namespace Memory
         {
             IrqSpinLockGuard lock_guard(allocator_lock);
             allocator_initialized = false;
+            stored_boot_info = {};
+            boot_info_physical = 0;
             active_boot_info = nullptr;
             free_page_count = 0;
             managed_page_count = 0;
@@ -187,7 +189,10 @@ namespace Memory
                 return false;
             }
 
-            active_boot_info = boot_info;
+            stored_boot_info = *boot_info;
+            boot_info_physical =
+                static_cast<uint64_t>(reinterpret_cast<uintptr_t>(boot_info));
+            active_boot_info = &stored_boot_info;
 
             for (uint64_t offset = 0; offset < boot_info->memory_map_size;
                  offset += descriptor_size)
@@ -318,6 +323,37 @@ namespace Memory
         {
             IrqSpinLockGuard lock_guard(allocator_lock);
             return allocator_initialized ? managed_page_count : 0;
+        }
+
+        bool is_low_user_range_safe(uint64_t virtual_base, uint64_t size)
+        {
+            constexpr uint64_t LOW_USER_MIN = 0x400000ULL;
+            constexpr uint64_t LOW_USER_LIMIT = 0x40000000ULL;
+            IrqSpinLockGuard lock_guard(allocator_lock);
+            if (!allocator_initialized || !active_boot_info ||
+                virtual_base < LOW_USER_MIN ||
+                virtual_base >= LOW_USER_LIMIT ||
+                size == 0 ||
+                size > LOW_USER_LIMIT - virtual_base ||
+                (virtual_base & (PAGE_SIZE - 1)) != 0 ||
+                (size & (PAGE_SIZE - 1)) != 0)
+            {
+                return false;
+            }
+
+            const HeartOSBootInfo* const boot = active_boot_info;
+            const uint64_t range_end = virtual_base + size;
+            for (uint64_t page = virtual_base; page < range_end;
+                 page += PAGE_SIZE)
+            {
+                if (is_reserved(page) ||
+                    overlaps(page, boot->rsdp, PAGE_SIZE) ||
+                    !is_conventional_page(page))
+                {
+                    return false;
+                }
+            }
+            return true;
         }
     }
 }

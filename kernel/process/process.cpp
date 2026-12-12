@@ -3,6 +3,7 @@
 #include "scheduler.hpp"
 #include "../memory/virtual.hpp"
 #include "../memory/physical.hpp"
+#include "../memory/phys_access.hpp"
 #include "../memory/critical_section.hpp"
 #include "../cpu/user_mode.hpp"
 #include "../interrupts/interrupts.hpp"
@@ -94,12 +95,49 @@ namespace
         0xCD, 0x80,
         0x0F, 0x0B
     };
-    /* Each blob faults on its first instruction: #UD, #PF, then #GP. */
+    /* Low-address (0x400000) position-independent ring-3 self-test blobs. */
+    const char user_low_process_message[] =
+        "Hello from 0x400000 HeartOS user process!\r\n";
+    const uint8_t user_low_exit_test_code[] = {
+        /* WRITE(message at code+0x100, length) */
+        0x48, 0xB8, static_cast<uint8_t>(Syscall::WRITE),
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x48, 0x8D, 0x3D, 0xEF, 0x00, 0x00, 0x00, /* lea rdi, [rip + 0xEF] -> code+0x100 */
+        0x48, 0xBE,
+        static_cast<uint8_t>(sizeof(user_low_process_message) - 1),
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0xCD, 0x80,
+        0x48, 0x83, 0xF8,
+        static_cast<uint8_t>(sizeof(user_low_process_message) - 1),
+        0x75, 0x18,
+        0x48, 0xB8, static_cast<uint8_t>(Syscall::EXIT),
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x48, 0xBF, 0xEF, 0xBE, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0xCD, 0x80,
+        0x0F, 0x0B,
+        /* Failure path exits with status 1. */
+        0x48, 0xB8, static_cast<uint8_t>(Syscall::EXIT),
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x48, 0xBF, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0xCD, 0x80,
+        0x0F, 0x0B
+    };
+    /* Each blob faults on its first instruction or protected read. */
     const uint8_t user_fault_ud2_code[] = {0x0F, 0x0B};
     const uint8_t user_fault_null_store_code[] = {
         0x48, 0x89, 0x04, 0x25, 0x00, 0x00, 0x00, 0x00 /* mov [0], rax */
     };
     const uint8_t user_fault_privileged_code[] = {0xFA}; /* cli in ring 3 */
+    const uint8_t user_fault_kernel_read_code[] = {
+        0x48, 0xB8, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, /* mov rax, 0x100000 */
+        0x48, 0x8B, 0x00,                                           /* mov rax, [rax] (#PF) */
+        0x0F, 0x0B
+    };
+    const uint8_t user_fault_low_sibling_read_code[] = {
+        0x48, 0x8D, 0x05, 0xF9, 0x0F, 0x00, 0x00, /* lea rax, [rip + 0x0FF9] -> code_va+0x1000 */
+        0x48, 0x8B, 0x00,                         /* mov rax, [rax] (#PF on supervisor 4K split sibling) */
+        0x0F, 0x0B
+    };
     constexpr size_t USER_IPC_TARGET_OFFSET = 45;
     constexpr size_t USER_IPC_PEER_TARGET_OFFSET = 12;
     const uint8_t user_ipc_sender_code[] = {
@@ -426,8 +464,8 @@ namespace
 
         {
             volatile uint8_t* const code =
-                reinterpret_cast<volatile uint8_t*>(static_cast<uintptr_t>(
-                    test_process->code_page));
+                reinterpret_cast<volatile uint8_t*>(
+                    Memory::phys_to_ptr(test_process->code_page));
             for (size_t index = 0; index < code_size; ++index)
                 code[index] = code_blob[index];
             for (size_t index = 0; index < sizeof(target_process_id); ++index)
@@ -528,8 +566,8 @@ namespace
         if (receiver_created)
         {
             volatile uint8_t* const sender_code =
-                reinterpret_cast<volatile uint8_t*>(static_cast<uintptr_t>(
-                    sender.code_page));
+                reinterpret_cast<volatile uint8_t*>(
+                    Memory::phys_to_ptr(sender.code_page));
             for (size_t index = 0; index < sizeof(receiver.process_id); ++index)
             {
                 sender_code[USER_IPC_PEER_TARGET_OFFSET + index] =
@@ -639,9 +677,12 @@ namespace
         return 0x1234;
     }
 
-    /* Runs one ring-3 program that must fault, then checks that only that
-       process ended, the kernel resumed, and every page was reclaimed. */
-    static bool run_user_fault_case(const uint8_t* code, size_t code_size)
+    /* Runs one ring-3 program at the specified user VA range and verifies exit. */
+    static bool run_user_code_case_at(uint64_t code_va, uint64_t stack_va,
+                                      const uint8_t* code, size_t code_size,
+                                      const char* message, size_t message_len,
+                                      Process::UserProcessKind kind,
+                                      int32_t expected_exit_code)
     {
         const uint64_t parent_root = Memory::Virtual::active_root();
         const uint64_t pages_before = Memory::Physical::available_pages();
@@ -656,25 +697,30 @@ namespace
         {
             volatile uint8_t* const destination =
                 reinterpret_cast<volatile uint8_t*>(
-                    static_cast<uintptr_t>(code_page));
+                    Memory::phys_to_ptr(code_page));
             for (size_t index = 0; index < code_size; ++index)
                 destination[index] = code[index];
+            for (size_t index = 0; index < message_len; ++index)
+            {
+                destination[0x100 + index] =
+                    static_cast<uint8_t>(message[index]);
+            }
         }
 
         const bool code_mapped = space_created && code_page &&
-            Memory::Virtual::map_user_page(&space, USER_CODE_ADDRESS,
+            Memory::Virtual::map_user_page(&space, code_va,
                                             code_page,
                                             Memory::Virtual::USER_PAGE_READ_EXECUTE);
         const bool stack_mapped = code_mapped && stack_page &&
-            Memory::Virtual::map_user_page(&space, USER_STACK_ADDRESS,
+            Memory::Virtual::map_user_page(&space, stack_va,
                                             stack_page,
                                             Memory::Virtual::USER_PAGE_READ_WRITE);
         uint64_t process_id = 0;
         const bool created = stack_mapped &&
             Process::create_user_process(
-                &space, USER_CODE_ADDRESS,
-                USER_STACK_ADDRESS + Memory::Virtual::PAGE_SIZE,
-                &process_id, Process::UserProcessKind::FaultSelfTest);
+                &space, code_va,
+                stack_va + Memory::Virtual::PAGE_SIZE,
+                &process_id, kind);
         int32_t exit_code = 0;
         const bool waited = created &&
             Process::wait_for_process(process_id, &exit_code);
@@ -686,9 +732,9 @@ namespace
         if (!created)
         {
             if (stack_mapped)
-                Memory::Virtual::unmap_user_page(&space, USER_STACK_ADDRESS);
+                Memory::Virtual::unmap_user_page(&space, stack_va);
             if (code_mapped)
-                Memory::Virtual::unmap_user_page(&space, USER_CODE_ADDRESS);
+                Memory::Virtual::unmap_user_page(&space, code_va);
             if (space.root_physical_address)
                 Memory::Virtual::destroy_address_space(&space);
         }
@@ -698,9 +744,17 @@ namespace
             Memory::Physical::free_page(code_page);
 
         return waited && reaped &&
-               exit_code == Process::USER_FAULT_EXIT_CODE &&
+               exit_code == expected_exit_code &&
                Memory::Virtual::active_root() == parent_root &&
                Memory::Physical::available_pages() == pages_before;
+    }
+
+    static bool run_user_fault_case(const uint8_t* code, size_t code_size)
+    {
+        return run_user_code_case_at(
+            USER_CODE_ADDRESS, USER_STACK_ADDRESS, code, code_size, nullptr, 0,
+            Process::UserProcessKind::FaultSelfTest,
+            Process::USER_FAULT_EXIT_CODE);
     }
 
     static void process_test_driver(void*)
@@ -747,7 +801,7 @@ namespace
         {
             volatile uint8_t* const destination =
                 reinterpret_cast<volatile uint8_t*>(
-                    static_cast<uintptr_t>(code_page));
+                    Memory::phys_to_ptr(code_page));
             for (size_t index = 0; index < sizeof(user_exit_test_code); ++index)
                 destination[index] = user_exit_test_code[index];
             for (size_t index = 0;
@@ -814,13 +868,43 @@ namespace
             Memory::Virtual::active_root() == process_test_parent_root &&
             process_test_user_pages_after == original_free_pages;
 
+        uint64_t low_code_va = 0;
+        for (uint64_t candidate = 0x400000ULL;
+             candidate < 0x1000000ULL; candidate += 0x10000ULL)
+        {
+            if (Memory::Physical::is_low_user_range_safe(candidate, 0x3000ULL))
+            {
+                low_code_va = candidate;
+                break;
+            }
+        }
+        const bool low_exec_passed = low_code_va != 0 &&
+            run_user_code_case_at(
+                low_code_va, low_code_va + 0x2000ULL,
+                user_low_exit_test_code, sizeof(user_low_exit_test_code),
+                user_low_process_message, sizeof(user_low_process_message) - 1,
+                Process::UserProcessKind::Application, USER_TEST_EXIT_CODE);
+
         process_test_user_fault_passed =
             run_user_fault_case(user_fault_ud2_code,
                                 sizeof(user_fault_ud2_code)) &&
             run_user_fault_case(user_fault_null_store_code,
                                 sizeof(user_fault_null_store_code)) &&
             run_user_fault_case(user_fault_privileged_code,
-                                sizeof(user_fault_privileged_code));
+                                sizeof(user_fault_privileged_code)) &&
+            low_exec_passed &&
+            run_user_code_case_at(
+                low_code_va, low_code_va + 0x2000ULL,
+                user_fault_kernel_read_code,
+                sizeof(user_fault_kernel_read_code), nullptr, 0,
+                Process::UserProcessKind::FaultSelfTest,
+                Process::USER_FAULT_EXIT_CODE) &&
+            run_user_code_case_at(
+                low_code_va, low_code_va + 0x2000ULL,
+                user_fault_low_sibling_read_code,
+                sizeof(user_fault_low_sibling_read_code), nullptr, 0,
+                Process::UserProcessKind::FaultSelfTest,
+                Process::USER_FAULT_EXIT_CODE);
     }
 }
 

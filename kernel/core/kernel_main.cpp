@@ -9,10 +9,12 @@
 #include "../drivers/ahci.hpp"
 #include "../interrupts/interrupts.hpp"
 #include "../memory/physical.hpp"
+#include "../memory/phys_access.hpp"
 #include "../memory/heap.hpp"
 #include "../memory/virtual.hpp"
 #include "../process/scheduler.hpp"
 #include "../process/process.hpp"
+#include "../process/pe_loader.hpp"
 #include "../ipc/message_queue.hpp"
 #include "../filesystem/vfs.hpp"
 #include "../filesystem/partition_table.hpp"
@@ -347,7 +349,7 @@ extern "C" void kmain(HeartOSBootInfo* boot)
             {
                 volatile uint64_t* const words =
                     reinterpret_cast<volatile uint64_t*>(
-                        static_cast<uintptr_t>(test_page));
+                        Memory::phys_to_ptr(test_page));
                 words[0] = 0x48454152544F5350ULL;
                 self_test_passed = Memory::Physical::free_page(test_page);
             }
@@ -360,7 +362,7 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                 {
                     const volatile uint64_t* const words =
                         reinterpret_cast<volatile const uint64_t*>(
-                            static_cast<uintptr_t>(reused_page));
+                            Memory::phys_to_ptr(reused_page));
                     const bool page_was_zeroed = words[0] == 0;
                     const bool page_was_freed =
                         Memory::Physical::free_page(reused_page);
@@ -470,7 +472,7 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                 static_cast<uintptr_t>(test_virtual_address));
                         volatile uint64_t* const physical_words =
                             reinterpret_cast<volatile uint64_t*>(
-                                static_cast<uintptr_t>(virtual_test_page));
+                                Memory::phys_to_ptr(virtual_test_page));
                         virtual_words[0] = 0x4845415254564D31ULL;
                         const bool alias_matches =
                             physical_words[0] == 0x4845415254564D31ULL;
@@ -998,6 +1000,8 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                     "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0";
                                 const char expected_badptr_names[] =
                                     "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0";
+                                const char expected_lowbase_names[] =
+                                    "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0";
                                 const int64_t listed_bytes = VFS::list_root(
                                     listed_names, sizeof(listed_names));
                                 const char* const expected_options[] = {
@@ -1008,7 +1012,8 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                     expected_pe_names,
                                     expected_memory_pe_names,
                                     expected_badwrite_names,
-                                    expected_badptr_names
+                                    expected_badptr_names,
+                                    expected_lowbase_names
                                 };
                                 const size_t expected_lengths[] = {
                                     sizeof(expected_base_names) - 1,
@@ -1018,13 +1023,14 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                     sizeof(expected_pe_names) - 1,
                                     sizeof(expected_memory_pe_names) - 1,
                                     sizeof(expected_badwrite_names) - 1,
-                                    sizeof(expected_badptr_names) - 1
+                                    sizeof(expected_badptr_names) - 1,
+                                    sizeof(expected_lowbase_names) - 1
                                 };
                                 const char persisted_config_name[] =
                                     "HSHELL.CFG";
                                 bool listing_test_passed = false;
                                 for (size_t option = 0;
-                                     option < 8 && !listing_test_passed;
+                                     option < 9 && !listing_test_passed;
                                      ++option)
                                 {
                                     const size_t expected_length =
@@ -1067,6 +1073,51 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                     Log::info("FAT32/VFS root listing self-test passed.");
                                 else
                                     Log::error("FAT32/VFS root listing self-test failed.");
+
+                                VFS::Handle lowbase_handle = 0;
+                                if (VFS::open("/LOWBASE.EXE", VFS::READ,
+                                              &lowbase_handle) == 0)
+                                {
+                                    VFS::close(lowbase_handle);
+                                    struct LowbaseLaunchTest
+                                    {
+                                        bool launched;
+                                        int32_t exit_code;
+                                        static void run(void* arg)
+                                        {
+                                            LowbaseLaunchTest* const state =
+                                                static_cast<LowbaseLaunchTest*>(
+                                                    arg);
+                                            if (state)
+                                            {
+                                                state->launched =
+                                                    Process::PE64::launch(
+                                                        "/LOWBASE.EXE", "",
+                                                        &state->exit_code);
+                                            }
+                                        }
+                                    } lowbase_state{false, -1};
+                                    const uint64_t pages_before_lowbase =
+                                        Memory::Physical::available_pages();
+                                    const bool scheduled =
+                                        Scheduler::create_kernel_thread(
+                                            LowbaseLaunchTest::run,
+                                            &lowbase_state) &&
+                                        Scheduler::run_until_idle();
+                                    const bool reclaimed =
+                                        Memory::Physical::available_pages() ==
+                                        pages_before_lowbase;
+                                    if (scheduled && lowbase_state.launched &&
+                                        lowbase_state.exit_code == 0 &&
+                                        reclaimed)
+                                    {
+                                        Log::info("Low-base (0x400000) PE32+ launch self-test passed.");
+                                    }
+                                    else
+                                    {
+                                        Log::error("Low-base (0x400000) PE32+ launch self-test failed.");
+                                    }
+                                }
                             }
                             else
                             {

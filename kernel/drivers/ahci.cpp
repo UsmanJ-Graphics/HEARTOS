@@ -3,6 +3,7 @@
 #include "pci.hpp"
 #include "../interrupts/interrupts.hpp"
 #include "../memory/physical.hpp"
+#include "../memory/phys_access.hpp"
 #include "../memory/virtual.hpp"
 
 namespace
@@ -332,9 +333,9 @@ namespace
         }
 
         CommandHeader* const headers = reinterpret_cast<CommandHeader*>(
-            static_cast<uintptr_t>(disk_port.command_list_page));
+            Memory::phys_to_ptr(disk_port.command_list_page));
         CommandTable* const table = reinterpret_cast<CommandTable*>(
-            static_cast<uintptr_t>(disk_port.command_table_page));
+            Memory::phys_to_ptr(disk_port.command_table_page));
         RegisterFisH2D* const fis =
             reinterpret_cast<RegisterFisH2D*>(table->command_fis);
 
@@ -511,9 +512,9 @@ namespace
         }
 
         CommandHeader* const headers = reinterpret_cast<CommandHeader*>(
-            static_cast<uintptr_t>(disk_port.command_list_page));
+            Memory::phys_to_ptr(disk_port.command_list_page));
         CommandTable* const table = reinterpret_cast<CommandTable*>(
-            static_cast<uintptr_t>(disk_port.command_table_page));
+            Memory::phys_to_ptr(disk_port.command_table_page));
         *table = {};
         headers[0] = {};
         headers[0].flags_and_prdt_length = 5U;
@@ -565,7 +566,7 @@ namespace
 
         const volatile uint16_t* const identify =
             reinterpret_cast<volatile const uint16_t*>(
-                static_cast<uintptr_t>(disk_port.data_page));
+                Memory::phys_to_ptr(disk_port.data_page));
         const uint16_t capabilities = identify[49];
         if ((capabilities & (1U << 8)) == 0)
             return false; /* This first block driver uses DMA commands. */
@@ -651,7 +652,7 @@ namespace AHCI
 
         volatile uint32_t* const hba =
             reinterpret_cast<volatile uint32_t*>(
-                static_cast<uintptr_t>(mmio_base));
+                Memory::phys_to_ptr(mmio_base));
         if (!request_os_ownership(hba))
             return false;
 
@@ -678,7 +679,7 @@ namespace AHCI
                 static_cast<uint64_t>(port) * HBA_PORT_STRIDE;
             volatile uint32_t* const port_registers =
                 reinterpret_cast<volatile uint32_t*>(
-                    static_cast<uintptr_t>(mmio_base + port_offset));
+                    Memory::phys_to_ptr(mmio_base + port_offset));
             const uint32_t status = read_register(
                 port_registers, PORT_SATA_STATUS);
             if ((status & 0x0FU) != 0x03U ||
@@ -746,7 +747,7 @@ namespace AHCI
 
         const volatile uint8_t* const source =
             reinterpret_cast<volatile const uint8_t*>(
-                static_cast<uintptr_t>(disk_port.data_page));
+                Memory::phys_to_ptr(disk_port.data_page));
         for (uint32_t index = 0; index < SECTOR_SIZE; ++index)
             destination[index] = source[index];
         return true;
@@ -776,7 +777,7 @@ namespace AHCI
 
         volatile uint8_t* const destination =
             reinterpret_cast<volatile uint8_t*>(
-                static_cast<uintptr_t>(disk_port.data_page));
+                Memory::phys_to_ptr(disk_port.data_page));
         for (uint32_t index = 0; index < SECTOR_SIZE; ++index)
             destination[index] = source[index];
 
@@ -906,7 +907,7 @@ namespace AHCI
         }
 
         msi_hba = reinterpret_cast<volatile uint32_t*>(
-            static_cast<uintptr_t>(controller_summary.mmio_base));
+            Memory::phys_to_ptr(controller_summary.mmio_base));
         msi_isr_count = 0;
         msi_port_status = 0;
         msi_armed = false;
@@ -947,7 +948,7 @@ namespace AHCI
         {
             const volatile uint8_t* const source =
                 reinterpret_cast<volatile const uint8_t*>(
-                    static_cast<uintptr_t>(disk_port.data_page));
+                    Memory::phys_to_ptr(disk_port.data_page));
             data_matches = true;
             for (uint32_t index = 0; index < SECTOR_SIZE; ++index)
             {

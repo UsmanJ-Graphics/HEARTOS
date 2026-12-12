@@ -15,6 +15,9 @@ namespace PE64
     constexpr size_t IMPORT_MODULE_NAME_LENGTH = 32;
     constexpr size_t IMPORT_NAME_LENGTH = 64;
     constexpr uint64_t MAX_IMAGE_SIZE = 32ULL * 1024 * 1024;
+    constexpr uint64_t LOW_USER_MIN_ADDRESS = 0x400000ULL;
+    constexpr uint64_t LOW_USER_MAX_ADDRESS = 0x40000000ULL;
+    constexpr uint64_t HIGH_USER_MIN_ADDRESS = 0x100000000ULL;
 
     enum class Error : uint8_t
     {

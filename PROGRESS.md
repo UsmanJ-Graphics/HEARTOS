@@ -219,12 +219,31 @@ Stage 1 PE32+ loader capacity work replaced the 256 KiB static `.bss`
 64-page free-memory reserve), raised `PE64::MAX_SECTIONS` from 16 to 32, and
 added noncontiguous page-safe bounds checking via `PE64::FileView` so
 temporary file storage is freed before ring-3 entry and rolled back on every
-error path. Host tests (`test-pe64`, `test-pe-loader`, `test-elf64-disk`)
-verify >256 KiB / 17-section PE parsing, streaming, and OOM/I/O-error page
-reclamation against simulated RAM, while `baap programming.exe` and general
-Windows applications remain unsupported (`0x400000` low base without `.reloc`,
-145 imports above the 64-import limit, threads/TLS/SEH/runtime gaps) and
-real hardware behavior still requires a rebuilt UEFI QEMU boot.
+error path.
+
+The `< 4 GiB` (`0x400000`) PE32+ increment adds supervisor-only high physical
+direct-map access via `PML4[510]` (`PHYS_DIRECT_MAP_BASE =
+0xFFFFFF0000000000ULL`), `Memory::Physical::is_low_user_range_safe` (enforcing
+the `[0, 0x400000)` guard, `EfiConventionalMemory`, and zero overlap with
+kernel, boot stack, boot info, memory map, RSDP, or framebuffer), and private
+`pdpt[0]` cloning with `2 MiB` large-page splitting/reclaim in
+`Memory::Virtual` so shared kernel tables and non-user sibling pages stay
+supervisor-only. `PE64::inspect`, `apply_relocations`, and `PE64::launch` now
+accept `[0x400000, 0x40000000)` alongside `[0x100000000, 0x8000000000)` and
+refuse to relocate images lacking valid `DIR64` `.reloc` entries. Boot
+self-tests in `kernel/process/process.cpp` and `kernel/core/kernel_main.cpp`
+now also exercise low-address (`0x400000`) ring-3 execution/syscall exit,
+ring-3 protected-memory read fault isolation at `RIP ~ 0x400000` (reading
+`0x100000` kernel memory and `0x401000` split-sibling supervisor memory), and
+launching a non-relocatable `0x400000` PE32+ disk fixture (`LOWBASE.EXE` via
+`scripts/build_lowbase_pe64.py` on `prepare-ahci-launcher-disk`). Host tests
+(`virtual_memory_host_test`, `pe64_host_test`, `pe_loader_host_test`,
+`elf64_disk_host_test`) verify noncontiguous >256 KiB / 17-section loading,
+non-relocatable `0x400000` placement, collision rejection, large-page splitting,
+and OOM/I/O-error reclamation on simulated RAM, while real QEMU execution is
+still required on a Linux/QEMU host and `baap programming.exe` / general Windows
+applications remain blocked (`145` imports above the `64`-import limit, missing
+DLL loading, and unsupported CRT/threads/TLS/SEH/runtime features).
 
 ## Progress estimate
 
