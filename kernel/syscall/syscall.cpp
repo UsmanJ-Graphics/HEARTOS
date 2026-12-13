@@ -68,6 +68,24 @@ namespace
     constexpr size_t MAX_PROGRAM_ARGUMENT_TEXT = 256;
     constexpr size_t MAX_GUI_TEXT_LENGTH = 128;
 
+    uint32_t handle_api_error(int32_t error)
+    {
+        switch (error)
+        {
+        case -3:  /* ESRCH */
+        case -9:  /* EBADF */
+            return 6; /* ERROR_INVALID_HANDLE */
+        case -12: /* ENOMEM */
+            return 8; /* ERROR_NOT_ENOUGH_MEMORY */
+        case -14: /* EFAULT */
+            return 998; /* ERROR_NOACCESS */
+        case -22: /* EINVAL */
+            return 87; /* ERROR_INVALID_PARAMETER */
+        default:
+            return 31; /* ERROR_GEN_FAILURE */
+        }
+    }
+
     bool keyboard_queue_empty()
     {
         return !Keyboard::has_key();
@@ -1248,6 +1266,85 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
             ? Process::close_local_event(handle)
             : Process::close_file(handle);
         number = static_cast<uint64_t>(static_cast<int64_t>(result));
+        return 0;
+    }
+
+    if (number == Syscall::GET_HANDLE_INFORMATION)
+    {
+        int32_t result = 0;
+        uint32_t flags = 0;
+        if (argument1 > UINT32_MAX)
+            result = -9;
+        else if (!argument2)
+            result = -22;
+        else if (!Memory::Virtual::user_range_writable(
+                     argument2, sizeof(flags)))
+            result = -14;
+        else
+        {
+            result = Process::get_handle_information(
+                static_cast<uint32_t>(argument1), &flags);
+            if (result == 0 &&
+                !Memory::Virtual::copy_to_user(argument2, &flags,
+                                               sizeof(flags)))
+                result = -14;
+        }
+        if (result < 0)
+        {
+            Scheduler::set_current_last_error(handle_api_error(result));
+            number = 0;
+        }
+        else
+        {
+            number = 1;
+        }
+        return 0;
+    }
+
+    if (number == Syscall::DUPLICATE_LOCAL_SYNC_HANDLE)
+    {
+        int32_t result = 0;
+        uint32_t duplicate_handle = 0;
+        uint64_t output_handle = 0;
+        const uint32_t inherit = static_cast<uint32_t>(argument5 >> 32);
+        const uint32_t options = static_cast<uint32_t>(argument5);
+        if (argument1 != UINT64_MAX || argument3 != UINT64_MAX)
+            result = -9;
+        else if (argument2 > UINT32_MAX)
+            result = -9;
+        else if (inherit != 0 || options != 2u)
+            result = -22;
+        else if (!argument4)
+            result = -22;
+        else if (!Memory::Virtual::user_range_writable(
+                     argument4, sizeof(output_handle)))
+            result = -14;
+        else
+        {
+            result = Process::duplicate_local_sync_handle(
+                static_cast<uint32_t>(argument2));
+            if (result >= 0)
+            {
+                duplicate_handle = static_cast<uint32_t>(result);
+                output_handle = duplicate_handle;
+                if (!Memory::Virtual::copy_to_user(
+                        argument4, &output_handle, sizeof(output_handle)))
+                {
+                    const int32_t close_result =
+                        Process::close_local_event(duplicate_handle);
+                    result = close_result < 0 ? close_result : -14;
+                }
+            }
+        }
+        if (result < 0)
+        {
+            Scheduler::set_current_last_error(handle_api_error(result));
+            number = 0;
+        }
+        else
+        {
+            number = 1;
+        }
         return 0;
     }
 

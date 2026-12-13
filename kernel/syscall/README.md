@@ -290,6 +290,18 @@ invalid or foreign atom IDs, `-22` (`EINVAL`) for `nSize <= 0` or `NULL`
 buffers, and `-14` (`EFAULT`) for unwritable output spans without modifying
 user memory. Integer atoms (`MAKEINTATOM`), `DeleteAtom`, and global atom tables
 are unsupported.
+`GET_HANDLE_INFORMATION` (72) accepts a supported handle in `RDI` and a
+writable `DWORD*` in `RSI`; it returns Win32 `BOOL` and reports zero implemented
+flags. `DUPLICATE_LOCAL_SYNC_HANDLE` (73) accepts source process, source handle,
+target process, output `HANDLE*`, and packed options in `RDI`, `RSI`, `RDX`,
+`RBX`, and `R8`. Both process handles must be `(HANDLE)-1`; the packed high
+DWORD (`bInheritHandle`) must be zero and low DWORD (`dwOptions`) must be
+`DUPLICATE_SAME_ACCESS` (2). The output is validated before allocating an alias.
+Only live process-private synchronization handles can be duplicated; aliases
+share object state and keep it alive until the last alias closes. Both APIs
+return Win32 `BOOL` and set the current thread's last-error on failure.
+Inheritance, `DUPLICATE_CLOSE_SOURCE`, files, console/heap handles, and
+cross-process duplication are unsupported.
 Unknown numbers return `-38` (`ENOSYS`). Eight unsupported user syscall numbers
 within one PIT second are additionally treated as a security probe: the kernel
 records a Heart security-breach event and enters PROTECT. The disposable QEMU

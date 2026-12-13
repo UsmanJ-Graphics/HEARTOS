@@ -111,11 +111,15 @@ namespace Process
     int32_t find_local_atom(const char* name);
     int32_t get_local_atom_name(uint16_t atom, char* buffer,
                                 int32_t buffer_size);
-    /* Fixed-capacity per-process unnamed local event table (0x100..0x10F). */
+    /* Fixed-capacity per-process unnamed sync objects and handles (0x100..0x10F). */
     int32_t create_local_event(bool manual_reset, bool initial_state);
     int32_t set_local_event(uint32_t handle);
     int32_t reset_local_event(uint32_t handle);
     int32_t close_local_event(uint32_t handle);
+    /* Handle flags are zero for supported handles; only local sync objects
+       can be duplicated, and aliases share the same object state/lifetime. */
+    int32_t get_handle_information(uint32_t handle, uint32_t* flags);
+    int32_t duplicate_local_sync_handle(uint32_t source_handle);
     int32_t try_wait_local_event(uint32_t handle);
     /* Fixed-capacity per-process unnamed local mutex/semaphore objects. */
     int32_t create_local_mutex(bool initially_owned);

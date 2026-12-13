@@ -35,7 +35,7 @@ int main(int argc, char** argv)
         "\"VirtualAlloc\":%u,\"VirtualFree\":%u,\"GetProcessHeap\":%u,\"HeapAlloc\":%u,\"HeapFree\":%u,"
         "\"CreateFileA\":%u,\"ReadFile\":%u,\"CloseHandle\":%u,\"SetFilePointer\":%u,\"SetFilePointerEx\":%u,"
         "\"GetFileSizeEx\":%u,\"GetFileAttributesA\":%u,\"GetFileAttributesW\":%u,\"GetTickCount64\":%u,\"GetStartupInfoA\":%u,\"GetFileType\":%u,"
-        "\"GetCurrentProcessId\":%u,\"GetCurrentProcess\":%u,\"GetCurrentThreadId\":%u,\"Sleep\":%u,\"GetFileSize\":%u,\"SetLastError\":%u,\"GetTickCount\":%u,"
+        "\"GetCurrentProcessId\":%u,\"GetProcessAffinityMask\":%u,\"GetCurrentProcess\":%u,\"GetCurrentThreadId\":%u,\"GetCurrentThread\":%u,\"GetThreadPriority\":%u,\"Sleep\":%u,\"GetFileSize\":%u,\"SetLastError\":%u,\"GetTickCount\":%u,"
         "\"QueryPerformanceCounter\":%u,\"QueryPerformanceFrequency\":%u,"
         "\"memcpy\":%u,\"memmove\":%u,\"memset\":%u,\"memcmp\":%u,"
         "\"strlen\":%u,\"strcmp\":%u,\"strcpy\":%u,\"malloc\":%u,\"calloc\":%u,\"realloc\":%u,\"free\":%u,"
@@ -47,6 +47,7 @@ int main(int argc, char** argv)
         "\"CreateEventA\":%u,\"SetEvent\":%u,\"ResetEvent\":%u,\"WaitForSingleObject\":%u,"
         "\"WaitForMultipleObjects\":%u,"
         "\"CreateMutexA\":%u,\"ReleaseMutex\":%u,\"CreateSemaphoreA\":%u,\"ReleaseSemaphore\":%u,"
+        "\"GetHandleInformation\":%u,\"DuplicateHandle\":%u,"
         "\"TlsAlloc\":%u,\"TlsGetValue\":%u,\"TlsSetValue\":%u,"
         "\"InitializeCriticalSection\":%u,\"DeleteCriticalSection\":%u,"
         "\"EnterCriticalSection\":%u,\"LeaveCriticalSection\":%u,"
@@ -65,8 +66,11 @@ int main(int argc, char** argv)
         (unsigned)GET_STARTUP_INFO_A_OFFSET,
         (unsigned)GET_FILE_TYPE_OFFSET,
         (unsigned)GET_CURRENT_PROCESS_ID_OFFSET,
+        (unsigned)GET_PROCESS_AFFINITY_MASK_OFFSET,
         (unsigned)GET_CURRENT_PROCESS_OFFSET,
         (unsigned)GET_CURRENT_THREAD_ID_OFFSET,
+        (unsigned)GET_CURRENT_THREAD_OFFSET,
+        (unsigned)GET_THREAD_PRIORITY_OFFSET,
         (unsigned)SLEEP_OFFSET,
         (unsigned)GET_FILE_SIZE_OFFSET,
         (unsigned)SET_LAST_ERROR_OFFSET,
@@ -100,6 +104,8 @@ int main(int argc, char** argv)
         (unsigned)RELEASE_MUTEX_OFFSET,
         (unsigned)CREATE_SEMAPHORE_A_OFFSET,
         (unsigned)RELEASE_SEMAPHORE_OFFSET,
+        (unsigned)GET_HANDLE_INFORMATION_OFFSET,
+        (unsigned)DUPLICATE_HANDLE_OFFSET,
         (unsigned)TLS_ALLOC_OFFSET,
         (unsigned)TLS_GET_VALUE_OFFSET,
         (unsigned)TLS_SET_VALUE_OFFSET,

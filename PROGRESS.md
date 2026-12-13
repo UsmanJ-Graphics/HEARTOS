@@ -358,7 +358,8 @@ thread APIs, and exception handling remain unsupported; this does not imply
 that it or general Windows applications can run. On Linux, run
 `make BUILD=/tmp/heartos-sync-check run-uefi`, then `hrun STRTEST.EXE` at the
 HeartOS shell and approve the Valve prompt. QEMU remains pending until the
-fixture prints `Win64 CRT string/startup-info APIs passed.` and exits with code zero.
+fixture prints `Win64 CRT string/startup/thread-affinity query APIs passed.`
+and exits with code zero.
 
 The current 4b28e01-based Phase 17 increment adds only KERNEL32
 `GetStartupInfoA`, without moving an existing import offset. Its ring-3 stub
@@ -374,8 +375,51 @@ imports, threads, exception handling, DLL loading, or arbitrary Win32 file
 writes. The target application's remaining requirements remain unsupported.
 Run `make BUILD=/tmp/heartos-sync-check run-uefi` on Linux, then
 `hrun STRTEST.EXE` in the HeartOS shell and approve the Valve prompt. QEMU
-remains pending until `Win64 CRT string/startup-info APIs passed.` and exit
+remains pending until both the fixture's success line,
+`Win64 CRT string/startup/thread-affinity query APIs passed.`, and exit code
+zero are observed.
+
+The current 06dc1e7-based Phase 17 increment adds only `GetCurrentThread`,
+`GetThreadPriority`, and `GetProcessAffinityMask`, preserving every existing
+stub offset. `GetCurrentThread` returns `(HANDLE)-2`; priority queries are
+limited to that pseudo-handle and report normal priority; affinity queries are
+limited to `(HANDLE)-1` and report bit 0 for HeartOS's single active CPU.
+`STRTEST.EXE` remains a deterministic 4096-byte fixture and now imports and
+checks these APIs through the PE stubs, including invalid handles, null
+outputs, both affinity masks, and last-error preservation/failure values.
+Host tests also verify bad non-null output pointers fault only in the guest
+and check generated branch targets. User-mode thread creation/control, other
+process handles, AP startup, SMP, and multi-CPU affinity remain unsupported.
+The target application's other missing imports and runtime requirements also
+remain unsupported; this does not imply that it can run.
+Passing host/Unicorn tests does not establish QEMU execution. On Linux run
+`make BUILD=/tmp/heartos-sync-check run-uefi`, then `hrun STRTEST.EXE` at the
+HeartOS shell and approve the Valve prompt. QEMU verification remains pending
+until `Win64 CRT string/startup/thread-affinity query APIs passed.` and exit
 code zero are observed.
+
+The latest Phase 17 increment adds `GetHandleInformation` and a deliberately
+limited `DuplicateHandle` for supported process-private synchronization
+handles, without changing existing stub offsets. Handle information reports
+zero flags only; duplication accepts current-process pseudo-handles,
+`DUPLICATE_SAME_ACCESS`, and non-inheritable requests, with shared object state
+and lifetime across aliases. Files, console/heap, cross-process, inheritable,
+and `DUPLICATE_CLOSE_SOURCE` duplication remain unsupported. The console and
+heap shim both use numeric handle 1, so handle information cannot distinguish
+those numeric uses.
+
+The deterministic `STRTEST.EXE` remains exactly 4096 bytes and now checks
+supported-handle flags, invalid handles/output pointers, duplicate state and
+lifetime, close behavior, table exhaustion/reuse, and last-error results. It
+prints `Win64 CRT/query and duplicated-handle APIs passed.` The full optional
+Unicorn suite passed (73 tests), fixture reproducibility passed, focused
+process/WinAPI host tests and generated-disk import/root-listing checks passed,
+and the changed process, syscall, and WinAPI translation units compiled with
+the project's freestanding flags. The user-provided QEMU log also shows a
+zero-error, zero-warning boot followed by that STRTEST success line and exit
+code zero, so QEMU integration for this fixture is verified. This confirms
+only the tested imports and fixture behavior; it does not imply broad Windows
+application compatibility.
 
 ## Progress estimate
 

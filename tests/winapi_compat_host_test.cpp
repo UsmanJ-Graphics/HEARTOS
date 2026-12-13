@@ -107,6 +107,64 @@ int main()
         return 1;
     }
 
+    const struct ThreadQueryImport
+    {
+        const char* name;
+        uint32_t offset;
+    } thread_query_imports[] = {
+        {"GetCurrentThread", Process::WinAPI::GET_CURRENT_THREAD_OFFSET},
+        {"GetThreadPriority", Process::WinAPI::GET_THREAD_PRIORITY_OFFSET},
+        {"GetProcessAffinityMask",
+         Process::WinAPI::GET_PROCESS_AFFINITY_MASK_OFFSET},
+    };
+    for (const ThreadQueryImport& entry : thread_query_imports)
+    {
+        std::memset(import.name, 0, sizeof(import.name));
+        std::strcpy(import.name, entry.name);
+        if (!Process::WinAPI::resolve_import(
+                module, import, 0x50000000, &address, &error) ||
+            address != 0x50000000 + entry.offset ||
+            error != Process::WinAPI::Error::None)
+        {
+            std::fprintf(stderr, "FAIL: resolve KERNEL32 %s\n", entry.name);
+            return 1;
+        }
+    }
+    const struct HandleInformationImport
+    {
+        const char* name;
+        uint32_t offset;
+    } handle_information_imports[] = {
+        {"GetHandleInformation",
+         Process::WinAPI::GET_HANDLE_INFORMATION_OFFSET},
+        {"DuplicateHandle", Process::WinAPI::DUPLICATE_HANDLE_OFFSET},
+    };
+    for (const HandleInformationImport& entry : handle_information_imports)
+    {
+        std::memset(import.name, 0, sizeof(import.name));
+        std::strcpy(import.name, entry.name);
+        std::strcpy(module.name, "KERNEL32.dll");
+        if (!Process::WinAPI::resolve_import(
+                module, import, 0x50000000, &address, &error) ||
+            address != 0x50000000 + entry.offset ||
+            error != Process::WinAPI::Error::None)
+        {
+            std::fprintf(stderr,
+                "FAIL: resolve KERNEL32 %s\n", entry.name);
+            return 1;
+        }
+        std::strcpy(module.name, "KERNELBASE.dll");
+        if (Process::WinAPI::resolve_import(
+                module, import, 0x50000000, &address, &error) ||
+            error != Process::WinAPI::Error::UnsupportedImport)
+        {
+            std::fprintf(stderr,
+                "FAIL: reject non-KERNEL32 %s\n", entry.name);
+            return 1;
+        }
+    }
+    std::strcpy(module.name, "KERNEL32.dll");
+
     std::memcpy(import.name, "WriteConsoleA", 14);
     if (!Process::WinAPI::resolve_import(module, import, 0x50000000,
                                          &address) ||
@@ -423,6 +481,31 @@ int main()
         return 1;
     }
     {
+        const uint8_t expected_get_handle_information[] = {
+            0x57, 0x56, 0x48, 0x89, 0xCF, 0x48, 0x89, 0xD6,
+            0x6A, 0x48, 0x58, 0xCD, 0x80, 0x5E, 0x5F, 0xC3
+        };
+        const uint8_t expected_duplicate_handle[] = {
+            0x57, 0x56, 0x53, 0x48, 0x89, 0xCF, 0x48, 0x89,
+            0xD6, 0x4C, 0x89, 0xC2, 0x4C, 0x89, 0xCB, 0x44,
+            0x8B, 0x44, 0x24, 0x50, 0x44, 0x8B, 0x54, 0x24,
+            0x48, 0x49, 0xC1, 0xE2, 0x20, 0x4D, 0x09, 0xD0,
+            0x6A, 0x49, 0x58, 0xCD, 0x80, 0x5B, 0x5E, 0x5F,
+            0xC3
+        };
+        if (std::memcmp(page + Process::WinAPI::GET_HANDLE_INFORMATION_OFFSET,
+                        expected_get_handle_information,
+                        sizeof(expected_get_handle_information)) != 0 ||
+            std::memcmp(page + Process::WinAPI::DUPLICATE_HANDLE_OFFSET,
+                        expected_duplicate_handle,
+                        sizeof(expected_duplicate_handle)) != 0)
+        {
+            std::fputs("FAIL: handle-information/duplication stub layout\n",
+                       stderr);
+            return 1;
+        }
+    }
+    {
         std::strcpy(module.name, "KERNEL32.dll");
         import.by_ordinal = false;
         const struct
@@ -442,6 +525,9 @@ int main()
              Process::WinAPI::TRY_ENTER_CRITICAL_SECTION_OFFSET},
             {"SetCriticalSectionSpinCount",
              Process::WinAPI::SET_CRITICAL_SECTION_SPIN_COUNT_OFFSET},
+            {"GetHandleInformation",
+             Process::WinAPI::GET_HANDLE_INFORMATION_OFFSET},
+            {"DuplicateHandle", Process::WinAPI::DUPLICATE_HANDLE_OFFSET},
         };
         for (const auto& entry : imports)
         {
@@ -454,6 +540,43 @@ int main()
             {
                 std::fprintf(stderr,
                     "FAIL: resolve critical-section import %s\n", entry.name);
+                return 1;
+            }
+        }
+        {
+            const uint32_t current_thread =
+                Process::WinAPI::GET_CURRENT_THREAD_OFFSET;
+            const uint32_t thread_priority =
+                Process::WinAPI::GET_THREAD_PRIORITY_OFFSET;
+            const uint32_t affinity =
+                Process::WinAPI::GET_PROCESS_AFFINITY_MASK_OFFSET;
+            const uint32_t tail_err_ret0 =
+                Process::WinAPI::SET_LAST_ERROR_OFFSET + 10;
+            if (page[current_thread] != 0x48 ||
+                page[current_thread + 3] != 0xFE ||
+                page[current_thread + 7] != 0xC3 ||
+                page[thread_priority] != 0x57 ||
+                !check_rel8_target(page, thread_priority + 5, 0x75,
+                                   thread_priority + 11) ||
+                page[thread_priority + 7] != 0x31 ||
+                page[thread_priority + 11] != 0x6A ||
+                page[thread_priority + 12] != 0x06 ||
+                page[thread_priority + 17] != 0xCD ||
+                page[thread_priority + 18] != 0x80 ||
+                page[thread_priority + 20] != 0xB8 ||
+                page[thread_priority + 21] != 0xFF ||
+                page[thread_priority + 24] != 0x7F ||
+                page[thread_priority + 25] != 0xC3 ||
+                !check_rel8_target(page, affinity + 4, 0x75, affinity + 34) ||
+                !check_rel8_target(page, affinity + 9, 0x74, affinity + 42) ||
+                !check_rel8_target(page, affinity + 14, 0x74, affinity + 42) ||
+                !check_rel32_target(page, affinity + 37, 5, 0xE9,
+                                    tail_err_ret0) ||
+                !check_rel32_target(page, affinity + 45, 5, 0xE9,
+                                    tail_err_ret0))
+            {
+                std::fputs("FAIL: current-thread/priority/affinity stub ABI or branches\n",
+                           stderr);
                 return 1;
             }
         }
@@ -1067,7 +1190,8 @@ int main()
     }
 
     std::puts("PASS: bounded KERNEL32 console, process, memory, seek, file, "
-              "event, multiple-wait, TLS, and critical-section API stubs");
+              "event, multiple-wait, TLS, critical-section, thread-query, and "
+              "affinity API stubs");
     std::puts("PASS: CRT calloc/realloc and string imports; "
               "KERNEL32 GetStartupInfoA resolution, stub layout, and bounds");
     std::puts("PASS: exact GetCommandLineA/W content, quoting, and length limits");

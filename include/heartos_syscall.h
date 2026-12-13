@@ -90,6 +90,11 @@
 #define HEARTOS_SYSCALL_LEAVE_CRITICAL_SECTION 69
 #define HEARTOS_SYSCALL_TRY_ENTER_CRITICAL_SECTION 70
 #define HEARTOS_SYSCALL_SET_CRITICAL_SECTION_SPIN_COUNT 71
+/* WinAPI handle-information APIs use BOOL results and set thread last-error. */
+#define HEARTOS_SYSCALL_GET_HANDLE_INFORMATION 72
+/* DUPLICATE_LOCAL_SYNC_HANDLE(source process, handle, target process, out,
+   packed inherit/options); only current-process sync handles are supported. */
+#define HEARTOS_SYSCALL_DUPLICATE_LOCAL_SYNC_HANDLE 73
 /* SEEK_FILE_EX extended mode marker in R8; safely reads offset at RSI and
    optionally writes the resulting int64_t position at RBX. */
 #define HEARTOS_SYSCALL_SEEK_FILE_EX_POINTER_MODE 0x53465058u

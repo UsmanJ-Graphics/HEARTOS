@@ -163,7 +163,8 @@ supported-export list below. It supports `ExitProcess`, `GetStdHandle`,
 `GetModuleHandleW`, `GetModuleFileNameA`, `GetModuleFileNameW`,
 `GetTickCount64`, `GetTickCount`, `QueryPerformanceCounter`,
 `QueryPerformanceFrequency`, `GetFileType`, `GetCurrentProcessId`,
-`GetCurrentProcess`, `GetCurrentThreadId`, `Sleep`, `GetFileSize`,
+`GetCurrentProcess`, `GetCurrentThreadId`, `GetCurrentThread`,
+`GetThreadPriority`, `GetProcessAffinityMask`, `Sleep`, `GetFileSize`,
 `SetLastError`, `CloseHandle`, `AddAtomA`, `FindAtomA`, `GetAtomNameA`,
 `TlsAlloc`, `TlsGetValue`, `TlsSetValue`, and CRT primitives `memcpy`,
 `memmove`, `memset`, `memcmp`, `strlen`, `strcmp`, `strcpy`, `malloc`,
@@ -206,7 +207,8 @@ Fixture generation, import binding, root listing, and reproducibility are
 host-tested and do not establish QEMU execution. On Linux, run
 `make BUILD=/tmp/heartos-sync-check run-uefi`, then at the HeartOS shell run
 `hrun STRTEST.EXE` and approve the Valve prompt. Confirm
-`Win64 CRT string/startup-info APIs passed.` and exit code zero; QEMU execution
+`Win64 CRT/query and duplicated-handle APIs passed.` and exit code
+zero; QEMU execution
 remains pending until both are observed.
 `GetStartupInfoA` is supported only as a KERNEL32 import. Its Win64
 `STARTUPINFOA` output is exactly 104 bytes (`cb = 104`); the remaining fields
@@ -223,7 +225,8 @@ arbitrary Win32 file writes (the supported `WriteFile` path is console-only),
 and the target application's remaining requirements remain unsupported.
 For Linux/QEMU verification, run `make BUILD=/tmp/heartos-sync-check run-uefi`,
 then `hrun STRTEST.EXE` at the HeartOS shell and approve the Valve prompt.
-Confirm `Win64 CRT string/startup-info APIs passed.` and exit code zero; QEMU
+Confirm `Win64 CRT/query and duplicated-handle APIs passed.` and exit
+code zero; QEMU
 execution remains pending until observed.
 `SetFilePointer` supports
 `FILE_BEGIN`, `FILE_CURRENT`, and `FILE_END` with signed 32-bit displacements
@@ -294,6 +297,19 @@ running application; it does not allocate a handle or require a syscall.
 `GetCurrentThreadId` returns the scheduler's current thread ID as a Windows
 `DWORD`. Thread IDs are nonzero and remain stable for the lifetime of the
 thread.
+`GetCurrentThread` returns the documented `(HANDLE)-2` pseudo-handle.
+`GetThreadPriority` accepts only that pseudo-handle and returns the documented
+normal priority (`0`); other handles return `THREAD_PRIORITY_ERROR_RETURN`
+(`0x7FFFFFFF`) and set `ERROR_INVALID_HANDLE` (`6`). This does not change
+scheduler priority and does not provide user-mode thread creation or control.
+`GetProcessAffinityMask` accepts only `(HANDLE)-1` for the current process and
+writes `1` to both masks, representing HeartOS's only active processor (CPU 0).
+Invalid handles fail with `ERROR_INVALID_HANDLE` (`6`); null output pointers
+fail with `ERROR_INVALID_PARAMETER` (`87`) before either output is written.
+Successful calls preserve last-error. A non-null invalid output pointer follows
+the existing ring-3 user-fault path and cannot fault the kernel. AP startup,
+SMP, multi-CPU affinity, other process handles, and user-mode thread creation
+remain unsupported; these query APIs do not imply general thread support.
 `TlsAlloc`, `TlsGetValue`, and `TlsSetValue` provide 64 bounded indexes per
 untrusted process. Index allocation is process-private; values are stored in
 the current scheduler thread's TCB, start at zero for each new/reused thread,
@@ -349,8 +365,9 @@ over-release rejection, and one-object `WaitForMultipleObjects`, then prints
 Unicorn success does not verify execution in QEMU; the QEMU run remains pending.
 The Win64 shim also implements a deliberately small unnamed event subset:
 `CreateEventA`, `SetEvent`, `ResetEvent`, `WaitForSingleObject`, and event
-`CloseHandle`. Events use a fixed 16-slot handle table private to each
-untrusted process; named events and non-null security attributes are rejected.
+`CloseHandle`. Handles use a fixed 16-slot process-private table that maps to a
+bounded synchronization-object table; named events and non-null security
+attributes are rejected.
 Manual-reset and auto-reset state, initial signaling, close, and cleanup on
 process teardown are implemented. `WaitForSingleObject` supports zero,
 finite, and `INFINITE` timeouts; finite waits use the 100 Hz PIT (rounded up to
@@ -368,16 +385,43 @@ counts and reject releases that would exceed the maximum or overflow. Optional
 `lpPreviousCount` output is validated and copied safely. Abandoned mutex
 recovery is not implemented. Waits remain bounded by the 100 Hz PIT timeout
 behavior; cross-process handles and user-mode thread creation remain unsupported.
-`WaitForMultipleObjects` accepts 1–16 distinct handles from this same private
-table. Duplicate handles are rejected with `ERROR_INVALID_PARAMETER`. Wait-any
-selects the lowest-index ready object and consumes only it; wait-all checks and
-acquires all objects atomically, leaving every object unchanged on timeout.
+`WaitForMultipleObjects` accepts 1–16 handles referring to distinct objects
+from this same private table. Repeated handles and aliases to the same object
+are rejected with `ERROR_INVALID_PARAMETER`. Wait-any selects the lowest-index
+ready object and consumes only it; wait-all checks and acquires all objects
+atomically, leaving every object unchanged on timeout.
 The Win64 handle array is safely copied from user memory before waiting.
 Zero, finite, and `INFINITE` timeouts use the same 100 Hz PIT polling behavior
 as `WaitForSingleObject`; no object-table lock is held while yielding or
 halting. Abandoned-mutex behavior remains unsupported. These APIs cannot
 provide production-grade multithreading without user-mode thread creation and
 cross-process handle sharing.
+`GetHandleInformation` accepts the supported console handle, open VFS file
+descriptors, and live synchronization handles, and reports zero flags because
+inheritance flags are not implemented. `DuplicateHandle` accepts only
+`(HANDLE)-1` for both process arguments, requires `DUPLICATE_SAME_ACCESS` and
+`bInheritHandle = FALSE`, and duplicates only a live process-private event,
+mutex, or semaphore. `dwDesiredAccess` is ignored as required by
+`DUPLICATE_SAME_ACCESS`. Each duplicate consumes one of the same 16 handle
+slots, aliases the same object state, and keeps that object alive until its last
+handle closes. Handle-table exhaustion returns `ERROR_NOT_ENOUGH_MEMORY`.
+File, console, heap, cross-process, inheritable, and `DUPLICATE_CLOSE_SOURCE`
+duplication are unsupported; pseudo-handles are not duplicable. These APIs do
+not add general handle inheritance or cross-process sharing.
+The console handle and fixed process-heap shim both use numeric value 1, so
+`GetHandleInformation(1)` necessarily reports the supported console mapping;
+the numeric value cannot distinguish a heap reference from that console
+handle.
+The deterministic 4096-byte `STRTEST.EXE` fixture imports both APIs through
+their generated Win64 stubs. It checks zero handle flags for supported console,
+file, and synchronization handles, invalid handles and output pointers,
+same-object state and lifetime across duplicates, close behavior, handle-table
+exhaustion/reuse, and last-error results; it prints
+`Win64 CRT/query and duplicated-handle APIs passed.` Host and optional Unicorn
+tests do not establish QEMU execution. On Linux, run
+`make BUILD=/tmp/heartos-sync-check run-uefi`, then `hrun STRTEST.EXE` at the
+HeartOS shell and approve the Valve prompt. Confirm that line and exit code
+zero before treating QEMU verification as complete.
 The deterministic `TLSTEST.EXE` fixture is a separate 4096-byte PE because
 `ATOMTEST.EXE` already fills the VFS file limit. It imports the three TLS
 exports through generated Win64 stubs and checks allocation, opaque value

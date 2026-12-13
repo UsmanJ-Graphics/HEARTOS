@@ -71,6 +71,7 @@ SYS_CREATE_MUTEX, SYS_RELEASE_MUTEX = 58, 59
 SYS_CREATE_SEMAPHORE, SYS_RELEASE_SEMAPHORE = 60, 61
 SYS_WAIT_MULTIPLE_OBJECTS = 62
 SYS_TLS_ALLOC, SYS_TLS_GET_VALUE, SYS_TLS_SET_VALUE = 63, 64, 65
+SYS_GET_HANDLE_INFORMATION, SYS_DUPLICATE_LOCAL_SYNC_HANDLE = 72, 73
 SYS_CRITICAL_SECTION = {
     "InitializeCriticalSection": 66,
     "DeleteCriticalSection": 67,
@@ -105,7 +106,6 @@ class GuestKernel:
         self.last_error = 0
         self.atoms = []                 # ordered list of up to MAX_LOCAL_ATOMS names
         self.events = {}                # bounded per-process local event handles
-        self.next_event = 0x100
         self.allocated_tls = set()
         self.tls_values = {}             # thread ID -> index -> opaque value
 
@@ -512,26 +512,71 @@ class GuestKernel:
                 ret = 0 if self.events.pop(a1, None) is not None else neg(EBADF)
             else:
                 ret = 0 if self.open_fds.pop(a1, None) is not None else neg(EBADF)
+        elif rax == SYS_GET_HANDLE_INFORMATION:
+            if not a2:
+                self.last_error = 87
+                ret = 0
+            elif not self._writable(a2, 4):
+                self.last_error = 998
+                ret = 0
+            elif a1 != 1 and a1 not in self.open_fds and a1 not in self.events:
+                self.last_error = 6
+                ret = 0
+            else:
+                uc.mem_write(a2, struct.pack("<I", 0))
+                ret = 1
+        elif rax == SYS_DUPLICATE_LOCAL_SYNC_HANDLE:
+            inherit, options = a5 >> 32, a5 & 0xFFFFFFFF
+            if a1 != 0xFFFFFFFFFFFFFFFF or a3 != 0xFFFFFFFFFFFFFFFF:
+                self.last_error = 6
+                ret = 0
+            elif a2 > 0xFFFFFFFF or a2 not in self.events:
+                self.last_error = 6
+                ret = 0
+            elif inherit != 0 or options != 2:
+                self.last_error = 87
+                ret = 0
+            elif not a4:
+                self.last_error = 87
+                ret = 0
+            elif not self._writable(a4, 8):
+                self.last_error = 998
+                ret = 0
+            else:
+                duplicate = next((candidate for candidate in
+                                  range(0x100, 0x100 + MAX_LOCAL_OBJECTS)
+                                  if candidate not in self.events), None)
+                if duplicate is None:
+                    self.last_error = 8
+                    ret = 0
+                else:
+                    self.events[duplicate] = self.events[a2]
+                    uc.mem_write(a4, struct.pack("<Q", duplicate))
+                    ret = 1
         elif rax == SYS_CREATE_EVENT:
             if len(self.events) >= 16:
                 ret = neg(-12)
             else:
-                self.events[self.next_event] = {
+                handle = next(candidate for candidate in
+                              range(0x100, 0x100 + MAX_LOCAL_OBJECTS)
+                              if candidate not in self.events)
+                self.events[handle] = {
                     "type": "event", "manual": bool(a1),
                     "signaled": bool(a2)}
-                ret = self.next_event
-                self.next_event += 1
+                ret = handle
         elif rax == SYS_CREATE_MUTEX:
             if len(self.events) >= 16:
                 ret = neg(-12)
             else:
+                handle = next(candidate for candidate in
+                              range(0x100, 0x100 + MAX_LOCAL_OBJECTS)
+                              if candidate not in self.events)
                 initially_owned = bool(a2)
-                self.events[self.next_event] = {
+                self.events[handle] = {
                     "type": "mutex",
                     "owner": self.thread_id if initially_owned else 0,
                     "recursion": 1 if initially_owned else 0}
-                ret = self.next_event
-                self.next_event += 1
+                ret = handle
         elif rax == SYS_RELEASE_MUTEX:
             obj = self.events.get(a1)
             if obj is None or obj.get("type") != "mutex":
@@ -552,11 +597,13 @@ class GuestKernel:
             elif len(self.events) >= 16:
                 ret = neg(-12)
             else:
-                self.events[self.next_event] = {
+                handle = next(candidate for candidate in
+                              range(0x100, 0x100 + MAX_LOCAL_OBJECTS)
+                              if candidate not in self.events)
+                self.events[handle] = {
                     "type": "semaphore", "count": initial, "max": maximum,
                     "signaled": initial != 0}
-                ret = self.next_event
-                self.next_event += 1
+                ret = handle
         elif rax == SYS_RELEASE_SEMAPHORE:
             obj = self.events.get(a1)
             release_count = a2
@@ -773,6 +820,11 @@ class Env:
         by_name["GetCurrentProcessId"] = "GetCurrentProcessId"
         by_name["GetCurrentProcess"] = "GetCurrentProcess"
         by_name["GetCurrentThreadId"] = "GetCurrentThreadId"
+        by_name["GetCurrentThread"] = "GetCurrentThread"
+        by_name["GetThreadPriority"] = "GetThreadPriority"
+        by_name["GetProcessAffinityMask"] = "GetProcessAffinityMask"
+        by_name["GetHandleInformation"] = "GetHandleInformation"
+        by_name["DuplicateHandle"] = "DuplicateHandle"
         by_name["Sleep"] = "Sleep"
         by_name["GetFileSize"] = "GetFileSize"
         by_name["GetLastError"] = "GetLastError"
@@ -1777,12 +1829,22 @@ class MemtestAndStubTests(unittest.TestCase):
         self.assertEqual(e.call_stub("GetCurrentProcessId")[0], e.k.process_id)
         self.assertEqual(e.call_stub("GetCurrentProcess")[0], 0xFFFFFFFFFFFFFFFF)
         self.assertEqual(e.call_stub("GetCurrentThreadId")[0], e.k.thread_id)
+        self.assertEqual(e.call_stub("GetCurrentThread")[0],
+                         0xFFFFFFFFFFFFFFFE)
+        self.assertEqual(e.call_stub(
+            "GetThreadPriority", rcx=0xFFFFFFFFFFFFFFFE)[0], 0)
+        self.assertEqual(e.call_stub(
+            "GetProcessAffinityMask", rcx=0xFFFFFFFFFFFFFFFF,
+            rdx=out_qword, r8=out_qword + 8)[0], 1)
+        self.assertEqual(struct.unpack("<QQ", bytes(
+            e.uc.mem_read(out_qword, 16))), (1, 1))
         e.call_stub("Sleep", rcx=1)
         self.assertEqual(e.call_stub("QueryPerformanceCounter", rcx=out_qword)[0], 1)
         self.assertEqual(e.call_stub("QueryPerformanceFrequency", rcx=out_qword)[0], 1)
         covered.update((
             "GetTickCount", "GetTickCount64", "GetCurrentProcessId",
-            "GetCurrentProcess", "GetCurrentThreadId", "Sleep",
+            "GetCurrentProcess", "GetCurrentThreadId", "GetCurrentThread",
+            "GetThreadPriority", "GetProcessAffinityMask", "Sleep",
             "QueryPerformanceCounter", "QueryPerformanceFrequency",
         ))
 
@@ -1814,7 +1876,25 @@ class MemtestAndStubTests(unittest.TestCase):
             r8=0, r9=0)[0], 0)
         self.assertEqual(e.call_stub("WaitForSingleObject", rcx=event, rdx=0)[0], 0)
         self.assertEqual(e.call_stub("ResetEvent", rcx=event)[0], 1)
+        self.assertEqual(e.call_stub("SetEvent", rcx=event)[0], 1)
+        flags = out_dword
+        self.assertEqual(e.call_stub(
+            "GetHandleInformation", rcx=event, rdx=flags)[0], 1)
+        self.assertEqual(struct.unpack("<I", bytes(e.uc.mem_read(flags, 4)))[0],
+                         0)
+        duplicate_out = out_qword
+        self.assertEqual(e.call_stub(
+            "DuplicateHandle", rcx=0xFFFFFFFFFFFFFFFF, rdx=event,
+            r8=0xFFFFFFFFFFFFFFFF, r9=duplicate_out,
+            stack_args=(0, 0, 2))[0], 1)
+        duplicate = struct.unpack(
+            "<Q", bytes(e.uc.mem_read(duplicate_out, 8)))[0]
         self.assertEqual(e.call_stub("CloseHandle", rcx=event)[0], 1)
+        self.assertEqual(e.call_stub(
+            "WaitForSingleObject", rcx=duplicate, rdx=0)[0], 0)
+        self.assertEqual(e.call_stub("CloseHandle", rcx=duplicate)[0], 1)
+        covered.update(("GetHandleInformation", "DuplicateHandle",
+                        "CloseHandle"))
         mutex = e.call_stub("CreateMutexA", rcx=0, rdx=1, r8=0, r9=0)[0]
         self.assertEqual(e.call_stub("WaitForSingleObject", rcx=mutex, rdx=0)[0], 0)
         self.assertEqual(e.call_stub("ReleaseMutex", rcx=mutex)[0], 1)
@@ -2094,7 +2174,7 @@ class MemtestAndStubTests(unittest.TestCase):
         self.assertEqual(syscall_calls[SYS_RELEASE_SEMAPHORE][0][1], 1)
         semaphore_handle = syscall_calls[SYS_RELEASE_SEMAPHORE][0][0]
         self.assertGreaterEqual(semaphore_handle, 0x100)
-        self.assertNotEqual(semaphore_handle, mutex_handle)
+        self.assertLess(semaphore_handle, 0x100 + MAX_LOCAL_OBJECTS)
         self.assertNotEqual(syscall_calls[SYS_RELEASE_SEMAPHORE][0][2], 0)
         self.assertEqual(syscall_calls[SYS_RELEASE_SEMAPHORE][0][2],
                          syscall_calls[SYS_RELEASE_SEMAPHORE][1][2])
@@ -2161,13 +2241,18 @@ class MemtestAndStubTests(unittest.TestCase):
         imports = [name for _, name in _imports(pe)]
         self.assertEqual(set(imports), {
             "ExitProcess", "GetStdHandle", "WriteFile",
-            "GetStartupInfoA", "memchr", "strncmp", "wcslen",
+            "GetStartupInfoA", "GetCurrentProcess", "GetCurrentThread",
+            "GetThreadPriority",
+            "GetProcessAffinityMask", "GetLastError", "SetLastError",
+            "CreateEventA", "SetEvent", "WaitForSingleObject", "CloseHandle",
+            "GetHandleInformation", "DuplicateHandle",
+            "memchr", "strncmp", "wcslen",
         })
         e = self.env(pe)
         self.assertEqual(e.run_program(), ("exit", 0))
         self.assertEqual(
             bytes(e.k.out),
-            b"Win64 CRT string/startup-info APIs passed.\r\n")
+            b"Win64 CRT/query and duplicated-handle APIs passed.\r\n")
 
         marker = b"\xA5" * 104
         raw_offset = pe.find(marker, 0xA00)
@@ -2183,6 +2268,60 @@ class MemtestAndStubTests(unittest.TestCase):
                 0xFFFFFFFFFFFFFFF4):
             self.assertEqual(
                 e.call_stub("GetStdHandle", rcx=standard_handle)[0], 1)
+
+    def test_current_thread_priority_and_affinity_queries(self):
+        pe = _build_crt_string_fixture(self.tmp)
+        e = self.env(pe)
+
+        rax, *_ = e.call_stub("GetCurrentThread")
+        self.assertEqual(rax, 0xFFFFFFFFFFFFFFFE)
+        self.assertEqual(e.k.syscalls, [])
+
+        e.call_stub("SetLastError", rcx=0x12345678)
+        self.assertEqual(
+            e.call_stub("GetThreadPriority", rcx=0xFFFFFFFFFFFFFFFE)[0], 0)
+        self.assertEqual(self._last_error(e), 0x12345678)
+
+        self.assertEqual(e.call_stub("GetThreadPriority", rcx=0)[0],
+                         0x7FFFFFFF)
+        self.assertEqual(self._last_error(e), 6)
+
+        process_mask, system_mask = 0x40007100, 0x40007108
+        e.uc.mem_write(process_mask, b"\xAA" * 8)
+        e.uc.mem_write(system_mask, b"\xBB" * 8)
+        self.assertEqual(e.call_stub(
+            "GetProcessAffinityMask", rcx=0, rdx=process_mask,
+            r8=system_mask)[0], 0)
+        self.assertEqual(self._last_error(e), 6)
+        self.assertEqual(bytes(e.uc.mem_read(process_mask, 8)), b"\xAA" * 8)
+        self.assertEqual(bytes(e.uc.mem_read(system_mask, 8)), b"\xBB" * 8)
+
+        e.call_stub("SetLastError", rcx=0x87654321)
+        self.assertEqual(e.call_stub(
+            "GetProcessAffinityMask", rcx=0xFFFFFFFFFFFFFFFF,
+            rdx=process_mask, r8=system_mask)[0], 1)
+        self.assertEqual(struct.unpack("<Q", bytes(
+            e.uc.mem_read(process_mask, 8)))[0], 1)
+        self.assertEqual(struct.unpack("<Q", bytes(
+            e.uc.mem_read(system_mask, 8)))[0], 1)
+        self.assertEqual(self._last_error(e), 0x87654321)
+
+        self.assertEqual(e.call_stub(
+            "GetProcessAffinityMask", rcx=0xFFFFFFFFFFFFFFFF,
+            rdx=0, r8=system_mask)[0], 0)
+        self.assertEqual(self._last_error(e), 87)
+        self.assertEqual(e.call_stub(
+            "GetProcessAffinityMask", rcx=0xFFFFFFFFFFFFFFFF,
+            rdx=process_mask, r8=0)[0], 0)
+        self.assertEqual(self._last_error(e), 87)
+
+    def test_affinity_bad_user_pointer_faults_only_in_guest(self):
+        e = self.env(_build_crt_string_fixture(self.tmp))
+        with self.assertRaises(UcError):
+            e.call_stub("GetProcessAffinityMask",
+                        rcx=0xFFFFFFFFFFFFFFFF,
+                        rdx=0x50000000, r8=0x40007108)
+        self.assertEqual(e.k.syscalls, [])
 
     def test_get_startup_info_bad_pointer_faults_in_user_stub(self):
         e = self.env()
@@ -2222,6 +2361,106 @@ class MemtestAndStubTests(unittest.TestCase):
         self.assertEqual(e.call_stub("CloseHandle", rcx=manual)[0], 1)
         self.assertEqual(e.call_stub("CloseHandle", rcx=manual)[0], 0)
         self.assertEqual(e.k.last_error, 6)
+
+    def test_handle_information_and_duplicate_lifetime(self):
+        e = self.env()
+        flags = 0x40007100
+        duplicate_out = 0x40007108
+        e.call_stub("SetLastError", rcx=0xCAFE1234)
+        source = e.call_stub("CreateEventA", rcx=0, rdx=1, r8=0, r9=0)[0]
+        e.uc.mem_write(flags, b"\xAA" * 4)
+        self.assertEqual(e.call_stub(
+            "GetHandleInformation", rcx=source, rdx=flags)[0], 1)
+        self.assertEqual(bytes(e.uc.mem_read(flags, 4)), b"\0" * 4)
+        self.assertEqual(self._last_error(e), 0xCAFE1234)
+        self.assertEqual(e.call_stub(
+            "GetHandleInformation", rcx=1, rdx=flags)[0], 1)
+        file_handle = self._open_hello(e)
+        self.assertEqual(e.call_stub(
+            "GetHandleInformation", rcx=file_handle, rdx=flags)[0], 1)
+        self.assertEqual(bytes(e.uc.mem_read(flags, 4)), b"\0" * 4)
+        self.assertEqual(e.call_stub(
+            "GetHandleInformation", rcx=0x1234, rdx=flags)[0], 0)
+        self.assertEqual(self._last_error(e), 6)
+        self.assertEqual(e.call_stub(
+            "GetHandleInformation", rcx=source, rdx=0)[0], 0)
+        self.assertEqual(self._last_error(e), 87)
+        self.assertEqual(e.call_stub(
+            "GetHandleInformation", rcx=source, rdx=0x50000000)[0], 0)
+        self.assertEqual(self._last_error(e), 998)
+
+        self.assertEqual(e.call_stub(
+            "DuplicateHandle", rcx=0xFFFFFFFFFFFFFFFF, rdx=source,
+            r8=0xFFFFFFFFFFFFFFFF, r9=duplicate_out,
+            stack_args=(0xDEADBEEF, 0, 2))[0], 1)
+        duplicate = struct.unpack(
+            "<Q", bytes(e.uc.mem_read(duplicate_out, 8)))[0]
+        self.assertEqual(duplicate, 0x101)
+        self.assertNotEqual(duplicate, source)
+        self.assertEqual(self._last_error(e), 998)
+        self.assertEqual(e.call_stub(
+            "GetHandleInformation", rcx=duplicate, rdx=flags)[0], 1)
+        self.assertEqual(bytes(e.uc.mem_read(flags, 4)), b"\0" * 4)
+
+        self.assertEqual(e.call_stub(
+            "DuplicateHandle", rcx=0xFFFFFFFFFFFFFFFF, rdx=source,
+            r8=0xFFFFFFFFFFFFFFFF, r9=duplicate_out,
+            stack_args=(0, 1, 2))[0], 0)
+        self.assertEqual(self._last_error(e), 87)
+        self.assertEqual(e.call_stub(
+            "DuplicateHandle", rcx=0xFFFFFFFFFFFFFFFF, rdx=source,
+            r8=0xFFFFFFFFFFFFFFFF, r9=duplicate_out,
+            stack_args=(0, 0, 1))[0], 0)
+        self.assertEqual(self._last_error(e), 87)
+        self.assertEqual(e.call_stub(
+            "DuplicateHandle", rcx=0, rdx=source,
+            r8=0xFFFFFFFFFFFFFFFF, r9=duplicate_out,
+            stack_args=(0, 0, 2))[0], 0)
+        self.assertEqual(self._last_error(e), 6)
+        self.assertEqual(e.call_stub(
+            "DuplicateHandle", rcx=0xFFFFFFFFFFFFFFFF, rdx=source,
+            r8=0xFFFFFFFFFFFFFFFF, r9=0x50000000,
+            stack_args=(0, 0, 2))[0], 0)
+        self.assertEqual(self._last_error(e), 998)
+        self.assertEqual(len(e.k.events), 2)
+
+        self.assertEqual(e.call_stub("SetEvent", rcx=source)[0], 1)
+        self.assertEqual(e.call_stub("CloseHandle", rcx=source)[0], 1)
+        self.assertEqual(e.call_stub(
+            "WaitForSingleObject", rcx=duplicate, rdx=0)[0], 0)
+        self.assertEqual(e.call_stub("CloseHandle", rcx=duplicate)[0], 1)
+        self.assertEqual(e.call_stub(
+            "GetHandleInformation", rcx=duplicate, rdx=flags)[0], 0)
+        self.assertEqual(self._last_error(e), 6)
+        self.assertEqual(e.call_stub("CloseHandle", rcx=file_handle)[0], 1)
+
+    def test_duplicate_handle_table_exhaustion_and_reuse(self):
+        e = self.env()
+        handles = [
+            e.call_stub("CreateEventA", rcx=0, rdx=1, r8=0, r9=0)[0]
+            for _ in range(MAX_LOCAL_OBJECTS - 1)
+        ]
+        self.assertEqual(handles, list(range(0x100, 0x100 + len(handles))))
+        output = 0x40007100
+        args = (0, 0, 2)
+        self.assertEqual(e.call_stub(
+            "DuplicateHandle", rcx=0xFFFFFFFFFFFFFFFF, rdx=handles[0],
+            r8=0xFFFFFFFFFFFFFFFF, r9=output, stack_args=args)[0], 1)
+        self.assertEqual(struct.unpack(
+            "<Q", bytes(e.uc.mem_read(output, 8)))[0], 0x10F)
+        self.assertEqual(e.call_stub(
+            "DuplicateHandle", rcx=0xFFFFFFFFFFFFFFFF, rdx=handles[0],
+            r8=0xFFFFFFFFFFFFFFFF, r9=output, stack_args=args)[0], 0)
+        self.assertEqual(self._last_error(e), 8)
+        self.assertEqual(e.call_stub("CloseHandle", rcx=0x10F)[0], 1)
+        self.assertEqual(e.call_stub(
+            "DuplicateHandle", rcx=0xFFFFFFFFFFFFFFFF, rdx=handles[0],
+            r8=0xFFFFFFFFFFFFFFFF, r9=output, stack_args=args)[0], 1)
+        self.assertEqual(struct.unpack(
+            "<Q", bytes(e.uc.mem_read(output, 8)))[0], 0x10F)
+        for handle in handles:
+            self.assertEqual(e.call_stub("CloseHandle", rcx=handle)[0], 1)
+        self.assertEqual(e.call_stub("CloseHandle", rcx=0x10F)[0], 1)
 
     def test_mutex_and_semaphore_stub_semantics_and_last_error(self):
         e = self.env()

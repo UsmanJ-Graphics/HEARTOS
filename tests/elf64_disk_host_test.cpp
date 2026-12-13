@@ -421,7 +421,12 @@ int main(int argc, char** argv)
     Process::PE64::ImagePlan crt_string_plan{};
     const char* crt_string_imports[] = {
         "ExitProcess", "GetStdHandle", "WriteFile",
-        "GetStartupInfoA", "memchr", "strncmp", "wcslen"
+        "GetStartupInfoA", "GetCurrentProcess", "GetCurrentThread",
+        "GetThreadPriority",
+        "GetProcessAffinityMask", "GetLastError", "SetLastError",
+        "CreateEventA", "SetEvent", "WaitForSingleObject", "CloseHandle",
+        "GetHandleInformation", "DuplicateHandle",
+        "memchr", "strncmp", "wcslen"
     };
     const char* crt_string_modules[] = {
         "KERNELBASE.dll", "KERNEL32.dll", "MSVCRT.dll"
@@ -430,7 +435,7 @@ int main(int argc, char** argv)
         sizeof(crt_string_imports) / sizeof(crt_string_imports[0]);
     if (!Process::PE64::inspect(image, image_size, &crt_string_plan) ||
         crt_string_plan.import_count != crt_string_import_count ||
-    crt_string_plan.import_module_count != 3 ||
+        crt_string_plan.import_module_count != 3 ||
         !Process::PE64::materialize(image, image_size, &crt_string_plan,
                                     mapped_image, sizeof(mapped_image)) ||
         !Process::PE64::bind_imports(mapped_image, sizeof(mapped_image),
@@ -444,7 +449,7 @@ int main(int argc, char** argv)
         const Process::PE64::Import& import =
             crt_string_plan.imports[index];
         const size_t expected_module =
-            index < 3 ? 0 : (index == 3 ? 1 : 2);
+            index < 3 ? 0 : (index < 16 ? 1 : 2);
         uint64_t expected_address = 0;
         uint64_t bound_address = 0;
         memcpy(&bound_address, mapped_image + import.iat_rva,
@@ -570,6 +575,9 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    std::cout << "PASS: FAT32 VFS loads ELF and PE fixtures; console, CRT, startup-info, command-line, timing, memory, TLS, critical-section, and read-only file APIs bind to the Win64 shim\n";
+    std::cout << "PASS: FAT32 VFS loads ELF and PE fixtures; console, CRT, "
+                 "startup-info, thread-query, affinity, command-line, timing, "
+                 "memory, TLS, critical-section, and read-only file APIs bind "
+                 "to the Win64 shim\n";
     return 0;
 }

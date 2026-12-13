@@ -631,10 +631,118 @@ int main()
         CHECK(Process::close_local_event(static_cast<uint32_t>(handle)) == 0);
     }
 
+    // Handle-information exposes only zero-valued flags. Duplicate handles
+    // alias the same object and keep it alive after either alias closes.
+    uint32_t handle_flags = 0xFFFFFFFFu;
+    CHECK(Process::get_handle_information(1, &handle_flags) == 0);
+    CHECK(handle_flags == 0);
+    CHECK(Process::get_handle_information(0x1234, &handle_flags) == -9);
+    CHECK(Process::get_handle_information(
+              Process::FIRST_EVENT_HANDLE, nullptr) == -22);
+    const int32_t duplicate_source = Process::create_local_event(true, false);
+    const int32_t duplicate_alias = Process::duplicate_local_sync_handle(
+        static_cast<uint32_t>(duplicate_source));
+    CHECK(duplicate_alias == duplicate_source + 1);
+    CHECK(Process::get_handle_information(
+              static_cast<uint32_t>(duplicate_alias), &handle_flags) == 0);
+    CHECK(handle_flags == 0);
+    CHECK(Process::set_local_event(
+              static_cast<uint32_t>(duplicate_source)) == 0);
+    CHECK(Process::try_wait_local_event(
+              static_cast<uint32_t>(duplicate_alias)) ==
+          Process::EVENT_WAIT_OBJECT_0);
+    CHECK(Process::close_local_event(
+              static_cast<uint32_t>(duplicate_source)) == 0);
+    CHECK(Process::get_handle_information(
+              static_cast<uint32_t>(duplicate_source), &handle_flags) == -9);
+    CHECK(Process::try_wait_local_event(
+              static_cast<uint32_t>(duplicate_alias)) ==
+          Process::EVENT_WAIT_OBJECT_0);
+    CHECK(Process::close_local_event(
+              static_cast<uint32_t>(duplicate_alias)) == 0);
+    CHECK(Process::get_handle_information(
+              static_cast<uint32_t>(duplicate_alias), &handle_flags) == -9);
+
+    const int32_t duplicate_mutex = Process::create_local_mutex(false);
+    const int32_t duplicate_mutex_alias =
+        Process::duplicate_local_sync_handle(
+            static_cast<uint32_t>(duplicate_mutex));
+    CHECK(Process::try_wait_synchronization_object(
+              static_cast<uint32_t>(duplicate_mutex)) ==
+          Process::EVENT_WAIT_OBJECT_0);
+    CHECK(Process::try_wait_synchronization_object(
+              static_cast<uint32_t>(duplicate_mutex_alias)) ==
+          Process::EVENT_WAIT_OBJECT_0);
+    CHECK(Process::release_local_mutex(
+              static_cast<uint32_t>(duplicate_mutex_alias)) == 0);
+    CHECK(Process::release_local_mutex(
+              static_cast<uint32_t>(duplicate_mutex)) == 0);
+    CHECK(Process::close_local_event(
+              static_cast<uint32_t>(duplicate_mutex)) == 0);
+    CHECK(Process::try_wait_synchronization_object(
+              static_cast<uint32_t>(duplicate_mutex_alias)) ==
+          Process::EVENT_WAIT_OBJECT_0);
+    CHECK(Process::release_local_mutex(
+              static_cast<uint32_t>(duplicate_mutex_alias)) == 0);
+    CHECK(Process::close_local_event(
+              static_cast<uint32_t>(duplicate_mutex_alias)) == 0);
+
+    const int32_t duplicate_semaphore =
+        Process::create_local_semaphore(1, 2);
+    const int32_t duplicate_semaphore_alias =
+        Process::duplicate_local_sync_handle(
+            static_cast<uint32_t>(duplicate_semaphore));
+    CHECK(Process::try_wait_synchronization_object(
+              static_cast<uint32_t>(duplicate_semaphore_alias)) ==
+          Process::EVENT_WAIT_OBJECT_0);
+    CHECK(Process::try_wait_synchronization_object(
+              static_cast<uint32_t>(duplicate_semaphore)) ==
+          Process::EVENT_WAIT_TIMEOUT);
+    CHECK(Process::release_local_semaphore(
+              static_cast<uint32_t>(duplicate_semaphore_alias), 1,
+              nullptr) == 0);
+    CHECK(Process::try_wait_synchronization_object(
+              static_cast<uint32_t>(duplicate_semaphore)) ==
+          Process::EVENT_WAIT_OBJECT_0);
+    CHECK(Process::close_local_event(
+              static_cast<uint32_t>(duplicate_semaphore)) == 0);
+    CHECK(Process::try_wait_synchronization_object(
+              static_cast<uint32_t>(duplicate_semaphore_alias)) ==
+          Process::EVENT_WAIT_TIMEOUT);
+    CHECK(Process::close_local_event(
+              static_cast<uint32_t>(duplicate_semaphore_alias)) == 0);
+
+    // A duplicate consumes one of the same 16 handle slots. Creation and
+    // duplication fail cleanly at capacity, and slots are reusable on close.
+    const int32_t full_source = Process::create_local_event(true, false);
+    const int32_t full_alias = Process::duplicate_local_sync_handle(
+        static_cast<uint32_t>(full_source));
+    int32_t full_handles[Process::MAX_PROCESS_EVENTS - 2]{};
+    for (size_t index = 0; index < Process::MAX_PROCESS_EVENTS - 2; ++index)
+    {
+        full_handles[index] = Process::create_local_event(false, false);
+        CHECK(full_handles[index] ==
+              full_alias + 1 + static_cast<int32_t>(index));
+    }
+    CHECK(Process::duplicate_local_sync_handle(
+              static_cast<uint32_t>(full_source)) == -12);
+    CHECK(Process::create_local_event(false, false) == -12);
+    CHECK(Process::close_local_event(static_cast<uint32_t>(full_source)) == 0);
+    const int32_t reused_handle = Process::create_local_event(false, false);
+    CHECK(reused_handle == full_source);
+    CHECK(Process::close_local_event(static_cast<uint32_t>(full_alias)) == 0);
+    CHECK(Process::close_local_event(static_cast<uint32_t>(reused_handle)) == 0);
+    for (const int32_t handle : full_handles)
+        CHECK(Process::close_local_event(static_cast<uint32_t>(handle)) == 0);
+
     const int32_t p1_isolation_event =
         Process::create_local_event(false, false);
     CHECK(p1_isolation_event ==
           static_cast<int32_t>(Process::FIRST_EVENT_HANDLE));
+    const int32_t p1_isolation_duplicate =
+        Process::duplicate_local_sync_handle(
+            static_cast<uint32_t>(p1_isolation_event));
+    CHECK(p1_isolation_duplicate == p1_isolation_event + 1);
 
     // 7. Per-process isolation: Process 2 cannot see Process 1's atoms/events.
     // at 0xC000 independently.
@@ -653,6 +761,12 @@ int main()
     CHECK(std::strcmp(out, "Proc2Atom") == 0);
     const int32_t p2_event = Process::create_local_event(false, false);
     CHECK(p2_event == static_cast<int32_t>(Process::FIRST_EVENT_HANDLE));
+    uint32_t p2_flags = 0;
+    CHECK(Process::get_handle_information(
+              static_cast<uint32_t>(p1_isolation_duplicate),
+              &p2_flags) == -9);
+    CHECK(Process::duplicate_local_sync_handle(
+              static_cast<uint32_t>(p1_isolation_duplicate)) == -9);
     CHECK(Process::set_local_event(static_cast<uint32_t>(p2_event)) == 0);
 
     switch_to(p1);
@@ -685,6 +799,9 @@ int main()
     CHECK(Process::get_local_atom_name(static_cast<uint16_t>(a1), out,
                                        sizeof(out)) == -9);
     CHECK(Process::add_local_atom("FreshAfterExit") == Process::FIRST_LOCAL_ATOM);
+    CHECK(Process::get_handle_information(
+              static_cast<uint32_t>(p1_isolation_duplicate),
+              &handle_flags) == -9);
     CHECK(Process::try_wait_local_event(Process::FIRST_EVENT_HANDLE) == -9);
 
     // Reap remaining processes and confirm zero physical page leaks.
@@ -702,6 +819,6 @@ int main()
     Memory::host_phys_base = nullptr;
     if (failures != 0)
         return 1;
-    std::puts("PASS: per-process atoms, synchronization objects, critical sections, atomic waits, isolation, cleanup");
+    std::puts("PASS: per-process atoms, synchronization objects, duplicated handles, critical sections, atomic waits, isolation, cleanup");
     return 0;
 }

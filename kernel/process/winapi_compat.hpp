@@ -44,9 +44,12 @@ namespace WinAPI
     constexpr uint32_t GET_STARTUP_INFO_A_OFFSET = 0x4D0;
     constexpr uint32_t GET_FILE_TYPE_OFFSET = 0x500;
     constexpr uint32_t GET_CURRENT_PROCESS_ID_OFFSET = 0x540;
+    constexpr uint32_t GET_PROCESS_AFFINITY_MASK_OFFSET = 0x548;
     constexpr uint32_t GET_CURRENT_PROCESS_OFFSET = 0x580;
     constexpr uint32_t SET_EVENT_OFFSET = 0x590;
     constexpr uint32_t GET_CURRENT_THREAD_ID_OFFSET = 0x5C0;
+    constexpr uint32_t GET_CURRENT_THREAD_OFFSET = 0x5D0;
+    constexpr uint32_t GET_THREAD_PRIORITY_OFFSET = 0x5E0;
     constexpr uint32_t SLEEP_OFFSET = 0x600;
     constexpr uint32_t GET_FILE_SIZE_OFFSET = 0x640;
     constexpr uint32_t SET_LAST_ERROR_OFFSET = 0x680;
@@ -66,10 +69,12 @@ namespace WinAPI
     constexpr uint32_t CRT_STRCMP_OFFSET = 0x940;
     constexpr uint32_t CRT_STRCPY_OFFSET = 0x980;
     constexpr uint32_t CRT_MALLOC_OFFSET = 0x9C0;
+    constexpr uint32_t DUPLICATE_HANDLE_OFFSET = 0x9D5;
     constexpr uint32_t CRT_FREE_OFFSET = 0xA00;
     constexpr uint32_t GET_MODULE_HANDLE_A_OFFSET = 0xA40;
     constexpr uint32_t GET_MODULE_HANDLE_W_OFFSET = 0xA80;
     constexpr uint32_t GET_MODULE_FILE_NAME_A_OFFSET = 0xAC0;
+    constexpr uint32_t GET_HANDLE_INFORMATION_OFFSET = 0xAF4;
     constexpr uint32_t GET_MODULE_FILE_NAME_W_OFFSET = 0xB40;
     constexpr uint32_t ADD_ATOM_A_OFFSET = 0xB80;
     constexpr uint32_t FIND_ATOM_A_OFFSET = 0xBA0;

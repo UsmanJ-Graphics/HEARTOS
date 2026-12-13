@@ -62,6 +62,12 @@ namespace
         uint32_t maximum_count;
     };
 
+    struct ProcessSyncHandle
+    {
+        bool used;
+        uint8_t object_index;
+    };
+
     struct UserAllocation
     {
         uint64_t base;
@@ -94,6 +100,7 @@ namespace
         UserAllocation user_allocations[MAX_USER_ALLOCATIONS];
         LocalAtom local_atoms[Process::MAX_LOCAL_ATOMS];
         ProcessSyncObject local_events[Process::MAX_PROCESS_EVENTS];
+        ProcessSyncHandle local_event_handles[Process::MAX_PROCESS_EVENTS];
         uint64_t allocated_tls_indexes;
     };
 
@@ -400,7 +407,10 @@ namespace
         for (size_t index = 0; index < Process::MAX_LOCAL_ATOMS; ++index)
             process->local_atoms[index] = {};
         for (size_t index = 0; index < Process::MAX_PROCESS_EVENTS; ++index)
+        {
             process->local_events[index] = {};
+            process->local_event_handles[index] = {};
+        }
     }
 
     static ProcessControlBlock* find_process(uint64_t process_id)
@@ -2050,6 +2060,31 @@ namespace Process
         return static_cast<int32_t>(copy_chars);
     }
 
+    static int32_t allocate_local_sync_object(
+        ProcessControlBlock* process, const ProcessSyncObject& object)
+    {
+        size_t free_object_slot = Process::MAX_PROCESS_EVENTS;
+        size_t free_handle_slot = Process::MAX_PROCESS_EVENTS;
+        for (size_t index = 0; index < Process::MAX_PROCESS_EVENTS; ++index)
+        {
+            if (free_object_slot == Process::MAX_PROCESS_EVENTS &&
+                !process->local_events[index].used)
+                free_object_slot = index;
+            if (free_handle_slot == Process::MAX_PROCESS_EVENTS &&
+                !process->local_event_handles[index].used)
+                free_handle_slot = index;
+        }
+        if (free_object_slot == Process::MAX_PROCESS_EVENTS ||
+            free_handle_slot == Process::MAX_PROCESS_EVENTS)
+            return ENOMEM_VALUE;
+
+        process->local_events[free_object_slot] = object;
+        process->local_event_handles[free_handle_slot] = {
+            true, static_cast<uint8_t>(free_object_slot)};
+        return static_cast<int32_t>(Process::FIRST_EVENT_HANDLE +
+                                    free_handle_slot);
+    }
+
     int32_t create_local_event(bool manual_reset, bool initial_state)
     {
         if (!process_table_initialized)
@@ -2065,26 +2100,11 @@ namespace Process
             return ESRCH_VALUE;
         }
 
-        size_t free_slot = MAX_PROCESS_EVENTS;
-        for (size_t index = 0; index < MAX_PROCESS_EVENTS; ++index)
-        {
-            if (!process->local_events[index].used)
-            {
-                free_slot = index;
-                break;
-            }
-        }
-        if (free_slot == MAX_PROCESS_EVENTS)
-        {
-            restore_interrupts(interrupt_flags);
-            return ENOMEM_VALUE;
-        }
-
-        process->local_events[free_slot] = {
+        const int32_t handle = allocate_local_sync_object(process, {
             true, SyncObjectType::Event, manual_reset, initial_state,
-            0, 0, 0, 0};
+            0, 0, 0, 0});
         restore_interrupts(interrupt_flags);
-        return static_cast<int32_t>(FIRST_EVENT_HANDLE + free_slot);
+        return handle;
     }
 
     static ProcessSyncObject* lookup_process_object(ProcessControlBlock* process,
@@ -2094,9 +2114,97 @@ namespace Process
             handle - Process::FIRST_EVENT_HANDLE >=
                 Process::MAX_PROCESS_EVENTS)
             return nullptr;
-        ProcessSyncObject& object = process->local_events[
+        const ProcessSyncHandle& object_handle = process->local_event_handles[
             handle - Process::FIRST_EVENT_HANDLE];
+        if (!object_handle.used ||
+            object_handle.object_index >= Process::MAX_PROCESS_EVENTS)
+            return nullptr;
+        ProcessSyncObject& object =
+            process->local_events[object_handle.object_index];
         return object.used ? &object : nullptr;
+    }
+
+    int32_t get_handle_information(uint32_t handle, uint32_t* flags)
+    {
+        if (!flags)
+            return EINVAL_VALUE;
+        if (!process_table_initialized)
+            return ESRCH_VALUE;
+        const uint64_t interrupt_flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(
+            Scheduler::current_process_id());
+        if (!process || process->state == State::Exited)
+        {
+            restore_interrupts(interrupt_flags);
+            return ESRCH_VALUE;
+        }
+
+        bool valid_handle = handle == 1;
+        if (!valid_handle && handle >= Process::FIRST_FILE_DESCRIPTOR &&
+            handle - Process::FIRST_FILE_DESCRIPTOR <
+                MAX_PROCESS_FILE_DESCRIPTORS)
+        {
+            valid_handle = process->file_descriptors[
+                handle - Process::FIRST_FILE_DESCRIPTOR].used;
+        }
+        if (!valid_handle && handle >= Process::FIRST_EVENT_HANDLE)
+            valid_handle = lookup_process_object(process, handle) != nullptr;
+        if (!valid_handle)
+        {
+            restore_interrupts(interrupt_flags);
+            return EBADF_VALUE;
+        }
+
+        *flags = 0;
+        restore_interrupts(interrupt_flags);
+        return 0;
+    }
+
+    int32_t duplicate_local_sync_handle(uint32_t source_handle)
+    {
+        if (!process_table_initialized)
+            return ESRCH_VALUE;
+        const uint64_t interrupt_flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(
+            Scheduler::current_process_id());
+        if (!process || process->state == State::Exited ||
+            !process->user_mode || !process->untrusted_application)
+        {
+            restore_interrupts(interrupt_flags);
+            return ESRCH_VALUE;
+        }
+        ProcessSyncObject* const object =
+            lookup_process_object(process, source_handle);
+        if (!object)
+        {
+            restore_interrupts(interrupt_flags);
+            return EBADF_VALUE;
+        }
+
+        const size_t source_slot =
+            source_handle - Process::FIRST_EVENT_HANDLE;
+        const uint8_t object_index =
+            process->local_event_handles[source_slot].object_index;
+        size_t free_handle_slot = Process::MAX_PROCESS_EVENTS;
+        for (size_t index = 0; index < Process::MAX_PROCESS_EVENTS; ++index)
+        {
+            if (!process->local_event_handles[index].used)
+            {
+                free_handle_slot = index;
+                break;
+            }
+        }
+        if (free_handle_slot == Process::MAX_PROCESS_EVENTS)
+        {
+            restore_interrupts(interrupt_flags);
+            return ENOMEM_VALUE;
+        }
+
+        process->local_event_handles[free_handle_slot] = {
+            true, object_index};
+        restore_interrupts(interrupt_flags);
+        return static_cast<int32_t>(Process::FIRST_EVENT_HANDLE +
+                                    free_handle_slot);
     }
 
     int32_t set_local_event(uint32_t handle)
@@ -2173,7 +2281,21 @@ namespace Process
             restore_interrupts(interrupt_flags);
             return EBADF_VALUE;
         }
-        *event = {};
+        const size_t handle_slot = handle - Process::FIRST_EVENT_HANDLE;
+        const uint8_t object_index =
+            process->local_event_handles[handle_slot].object_index;
+        process->local_event_handles[handle_slot] = {};
+        for (size_t index = 0; index < Process::MAX_PROCESS_EVENTS; ++index)
+        {
+            if (process->local_event_handles[index].used &&
+                process->local_event_handles[index].object_index ==
+                    object_index)
+            {
+                restore_interrupts(interrupt_flags);
+                return 0;
+            }
+        }
+        process->local_events[object_index] = {};
         restore_interrupts(interrupt_flags);
         return 0;
     }
@@ -2191,21 +2313,13 @@ namespace Process
             restore_interrupts(interrupt_flags);
             return ESRCH_VALUE;
         }
-        for (size_t index = 0; index < MAX_PROCESS_EVENTS; ++index)
-        {
-            if (!process->local_events[index].used)
-            {
-                const uint64_t owner = initially_owned
-                    ? Scheduler::current_thread_id() : 0;
-                process->local_events[index] = {
-                    true, SyncObjectType::Mutex, false, !initially_owned,
-                    owner, initially_owned ? 1u : 0u, 0, 0};
-                restore_interrupts(interrupt_flags);
-                return static_cast<int32_t>(FIRST_EVENT_HANDLE + index);
-            }
-        }
+        const uint64_t owner = initially_owned
+            ? Scheduler::current_thread_id() : 0;
+        const int32_t handle = allocate_local_sync_object(process, {
+            true, SyncObjectType::Mutex, false, !initially_owned,
+            owner, initially_owned ? 1u : 0u, 0, 0});
         restore_interrupts(interrupt_flags);
-        return ENOMEM_VALUE;
+        return handle;
     }
 
     int32_t release_local_mutex(uint32_t handle)
@@ -2261,19 +2375,11 @@ namespace Process
             restore_interrupts(interrupt_flags);
             return ESRCH_VALUE;
         }
-        for (size_t index = 0; index < MAX_PROCESS_EVENTS; ++index)
-        {
-            if (!process->local_events[index].used)
-            {
-                process->local_events[index] = {
-                    true, SyncObjectType::Semaphore, false,
-                    initial_count != 0, 0, 0, initial_count, maximum_count};
-                restore_interrupts(interrupt_flags);
-                return static_cast<int32_t>(FIRST_EVENT_HANDLE + index);
-            }
-        }
+        const int32_t handle = allocate_local_sync_object(process, {
+            true, SyncObjectType::Semaphore, false,
+            initial_count != 0, 0, 0, initial_count, maximum_count});
         restore_interrupts(interrupt_flags);
-        return ENOMEM_VALUE;
+        return handle;
     }
 
     int32_t release_local_semaphore(uint32_t handle, uint32_t release_count,
@@ -2331,19 +2437,19 @@ namespace Process
         ProcessSyncObject* objects[MAX_PROCESS_EVENTS]{};
         for (size_t index = 0; index < count; ++index)
         {
-            for (size_t previous = 0; previous < index; ++previous)
-            {
-                if (handles[index] == handles[previous])
-                {
-                    restore_interrupts(interrupt_flags);
-                    return EINVAL_VALUE;
-                }
-            }
             objects[index] = lookup_process_object(process, handles[index]);
             if (!objects[index])
             {
                 restore_interrupts(interrupt_flags);
                 return EBADF_VALUE;
+            }
+            for (size_t previous = 0; previous < index; ++previous)
+            {
+                if (objects[index] == objects[previous])
+                {
+                    restore_interrupts(interrupt_flags);
+                    return EINVAL_VALUE;
+                }
             }
         }
 

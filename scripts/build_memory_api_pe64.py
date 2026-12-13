@@ -1465,7 +1465,7 @@ def build_critical_section_suite(output_path: pathlib.Path) -> None:
 
 
 def build_crt_string_suite(output_path: pathlib.Path) -> None:
-    """Build a deterministic PE fixture for CRT strings and GetStartupInfoA."""
+    """Build deterministic CRT, startup-info, query, and handle fixtures."""
     output = bytearray(0x1000)
     pe = 0x80
     optional = pe + 24
@@ -1521,6 +1521,7 @@ def build_crt_string_suite(output_path: pathlib.Path) -> None:
             "rcx": b"\x48\x8D\x0D",
             "rdx": b"\x48\x8D\x15",
             "r8": b"\x4C\x8D\x05",
+            "r9": b"\x4C\x8D\x0D",
         }
         at = emit(opcodes[reg] + b"\x00\x00\x00\x00")
         rip_references.append((at, label, addend))
@@ -1533,7 +1534,7 @@ def build_crt_string_suite(output_path: pathlib.Path) -> None:
         fail_jne(code_value)
 
     # Entry RSP is 8 mod 16; reserve shadow space and align each call site.
-    emit(b"\x48\x83\xEC\x28")
+    emit(b"\x48\x83\xEC\x38")
 
     # memchr: zero count, first and last matches, and no match.
     emit(b"\x31\xC9\xBA\x80\x00\x00\x00\x45\x31\xC0")
@@ -1600,12 +1601,129 @@ def build_crt_string_suite(output_path: pathlib.Path) -> None:
     lea("rcx", "startup_info")
     call_import("GetStartupInfoA")
 
+    # Current-thread pseudo-handle and normal priority, including last-error
+    # preservation and the documented invalid-handle result.
+    call_import("GetCurrentThread")
+    emit(b"\x48\x83\xF8\xFE")
+    fail_jne(12)
+    emit(b"\xB9\x78\x56\x34\x12")
+    call_import("SetLastError")
+    call_import("GetCurrentThread")
+    emit(b"\x48\x89\xC1")
+    call_import("GetThreadPriority")
+    compare_eax(0, 13)
+    call_import("GetLastError")
+    compare_eax(0x12345678, 14)
+
+    emit(b"\x31\xC9")
+    call_import("GetThreadPriority")
+    compare_eax(0x7FFFFFFF, 15)
+    call_import("GetLastError")
+    compare_eax(6, 16)
+
+    # The only active HeartOS processor is processor 0. Verify both masks,
+    # success last-error preservation, invalid handles, and null outputs.
+    emit(b"\xB9\x78\x56\x34\x12")
+    call_import("SetLastError")
+    call_import("GetCurrentProcess")
+    emit(b"\x48\x89\xC1")
+    lea("rdx", "affinity_process")
+    lea("r8", "affinity_system")
+    call_import("GetProcessAffinityMask")
+    compare_eax(1, 17)
+    emit(b"\x48\x83\x3A\x01")
+    fail_jne(18)
+    emit(b"\x49\x83\x38\x01")
+    fail_jne(19)
+    call_import("GetLastError")
+    compare_eax(0x12345678, 20)
+
+    emit(b"\x31\xC9")
+    lea("rdx", "affinity_process")
+    lea("r8", "affinity_system")
+    call_import("GetProcessAffinityMask")
+    compare_eax(0, 21)
+    call_import("GetLastError")
+    compare_eax(6, 22)
+    lea("rdx", "affinity_process")
+    emit(b"\x48\x83\x3A\x01")
+    fail_jne(23)
+
+    call_import("GetCurrentProcess")
+    emit(b"\x48\x89\xC1\x31\xD2")
+    lea("r8", "affinity_system")
+    call_import("GetProcessAffinityMask")
+    compare_eax(0, 24)
+    call_import("GetLastError")
+    compare_eax(87, 25)
+
+    call_import("GetCurrentProcess")
+    emit(b"\x48\x89\xC1")
+    lea("rdx", "affinity_process")
+    emit(b"\x45\x31\xC0")
+    call_import("GetProcessAffinityMask")
+    compare_eax(0, 26)
+    call_import("GetLastError")
+    compare_eax(87, 27)
+
+    # GetHandleInformation reports only implemented flags. DuplicateHandle
+    # creates a non-inheritable SAME_ACCESS alias whose state survives closing
+    # the original handle.
+    emit(b"\x31\xC9\xBA\x01\x00\x00\x00\x45\x31\xC0\x45\x31\xC9")
+    call_import("CreateEventA")
+    emit(b"\x49\x89\xC4")                       # r12 = original event
+    emit(b"\x4C\x89\xE1")                       # rcx = original event
+    lea("rdx", "handle_flags")
+    call_import("GetHandleInformation")
+    compare_eax(1, 28)
+    emit(b"\x83\x3A\x00")                       # flags must be zero
+    fail_jne(29)
+
+    emit(b"\xC7\x44\x24\x20\x00\x00\x00\x00") # desired access (ignored)
+    emit(b"\xC7\x44\x24\x28\x00\x00\x00\x00") # non-inheritable
+    emit(b"\xC7\x44\x24\x30\x02\x00\x00\x00") # DUPLICATE_SAME_ACCESS
+    emit(b"\x48\xC7\xC1\xFF\xFF\xFF\xFF")     # current process pseudo-handle
+    emit(b"\x4C\x89\xE2")                       # rdx = original event
+    emit(b"\x49\xC7\xC0\xFF\xFF\xFF\xFF")     # target process is current
+    lea("r9", "duplicate_handle")
+    call_import("DuplicateHandle")
+    compare_eax(1, 30)
+    duplicate_load = emit(b"\x4C\x8B\x2D\x00\x00\x00\x00")
+    rip_references.append((duplicate_load, "duplicate_handle", 0))
+    emit(b"\x4D\x39\xEC")                       # duplicate differs from source
+    failures.append((emit(b"\x0F\x84\x00\x00\x00\x00"), 31))
+    emit(b"\x4C\x89\xE9")                       # rcx = duplicate event
+    lea("rdx", "handle_flags")
+    call_import("GetHandleInformation")
+    compare_eax(1, 32)
+    emit(b"\x83\x3A\x00")
+    fail_jne(33)
+
+    emit(b"\x4C\x89\xE1")
+    call_import("SetEvent")
+    compare_eax(1, 34)
+    emit(b"\x4C\x89\xE1")
+    call_import("CloseHandle")
+    compare_eax(1, 35)
+    emit(b"\x4C\x89\xE9\x31\xD2")
+    call_import("WaitForSingleObject")
+    compare_eax(0, 36)
+    emit(b"\x4C\x89\xE9")
+    call_import("CloseHandle")
+    compare_eax(1, 37)
+    emit(b"\x4C\x89\xE9")
+    lea("rdx", "handle_flags")
+    call_import("GetHandleInformation")
+    compare_eax(0, 38)
+    call_import("GetLastError")
+    compare_eax(6, 39)
+
     emit(b"\xB9\xF5\xFF\xFF\xFF")
     call_import("GetStdHandle")
     emit(b"\x48\x89\xC1")
     at = emit(b"\x48\x8D\x15\x00\x00\x00\x00")
     rip_references.append((at, "message", 0))
-    message = b"Win64 CRT string/startup-info APIs passed.\r\n"
+    message = b"Win64 CRT/query and duplicated-handle APIs passed.\r\n"
     emit(b"\x41\xB8" + struct.pack("<I", len(message)))
     emit(b"\x45\x31\xC9")
     emit(b"\x48\xC7\x44\x24\x20\x00\x00\x00\x00")
@@ -1629,13 +1747,18 @@ def build_crt_string_suite(output_path: pathlib.Path) -> None:
 
     modules = (
         ("KERNELBASE.dll",
-         ("ExitProcess", "GetStdHandle", "WriteFile"), 0x2060, 0x20C0,
-         0x2120),
-        ("KERNEL32.dll", ("GetStartupInfoA",), 0x2080, 0x20E0, 0x2140),
-        ("MSVCRT.dll", ("memchr", "strncmp", "wcslen"), 0x20A0, 0x2100,
-         0x2160),
+         ("ExitProcess", "GetStdHandle", "WriteFile"), 0x2060, 0x2110,
+         0x21C0),
+        ("KERNEL32.dll",
+         ("GetStartupInfoA", "GetCurrentProcess", "GetCurrentThread",
+          "GetThreadPriority", "GetProcessAffinityMask", "GetLastError",
+          "SetLastError", "CreateEventA", "SetEvent", "WaitForSingleObject",
+          "CloseHandle", "GetHandleInformation", "DuplicateHandle"),
+         0x2080, 0x2130, 0x21D0),
+        ("MSVCRT.dll", ("memchr", "strncmp", "wcslen"), 0x20F0, 0x21A0,
+         0x21E0),
     )
-    name_cursor = 0x2180
+    name_cursor = 0x21F0
     name_rvas = {}
     for _, names, _, _, _ in modules:
         for name in names:
@@ -1662,6 +1785,10 @@ def build_crt_string_suite(output_path: pathlib.Path) -> None:
                 2)
     append_data("message", message + b"\0")
     append_data("startup_info", b"\xA5" * 104, 8)
+    append_data("affinity_process", struct.pack("<Q", 0xAAAAAAAAAAAAAAAA), 8)
+    append_data("affinity_system", struct.pack("<Q", 0xBBBBBBBBBBBBBBBB), 8)
+    append_data("handle_flags", struct.pack("<I", 0xFFFFFFFF), 4)
+    append_data("duplicate_handle", struct.pack("<Q", 0xAAAAAAAAAAAAAAAA), 8)
     if data_rvas["message"] + len(message) + 1 > 0x2600:
         raise SystemExit("STRTEST.EXE .idata exceeds 0x600")
 

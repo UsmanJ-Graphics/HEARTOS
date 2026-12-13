@@ -23,6 +23,15 @@ namespace
         void* hStdOutput;
         void* hStdError;
     };
+    /* GetHandleInformation reports only the supported flag set (zero). */
+    static const uint8_t get_handle_information[] = {
+        0x57, 0x56,                               // preserve rdi, rsi
+        0x48, 0x89, 0xCF,                         // rdi = handle
+        0x48, 0x89, 0xD6,                         // rsi = flags output
+        0x6A, 0x48, 0x58,                         // push GET_HANDLE_INFORMATION; pop rax
+        0xCD, 0x80,                               // int 0x80
+        0x5E, 0x5F, 0xC3                          // restore; ret BOOL
+    };
 
     static_assert(sizeof(void*) == 8, "STARTUPINFOA requires Win64 pointers");
     static_assert(sizeof(StartupInfoA64) == 104, "STARTUPINFOA x64 size");
@@ -213,6 +222,27 @@ namespace WinAPI
             }
             offset = GET_STARTUP_INFO_A_OFFSET;
         }
+        else if (equal_ascii_case_insensitive(
+                     import.name, "GetHandleInformation"))
+        {
+            if (!equal_ascii_case_insensitive(module.name, "KERNEL32.dll"))
+            {
+                if (error)
+                    *error = Error::UnsupportedImport;
+                return false;
+            }
+            offset = GET_HANDLE_INFORMATION_OFFSET;
+        }
+        else if (equal_ascii_case_insensitive(import.name, "DuplicateHandle"))
+        {
+            if (!equal_ascii_case_insensitive(module.name, "KERNEL32.dll"))
+            {
+                if (error)
+                    *error = Error::UnsupportedImport;
+                return false;
+            }
+            offset = DUPLICATE_HANDLE_OFFSET;
+        }
         else if (equal_ascii_case_insensitive(import.name, "WriteFile"))
             offset = WRITE_FILE_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "WriteConsoleA"))
@@ -336,12 +366,19 @@ namespace WinAPI
             offset = GET_FILE_TYPE_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetCurrentProcessId"))
             offset = GET_CURRENT_PROCESS_ID_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name,
+                                               "GetProcessAffinityMask"))
+            offset = GET_PROCESS_AFFINITY_MASK_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetCurrentProcess"))
             offset = GET_CURRENT_PROCESS_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "SetEvent"))
             offset = SET_EVENT_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetCurrentThreadId"))
             offset = GET_CURRENT_THREAD_ID_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "GetCurrentThread"))
+            offset = GET_CURRENT_THREAD_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "GetThreadPriority"))
+            offset = GET_THREAD_PRIORITY_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "Sleep"))
             offset = SLEEP_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetFileSize"))
@@ -367,7 +404,8 @@ namespace WinAPI
         }
 
         const bool crt_export =
-            (offset >= CRT_MEMCPY_OFFSET && offset <= CRT_FREE_OFFSET) ||
+            ((offset >= CRT_MEMCPY_OFFSET && offset <= CRT_FREE_OFFSET) &&
+             offset != DUPLICATE_HANDLE_OFFSET) ||
             offset == CRT_CALLOC_OFFSET ||
             offset == CRT_REALLOC_OFFSET ||
             offset == CRT_MEMCHR_OFFSET ||
@@ -1280,6 +1318,24 @@ namespace WinAPI
             0x5F, 0xC3,
             0x31, 0xC0, 0xC3                          // .zero: return NULL
         };
+        /* DuplicateHandle is limited to current-process synchronization
+           handles, SAME_ACCESS, and non-inheritable duplicates. The syscall
+           validates the packed stack arguments and sets Win32 last-error. */
+        static const uint8_t duplicate_handle[] = {
+            0x57, 0x56, 0x53,                         // preserve rdi, rsi, rbx
+            0x48, 0x89, 0xCF,                         // rdi = source process
+            0x48, 0x89, 0xD6,                         // rsi = source handle
+            0x4C, 0x89, 0xC2,                         // rdx = target process
+            0x4C, 0x89, 0xCB,                         // rbx = output pointer
+            0x44, 0x8B, 0x44, 0x24, 0x50,           // r8d = options (stack arg 7)
+            0x44, 0x8B, 0x54, 0x24, 0x48,           // r10d = inherit (stack arg 6)
+            0x49, 0xC1, 0xE2, 0x20,                 // pack inherit into high dword
+            0x4D, 0x09, 0xD0,                         // r8 |= r10
+            0x6A, 0x49, 0x58,                         // push DUPLICATE_LOCAL_SYNC_HANDLE; pop rax
+            0xCD, 0x80,                               // int 0x80
+            0x5B, 0x5E, 0x5F,                         // restore rbx, rsi, rdi
+            0xC3                                      // ret BOOL
+        };
         /* calloc(count, size): reject zero count/size or 64-bit unsigned
            multiplication overflow without issuing a syscall, then request
            per-process demand-zeroed pages via USER_MEMORY_ALLOCATE. */
@@ -1424,6 +1480,27 @@ namespace WinAPI
             0xC3                                      // ret (DWORD in eax)
         };
 
+        /* GetProcessAffinityMask(): HeartOS currently schedules on CPU 0 only.
+           Bad pointers take the ordinary ring-3 user-fault path. */
+        static const uint8_t get_process_affinity_mask[] = {
+            0x48, 0x83, 0xF9, 0xFF,                   // cmp rcx,-1
+            0x75, 0x1C,                               // jne .invalid_handle
+            0x48, 0x85, 0xD2,                         // test rdx,rdx
+            0x74, 0x1F,                               // jz .invalid_parameter
+            0x4D, 0x85, 0xC0,                         // test r8,r8
+            0x74, 0x1A,                               // jz .invalid_parameter
+            0x48, 0xC7, 0x02, 0x01, 0, 0, 0,         // mov qword [rdx],1
+            0x49, 0xC7, 0x00, 0x01, 0, 0, 0,         // mov qword [r8],1
+            0x6A, 0x01, 0x58,                         // push 1; pop rax (TRUE)
+            0xC3,                                     // ret
+            0x6A, 0xF7, 0x58,                         // .invalid_handle: rax=-EBADF
+            0xE9, 0, 0, 0, 0,                        // jmp tail_err_ret0
+            0x6A, 0xEA, 0x58,                         // .invalid_parameter: rax=-EINVAL
+            0xE9, 0, 0, 0, 0                         // jmp tail_err_ret0
+        };
+        constexpr uint32_t GET_PROCESS_AFFINITY_MASK_INVALID_HANDLE_JMP = 37;
+        constexpr uint32_t GET_PROCESS_AFFINITY_MASK_INVALID_PARAMETER_JMP = 45;
+
         /* GetCurrentProcess(): Windows' current-process pseudo-handle. */
         static const uint8_t get_current_process[] = {
             0x48, 0xC7, 0xC0, 0xFF, 0xFF, 0xFF, 0xFF, // mov rax,-1
@@ -1435,6 +1512,27 @@ namespace WinAPI
             0xB8, 0x2C, 0, 0, 0,                     // mov eax,GET_THREAD_ID (44)
             0xCD, 0x80,                               // int 0x80
             0xC3                                      // ret (DWORD in eax)
+        };
+
+        /* GetCurrentThread(): Windows' current-thread pseudo-handle. */
+        static const uint8_t get_current_thread[] = {
+            0x48, 0xC7, 0xC0, 0xFE, 0xFF, 0xFF, 0xFF, // mov rax,-2
+            0xC3                                      // ret
+        };
+
+        /* GetThreadPriority(): only the current-thread pseudo-handle exists. */
+        static const uint8_t get_thread_priority[] = {
+            0x57,                                     // preserve nonvolatile rdi
+            0x48, 0x83, 0xF9, 0xFE,                   // cmp rcx,-2
+            0x75, 0x04,                               // jne .invalid_handle
+            0x31, 0xC0,                               // normal priority (0)
+            0x5F, 0xC3,                               // pop rdi; ret
+            0x6A, 0x06, 0x5F,                         // .invalid_handle: rdi=6
+            0x6A, 0x30, 0x58,                         // rax=SET_LAST_ERROR (48)
+            0xCD, 0x80,
+            0x5F,                                     // restore rdi
+            0xB8, 0xFF, 0xFF, 0xFF, 0x7F,             // THREAD_PRIORITY_ERROR_RETURN
+            0xC3
         };
 
         /* Sleep(ms): round up to 100 Hz PIT ticks and wait in the kernel. */
@@ -1652,8 +1750,16 @@ namespace WinAPI
                       GET_CURRENT_PROCESS_ID_OFFSET - GET_FILE_TYPE_OFFSET,
                       "stub overlap");
         static_assert(sizeof(get_current_process_id) <=
-                      GET_CURRENT_PROCESS_OFFSET - GET_CURRENT_PROCESS_ID_OFFSET,
+                      GET_PROCESS_AFFINITY_MASK_OFFSET -
+                          GET_CURRENT_PROCESS_ID_OFFSET,
                       "stub overlap");
+        static_assert(sizeof(get_process_affinity_mask) <=
+                      GET_CURRENT_PROCESS_OFFSET -
+                          GET_PROCESS_AFFINITY_MASK_OFFSET,
+                      "GetProcessAffinityMask stub overlap");
+        static_assert(GET_PROCESS_AFFINITY_MASK_OFFSET +
+                          sizeof(get_process_affinity_mask) <= STUB_PAGE_SIZE,
+                      "GetProcessAffinityMask stub outside 4 KiB page");
         static_assert(sizeof(get_current_process) <=
                       SET_EVENT_OFFSET - GET_CURRENT_PROCESS_OFFSET,
                       "stub overlap");
@@ -1664,8 +1770,17 @@ namespace WinAPI
                       GET_CURRENT_THREAD_ID_OFFSET,
                       "event stub outside slot");
         static_assert(sizeof(get_current_thread_id) <=
-                      SLEEP_OFFSET - GET_CURRENT_THREAD_ID_OFFSET,
+                      GET_CURRENT_THREAD_OFFSET - GET_CURRENT_THREAD_ID_OFFSET,
                       "stub overlap");
+        static_assert(sizeof(get_current_thread) <=
+                      GET_THREAD_PRIORITY_OFFSET - GET_CURRENT_THREAD_OFFSET,
+                      "GetCurrentThread stub overlap");
+        static_assert(sizeof(get_thread_priority) <=
+                      SLEEP_OFFSET - GET_THREAD_PRIORITY_OFFSET,
+                      "GetThreadPriority stub overlap");
+        static_assert(GET_THREAD_PRIORITY_OFFSET +
+                          sizeof(get_thread_priority) <= STUB_PAGE_SIZE,
+                      "GetThreadPriority stub outside 4 KiB page");
         static_assert(sizeof(sleep) <=
                       GET_FILE_SIZE_OFFSET - SLEEP_OFFSET,
                       "stub overlap");
@@ -1726,6 +1841,12 @@ namespace WinAPI
         static_assert(sizeof(crt_strcmp) <= CRT_STRCPY_OFFSET - CRT_STRCMP_OFFSET, "stub overlap");
         static_assert(sizeof(crt_strcpy) <= CRT_MALLOC_OFFSET - CRT_STRCPY_OFFSET, "stub overlap");
         static_assert(sizeof(crt_malloc) <= CRT_FREE_OFFSET - CRT_MALLOC_OFFSET, "stub overlap");
+        static_assert(sizeof(crt_malloc) <=
+                      DUPLICATE_HANDLE_OFFSET - CRT_MALLOC_OFFSET,
+                      "malloc/duplicate-handle stub overlap");
+        static_assert(sizeof(duplicate_handle) <=
+                      CRT_FREE_OFFSET - DUPLICATE_HANDLE_OFFSET,
+                      "duplicate-handle/free stub overlap");
         static_assert(sizeof(crt_free) <= GET_MODULE_HANDLE_A_OFFSET - CRT_FREE_OFFSET, "stub overlap");
         static_assert(sizeof(get_module_handle) <=
                       CRT_MEMCHR_OFFSET - GET_MODULE_HANDLE_A_OFFSET,
@@ -1740,8 +1861,12 @@ namespace WinAPI
                       GET_MODULE_FILE_NAME_A_OFFSET - CRT_STRNCMP_OFFSET,
                       "strncmp/module-filename overlap");
         static_assert(sizeof(get_module_file_name_a) <=
-                      CRT_WCSLEN_OFFSET - GET_MODULE_FILE_NAME_A_OFFSET,
-                      "module-filename/CRT wcslen overlap");
+                      GET_HANDLE_INFORMATION_OFFSET -
+                          GET_MODULE_FILE_NAME_A_OFFSET,
+                      "module-filename/handle-information overlap");
+        static_assert(sizeof(get_handle_information) <=
+                      CRT_WCSLEN_OFFSET - GET_HANDLE_INFORMATION_OFFSET,
+                      "handle-information/CRT wcslen overlap");
         static_assert(sizeof(crt_wcslen) <=
                       GET_MODULE_FILE_NAME_W_OFFSET - CRT_WCSLEN_OFFSET,
                       "wcslen/module-filename overlap");
@@ -1759,7 +1884,11 @@ namespace WinAPI
                       "stub overlap");
         static_assert(CRT_MEMCHR_OFFSET + sizeof(crt_memchr) <= STUB_PAGE_SIZE &&
                       CRT_STRNCMP_OFFSET + sizeof(crt_strncmp) <= STUB_PAGE_SIZE &&
-                      CRT_WCSLEN_OFFSET + sizeof(crt_wcslen) <= STUB_PAGE_SIZE,
+                      CRT_WCSLEN_OFFSET + sizeof(crt_wcslen) <= STUB_PAGE_SIZE &&
+                      DUPLICATE_HANDLE_OFFSET + sizeof(duplicate_handle) <=
+                          STUB_PAGE_SIZE &&
+                      GET_HANDLE_INFORMATION_OFFSET +
+                          sizeof(get_handle_information) <= STUB_PAGE_SIZE,
                       "CRT string stub outside 4 KiB page");
         static_assert(sizeof(crt_calloc) <=
                       CRT_REALLOC_OFFSET - CRT_CALLOC_OFFSET,
@@ -1831,6 +1960,8 @@ namespace WinAPI
                   sizeof(get_file_attributes_a));
         copy_code(page, GET_FILE_ATTRIBUTES_W_OFFSET, get_file_attributes_w,
                   sizeof(get_file_attributes_w));
+        copy_code(page, GET_HANDLE_INFORMATION_OFFSET,
+                  get_handle_information, sizeof(get_handle_information));
         copy_code(page, GET_COMMAND_LINE_A_OFFSET, get_command_line_a,
                   sizeof(get_command_line_a));
         copy_code(page, GET_COMMAND_LINE_W_OFFSET, get_command_line_w,
@@ -1858,11 +1989,18 @@ namespace WinAPI
                   sizeof(get_file_type));
         copy_code(page, GET_CURRENT_PROCESS_ID_OFFSET,
                   get_current_process_id, sizeof(get_current_process_id));
+        copy_code(page, GET_PROCESS_AFFINITY_MASK_OFFSET,
+                  get_process_affinity_mask,
+                  sizeof(get_process_affinity_mask));
         copy_code(page, GET_CURRENT_PROCESS_OFFSET, get_current_process,
                   sizeof(get_current_process));
         copy_code(page, SET_EVENT_OFFSET, set_event, sizeof(set_event));
         copy_code(page, GET_CURRENT_THREAD_ID_OFFSET,
                   get_current_thread_id, sizeof(get_current_thread_id));
+        copy_code(page, GET_CURRENT_THREAD_OFFSET, get_current_thread,
+                  sizeof(get_current_thread));
+        copy_code(page, GET_THREAD_PRIORITY_OFFSET, get_thread_priority,
+                  sizeof(get_thread_priority));
         copy_code(page, SLEEP_OFFSET, sleep, sizeof(sleep));
         copy_code(page, GET_FILE_SIZE_OFFSET, get_file_size,
                   sizeof(get_file_size));
@@ -1900,6 +2038,8 @@ namespace WinAPI
         copy_code(page, CRT_WCSLEN_OFFSET, crt_wcslen, sizeof(crt_wcslen));
         copy_code(page, CRT_STRCPY_OFFSET, crt_strcpy, sizeof(crt_strcpy));
         copy_code(page, CRT_MALLOC_OFFSET, crt_malloc, sizeof(crt_malloc));
+        copy_code(page, DUPLICATE_HANDLE_OFFSET, duplicate_handle,
+                  sizeof(duplicate_handle));
         copy_code(page, CRT_CALLOC_OFFSET, crt_calloc, sizeof(crt_calloc));
         copy_code(page, CRT_REALLOC_OFFSET, crt_realloc, sizeof(crt_realloc));
         copy_code(page, CRT_FREE_OFFSET, crt_free, sizeof(crt_free));
@@ -1995,6 +2135,14 @@ namespace WinAPI
                                 5, SET_LAST_ERROR_FROM_ERRNO_OFFSET) ||
             !patch_rel32_branch(page, TAIL_ERR_RET_QWORD_M1_CALL_OFFSET,
                                 5, SET_LAST_ERROR_FROM_ERRNO_OFFSET) ||
+            !patch_rel32_branch(
+                page, GET_PROCESS_AFFINITY_MASK_OFFSET +
+                          GET_PROCESS_AFFINITY_MASK_INVALID_HANDLE_JMP,
+                5, TAIL_ERR_RET0_OFFSET) ||
+            !patch_rel32_branch(
+                page, GET_PROCESS_AFFINITY_MASK_OFFSET +
+                          GET_PROCESS_AFFINITY_MASK_INVALID_PARAMETER_JMP,
+                5, TAIL_ERR_RET0_OFFSET) ||
             !patch_rel32_branch(page,
                                 CREATE_FILE_A_OFFSET +
                                     CREATE_FILE_A_ERRNO_JMP_OFFSET,
