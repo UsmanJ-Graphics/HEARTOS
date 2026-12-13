@@ -39,7 +39,7 @@ int main(int argc, char** argv)
         "\"QueryPerformanceCounter\":%u,\"QueryPerformanceFrequency\":%u,"
         "\"memcpy\":%u,\"memmove\":%u,\"memset\":%u,\"memcmp\":%u,"
         "\"strlen\":%u,\"strcmp\":%u,\"strcpy\":%u,\"malloc\":%u,\"calloc\":%u,\"realloc\":%u,\"free\":%u,"
-        "\"GetModuleHandleA\":%u,\"GetModuleHandleW\":%u,"
+        "\"GetModuleHandleA\":%u,\"GetModuleHandleW\":%u,\"GetProcAddress\":%u,"
         "\"GetModuleFileNameA\":%u,\"GetModuleFileNameW\":%u,"
         "\"GetCommandLineA\":%u,\"GetCommandLineW\":%u,"
         "\"memchr\":%u,\"strncmp\":%u,\"_strnicmp\":%u,\"wcslen\":%u,"
@@ -88,6 +88,7 @@ int main(int argc, char** argv)
         (unsigned)CRT_FREE_OFFSET,
         (unsigned)GET_MODULE_HANDLE_A_OFFSET,
         (unsigned)GET_MODULE_HANDLE_W_OFFSET,
+        (unsigned)GET_PROC_ADDRESS_OFFSET,
         (unsigned)GET_MODULE_FILE_NAME_A_OFFSET,
         (unsigned)GET_MODULE_FILE_NAME_W_OFFSET,
         (unsigned)GET_COMMAND_LINE_A_OFFSET,

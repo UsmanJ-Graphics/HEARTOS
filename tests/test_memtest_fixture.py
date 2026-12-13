@@ -74,6 +74,24 @@ SYS_TLS_ALLOC, SYS_TLS_GET_VALUE, SYS_TLS_SET_VALUE = 63, 64, 65
 SYS_GET_HANDLE_INFORMATION, SYS_DUPLICATE_LOCAL_SYNC_HANDLE = 72, 73
 SYS_MULTIBYTE_TO_WIDECHAR = 74
 SYS_WIDECHAR_TO_MULTIBYTE = 75
+SYS_GET_BUILTIN_MODULE_HANDLE = 76
+SYS_GET_BUILTIN_PROC_ADDRESS = 77
+ERROR_MOD_NOT_FOUND, ERROR_PROC_NOT_FOUND, ERROR_NOACCESS = 126, 127, 998
+BUILTIN_MODULES = {
+    "kernel32.dll": 1, "kernelbase.dll": 2,
+    "msvcrt.dll": 3, "ucrtbase.dll": 4,
+}
+BUILTIN_EXPORTS = {
+    "kernel32.dll": {"gettickcount64": "GetTickCount64"},
+    "kernelbase.dll": {"gettickcount64": "GetTickCount64"},
+    "msvcrt.dll": {"memcpy": "memcpy"},
+    "ucrtbase.dll": {"memcpy": "memcpy"},
+}
+CRT_EXPORT_NAMES = {
+    "memcpy", "memmove", "memset", "memcmp", "strlen", "strcmp",
+    "strcpy", "malloc", "calloc", "realloc", "free", "memchr",
+    "strncmp", "_strnicmp", "wcslen",
+}
 SYS_CRITICAL_SECTION = {
     "InitializeCriticalSection": 66,
     "DeleteCriticalSection": 67,
@@ -125,8 +143,9 @@ def _cp1252_encode(units, default):
 class GuestKernel:
     """Tiny model of heartos_syscall_dispatch for the syscalls the stubs use."""
 
-    def __init__(self, uc, files):
+    def __init__(self, uc, files, stub_offsets=None):
         self.uc, self.files = uc, files
+        self.stub_offsets = stub_offsets or {}
         self.out = bytearray()
         self.exit_code = None
         self.syscalls = []              # (number, args) log
@@ -159,6 +178,41 @@ class GuestKernel:
                 return None, EINVAL
             out.append(ch)
         return None, EINVAL
+
+    def _wstr_ascii_bounded(self, addr, limit):
+        if not addr:
+            return None, 87
+        out = []
+        for i in range(limit + 1):
+            raw = self._read_memory(addr + i * 2, 2)
+            if raw is None:
+                return None, ERROR_NOACCESS
+            unit = struct.unpack("<H", raw)[0]
+            if unit == 0:
+                if i == 0:
+                    return None, 87
+                return "".join(out), 0
+            if i == limit or unit > 0x7F:
+                return None, 87
+            out.append(chr(unit))
+        return None, 87
+
+    def _export_name_bounded(self, addr, limit):
+        if not addr:
+            return None, 87
+        out = bytearray()
+        for i in range(limit + 1):
+            raw = self._read_memory(addr + i, 1)
+            if raw is None:
+                return None, ERROR_NOACCESS
+            if raw[0] == 0:
+                if i == 0:
+                    return None, 87
+                return out.decode("ascii", "replace"), 0
+            if i == limit:
+                return None, 87
+            out += raw
+        return None, 87
 
     def _cstr(self, addr):
         s = bytearray()
@@ -495,6 +549,53 @@ class GuestKernel:
         elif rax == SYS_SET_LAST_ERROR:
             self.last_error = a1 & 0xFFFFFFFF
             ret = 0
+        elif rax == SYS_GET_BUILTIN_MODULE_HANDLE:
+            name, error = self._wstr_ascii_bounded(a1, 63)
+            if error:
+                self.last_error = error
+                ret = 0
+            else:
+                module_id = BUILTIN_MODULES.get(name.lower())
+                if module_id is None:
+                    self.last_error = ERROR_MOD_NOT_FOUND
+                    ret = 0
+                else:
+                    ret = (0x0000400000000000 |
+                           (self.process_id << 8) | module_id)
+        elif rax == SYS_GET_BUILTIN_PROC_ADDRESS:
+            handle, name_ptr, stub_base = rcx, a3, a5
+            handle_module = handle & 0xFF
+            valid_handle = (
+                handle_module in (1, 2, 3, 4) and
+                (handle >> 47) == 0 and
+                (handle & 0x00007F0000000000) == 0x0000400000000000 and
+                ((handle >> 8) & 0xFFFFFFFF) == self.process_id
+            )
+            if not valid_handle:
+                self.last_error = ERROR_MOD_NOT_FOUND
+                ret = 0
+            elif name_ptr and name_ptr <= 0xFFFF:
+                self.last_error = ERROR_PROC_NOT_FOUND
+                ret = 0
+            else:
+                name, error = self._export_name_bounded(name_ptr, 63)
+                if error:
+                    self.last_error = error
+                    ret = 0
+                else:
+                    module_name = next(
+                        key for key, value in BUILTIN_MODULES.items()
+                        if value == handle_module)
+                    export = BUILTIN_EXPORTS.get(module_name, {}).get(name.lower())
+                    is_crt_module = module_name in ("msvcrt.dll", "ucrtbase.dll")
+                    is_crt_export = name.lower() in CRT_EXPORT_NAMES
+                    if is_crt_module != is_crt_export:
+                        export = None
+                    if export is None:
+                        self.last_error = ERROR_PROC_NOT_FOUND
+                        ret = 0
+                    else:
+                        ret = stub_base + self.stub_offsets[export]
         elif rax == SYS_MULTIBYTE_TO_WIDECHAR:
             count, error = self._multi_byte_to_wide(
                 rcx & 0xFFFFFFFF, a3 & 0xFFFFFFFF, a5, _signed32(r9),
@@ -1019,7 +1120,7 @@ class Env:
     def __init__(self, pe, stubs, offsets, files=None, command_line_page=b""):
         self.uc = Uc(UC_ARCH_X86, UC_MODE_64)
         self.stubs, self.off = stubs, offsets
-        self.k = GuestKernel(self.uc, files if files is not None else {"/HELLO.TXT": HELLO_TXT})
+        self.k = GuestKernel(self.uc, files if files is not None else {"/HELLO.TXT": HELLO_TXT}, offsets)
         uc = self.uc
         uc.mem_map(IMAGE_BASE, 0x3000, UC_PROT_ALL)            # image (loader sets finer perms)
         uc.mem_write(IMAGE_BASE, bytes(pe[:0x200]))
@@ -1234,6 +1335,74 @@ class MemtestAndStubTests(unittest.TestCase):
         e = self.env()
         self.assertEqual(e.run_program(), ("exit", 0))
         self.assertEqual(bytes(e.k.out), b"Win64 CRT/time/file/seek APIs passed.\r\n")
+
+    def test_module_lookup_bounded_resolve_only_and_last_error(self):
+        e = self.env()
+        module_name = 0x40007500
+        export_name = 0x40007600
+        e.uc.mem_write(module_name, "KeRnEl32.DlL\0".encode("utf-16-le"))
+        e.call_stub("SetLastError", rcx=0xA1B2C3D4)
+        module = e.call_stub("GetModuleHandleW", rcx=module_name)[0]
+        self.assertEqual(module, 0x0000400000000000 | (e.k.process_id << 8) | 1)
+        self.assertEqual(e.k.last_error, 0xA1B2C3D4)
+
+        e.uc.mem_write(export_name, b"GetTickCount64\0")
+        self.assertEqual(e.call_stub("GetProcAddress", rcx=module,
+                                     rdx=export_name)[0],
+                         STUB_PAGE + e.off["GetTickCount64"])
+        self.assertEqual(e.k.last_error, 0xA1B2C3D4)
+
+        e.uc.mem_write(module_name, "MSVCRT.dll\0".encode("utf-16-le"))
+        crt_module = e.call_stub("GetModuleHandleW", rcx=module_name)[0]
+        e.uc.mem_write(export_name, b"memcpy\0")
+        self.assertEqual(e.call_stub("GetProcAddress", rcx=crt_module,
+                                     rdx=export_name)[0],
+                         STUB_PAGE + e.off["memcpy"])
+        e.uc.mem_write(export_name, b"GetTickCount64\0")
+        self.assertEqual(e.call_stub("GetProcAddress", rcx=crt_module,
+                                     rdx=export_name)[0], 0)
+        self.assertEqual(e.k.last_error, ERROR_PROC_NOT_FOUND)
+
+        e.uc.mem_write(module_name, "missing.dll\0".encode("utf-16-le"))
+        self.assertEqual(e.call_stub("GetModuleHandleW", rcx=module_name)[0], 0)
+        self.assertEqual(e.k.last_error, ERROR_MOD_NOT_FOUND)
+
+        e.call_stub("SetLastError", rcx=0x55AA)
+        e.uc.mem_write(export_name, b"NotAnExport\0")
+        self.assertEqual(e.call_stub("GetProcAddress", rcx=module,
+                                     rdx=export_name)[0], 0)
+        self.assertEqual(e.k.last_error, ERROR_PROC_NOT_FOUND)
+        self.assertEqual(e.call_stub("GetProcAddress", rcx=module,
+                                     rdx=7)[0], 0)  # ordinal is not table-backed
+        self.assertEqual(e.k.last_error, ERROR_PROC_NOT_FOUND)
+        self.assertEqual(e.call_stub("GetProcAddress", rcx=module,
+                                     rdx=0x900000)[0], 0)
+        self.assertEqual(e.k.last_error, ERROR_NOACCESS)
+
+        e.call_stub("SetLastError", rcx=0x1234)
+        self.assertEqual(e.call_stub("GetProcAddress", rcx=0x1234,
+                                     rdx=export_name)[0], 0)
+        self.assertEqual(e.k.last_error, ERROR_MOD_NOT_FOUND)
+
+        # The patched immediate for GetModuleHandleW must stay inside its stub,
+        # and GetProcAddress must start after ReleaseMutex and before the next
+        # fixed synchronization stub.
+        self.assertEqual(self.stubs[self.off["GetModuleHandleW"]], 0xE3)
+        self.assertEqual(self.stubs[self.off["GetModuleHandleW"] + 2], 0x57)
+        self.assertEqual(self.stubs[self.off["GetProcAddress"]], 0x49)
+        self.assertLess(self.off["GetProcAddress"] + 17,
+                        self.off["CreateSemaphoreA"])
+
+    def test_module_lookup_null_and_bad_utf16_pointer(self):
+        e = self.env()
+        self.assertEqual(e.call_stub("GetModuleHandleW")[0], IMAGE_BASE)
+        e.call_stub("SetLastError", rcx=0xCAFE)
+        self.assertEqual(e.call_stub("GetModuleHandleW", rcx=0x900000)[0], 0)
+        self.assertEqual(e.k.last_error, ERROR_NOACCESS)
+        e.uc.mem_write(0x40007500, struct.pack("<64H", *([ord("A")] * 64)))
+        self.assertEqual(e.call_stub("GetModuleHandleW",
+                                     rcx=0x40007500)[0], 0)
+        self.assertEqual(e.k.last_error, 87)
 
     # ---- GetCommandLineA/W content ------------------------------------------------------
     def test_command_line_default_is_exact(self):
@@ -1935,7 +2104,6 @@ class MemtestAndStubTests(unittest.TestCase):
             ("GetFileAttributesA", (0, 0, 0, 0, ())),                    # null path
             ("GetFileAttributesW", (0, 0, 0, 0, ())),                    # null path
             ("GetModuleHandleA", (tmp_buf, 0, 0, 0, ())),                # non-null unsupported
-            ("GetModuleHandleW", (tmp_buf, 0, 0, 0, ())),                # non-null unsupported
             ("GetModuleFileNameA", (0x1234, tmp_buf, 32, 0, ())),        # non-null hModule
             ("GetModuleFileNameA", (0, 0, 32, 0, ())),                   # null lpFilename
             ("GetModuleFileNameW", (0x1234, tmp_buf, 32, 0, ())),        # non-null hModule
@@ -2246,6 +2414,9 @@ class MemtestAndStubTests(unittest.TestCase):
         self.assertEqual(e_ret.k.exit_code, 0x2A)
         covered.add("ReturnToExit")
 
+        # GetProcAddress is exercised in the dedicated bounded module-lookup
+        # tests above because it requires a valid pseudo-module handle.
+        covered.add("GetProcAddress")
         self.assertEqual(covered, set(self.off.keys()) - {"StubPageSize"})
 
     def test_crt_string_stub_edges_and_unsigned_results(self):

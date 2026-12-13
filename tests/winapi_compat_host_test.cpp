@@ -504,7 +504,9 @@ int main()
         return 1;
     }
     Process::PE64::ImportModule apiset{};
-    std::strcpy(apiset.name, "api-ms-win-core-processthreads-l1-1-0.dll");
+    /* PE64::ImportModule names are capped at 31 bytes plus NUL. Keep this
+       API-set-prefixed fixture within that bound instead of overflowing it. */
+    std::strcpy(apiset.name, "api-ms-win-core-processthreads");
     if (Process::WinAPI::resolve_import(apiset, import, 0x50000000,
                                         &address, &error) ||
         error != Process::WinAPI::Error::UnsupportedImport)
@@ -569,7 +571,7 @@ int main()
     std::memset(import.name, 0, sizeof(import.name));
     std::strcpy(import.name, "SetProcessAffinityMask");
     for (const char* unsupported_module : {
-             "KERNELBASE.dll", "api-ms-win-core-processthreads-l1-1-0.dll",
+             "KERNELBASE.dll", "api-ms-win-core-proc",
              "MSVCRT.dll"})
     {
         std::memset(module.name, 0, sizeof(module.name));
@@ -752,6 +754,66 @@ int main()
         std::fputs("FAIL: resolve GetModuleHandleW import\n", stderr);
         return 1;
     }
+    std::memcpy(import.name, "GetProcAddress", 15);
+    if (!Process::WinAPI::resolve_import(module, import, 0x50000000,
+                                         &address) ||
+        address != 0x50000000 + Process::WinAPI::GET_PROC_ADDRESS_OFFSET)
+    {
+        std::fputs("FAIL: resolve GetProcAddress import\n", stderr);
+        return 1;
+    }
+    Process::PE64::ImportModule wrong_gpa_module{};
+    std::memcpy(wrong_gpa_module.name, "KERNELBASE.dll", 15);
+    if (Process::WinAPI::resolve_import(wrong_gpa_module, import,
+                                        0x50000000, &address))
+    {
+        std::fputs("FAIL: GetProcAddress must be KERNEL32-only\n", stderr);
+        return 1;
+    }
+    {
+        using Process::WinAPI::BuiltinModule;
+        const uint64_t pid = 0x12345;
+        const uint64_t handle = Process::WinAPI::builtin_module_handle(
+            pid, BuiltinModule::Kernel32);
+        BuiltinModule decoded{};
+        char name[32]{};
+        uint64_t export_address = 0;
+        Process::WinAPI::Error resolve_error{};
+        if (!handle || !Process::WinAPI::builtin_module_from_handle(
+                           pid, handle, &decoded) ||
+            decoded != BuiltinModule::Kernel32 ||
+            Process::WinAPI::builtin_module_from_handle(pid + 1, handle,
+                                                        &decoded) ||
+            !Process::WinAPI::builtin_module_name(decoded, name,
+                                                   sizeof(name)) ||
+            std::strcmp(name, "KERNEL32.dll") != 0 ||
+            !Process::WinAPI::resolve_export(
+                name, "GetTickCount64", 0x50000000, &export_address,
+                &resolve_error) ||
+            export_address != 0x50000000 +
+                                  Process::WinAPI::GET_TICK_COUNT64_OFFSET ||
+            Process::WinAPI::resolve_export(
+                name, "NotAnExport", 0x50000000, &export_address,
+                &resolve_error) ||
+            resolve_error != Process::WinAPI::Error::UnsupportedImport ||
+            Process::WinAPI::resolve_export(
+                "MSVCRT.dll", "GetTickCount64", 0x50000000,
+                &export_address, &resolve_error) ||
+            resolve_error != Process::WinAPI::Error::UnsupportedImport ||
+            !Process::WinAPI::resolve_export(
+                "UCRTBASE.dll", "memcpy", 0x50000000, &export_address,
+                &resolve_error) ||
+            export_address != 0x50000000 +
+                                  Process::WinAPI::CRT_MEMCPY_OFFSET ||
+            Process::WinAPI::resolve_export(
+                name, "GetTickCount64", 0x50000001, &export_address,
+                &resolve_error) ||
+            resolve_error != Process::WinAPI::Error::InvalidArgument)
+        {
+            std::fputs("FAIL: pseudo module handles/export lookup\n", stderr);
+            return 1;
+        }
+    }
     std::memcpy(import.name, "GetModuleFileNameA", 18);
     if (!Process::WinAPI::resolve_import(module, import, 0x50000000,
                                          &address) ||
@@ -852,7 +914,10 @@ int main()
         {"wcslen", Process::WinAPI::CRT_WCSLEN_OFFSET},
     };
     const char* const supported_crt_modules[] = {
-        "MSVCRT.dll", "UCRTBASE.dll", "api-ms-win-crt-string-l1-1-0.dll"
+        /* ImportModule::name has room for 31 characters plus NUL. The
+           resolver accepts the API-set family prefix, so keep the fixture
+           bounded while still exercising that path. */
+        "MSVCRT.dll", "UCRTBASE.dll", "api-ms-win-crt-string"
     };
     for (const auto& entry : crt_string_imports)
     {

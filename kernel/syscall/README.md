@@ -68,6 +68,16 @@ made with all-zero arguments to restore the full framebuffer. This supports
 the desktop monitor window; it is not a general multi-window compositor.
 `GET_FREE_PAGES` (number `4`) returns the number of free physical pages below
 4 GiB in `RAX`.
+The Win64 compatibility bridge uses `GET_BUILTIN_MODULE_HANDLE` (76) with a
+bounded UTF-16 name pointer in `RDI` and `GET_BUILTIN_PROC_ADDRESS` (77) with
+module handle, ANSI export-name pointer, and the caller's stub-page base in
+`RCX`, `RDX`, and `R8`. Names are copied into fixed-size kernel buffers with
+validated user-copy helpers before lookup. Module handles are process-specific
+opaque identifiers for four built-in shim families; they do not refer to
+loaded PE DLL images. Proc-address lookup returns only an address from the
+existing fixed stub table. Ordinal lookup is deliberately rejected until a
+stable ordinal map exists. The syscall results are NULL on lookup failure, with
+thread-local last-error values set by the WinAPI boundary.
 `GET_TELEMETRY` (number `23`) copies a versioned `HeartOSTelemetrySnapshot`
 to the writable user buffer in `RDI`. Version 5 contains PIT ticks, scheduler
 ticks by idle/kernel/process context, current-process scheduler ticks, free and

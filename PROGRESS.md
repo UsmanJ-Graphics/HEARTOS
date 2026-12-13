@@ -498,6 +498,21 @@ HeartOS shell, approve the Valve prompt, and verify
 claiming QEMU integration. This is a narrow code-page slice, not general
 locale, DBCS conversion, or Windows application support.
 
+The latest Phase 17 module-lookup increment adds bounded `GetModuleHandleW`
+and `GetProcAddress` behavior. The former accepts only four built-in shim
+module names after a bounded guest UTF-16 read and returns opaque,
+process-specific module handles. The latter resolves named exports only to
+existing fixed stubs and enforces the kernel-versus-CRT module family; ordinal
+lookups remain unsupported because no stable ordinal table exists. Invalid
+guest pointers are copied through bounded validation rather than dereferenced
+in kernel context. The `GetModuleHandleW` and `GetProcAddress` stub offsets
+remain fixed and compile-time bounds ensure no neighboring stub or 4 KiB page
+overlap. The 80-test host/Unicorn suite and WinAPI compatibility host test
+passed, and the syscall and WinAPI objects compiled with the freestanding
+kernel flags. QEMU boot verification remains pending. This provides
+module-name compatibility only, not DLL loading or broad Windows application
+support.
+
 ## Progress estimate
 
 - **Full HeartOS vision: about 28%.** This is a scope-weighted estimate, not a

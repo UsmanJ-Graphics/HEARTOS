@@ -174,6 +174,23 @@ are intentionally restricted to `KERNEL32.dll` and do not resolve through
 `TlsAlloc`, `TlsGetValue`, `TlsSetValue`, and CRT primitives `memcpy`,
 `memmove`, `memset`, `memcmp`, `strlen`, `strcmp`, `strcpy`, `malloc`,
 `calloc`, `realloc`, `free`, `memchr`, `strncmp`, `_strnicmp`, and `wcslen`.
+`GetProcAddress` is resolved only from `KERNEL32.dll`. `GetModuleHandleW(NULL)`
+returns the current executable image base; a non-NULL name is safely copied as
+at most 63 ASCII UTF-16 code units and matches only the built-in
+`KERNEL32.dll`, `KERNELBASE.dll`, `MSVCRT.dll`, and `UCRTBASE.dll` modules.
+These built-in modules use opaque process-specific pseudo-handles; they are not
+loaded DLL images and do not provide DLL mapping or initialization. A
+`GetProcAddress` name is copied with a 63-byte bound and resolves only to a
+pre-existing HeartOS stub that belongs to that module family. CRT exports are
+limited to the listed memory/string functions under MSVCRT/UCRTBASE; kernel
+exports are limited to the existing KERNEL32/KERNELBASE subset. Ordinal
+lookups return NULL and set `ERROR_PROC_NOT_FOUND`, because there is no stable
+ordinal table. Invalid guest pointers fail through bounded kernel copies and
+set `ERROR_NOACCESS`; unknown module names set `ERROR_MOD_NOT_FOUND`.
+`GetModuleHandleA` continues to support only its NULL/current-image form.
+This lookup subset does not implement `LoadLibrary`, DLL loading, API-set
+module handles, or arbitrary exports, and does not make
+`baap programming.exe` or general Windows applications runnable.
 The bounded CRT `calloc(count, size)` stub rejects zero count/size and
 unsigned multiplication overflow before calling the existing per-process
 user-memory allocator; `malloc` and `calloc` record exact requested byte sizes

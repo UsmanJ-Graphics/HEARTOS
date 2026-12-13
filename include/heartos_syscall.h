@@ -100,6 +100,9 @@
    R10=used-default output. Only CP_UTF8 and CP1252 are supported. */
 #define HEARTOS_SYSCALL_MULTIBYTE_TO_WIDECHAR 74
 #define HEARTOS_SYSCALL_WIDECHAR_TO_MULTIBYTE 75
+/* Bounded module-name and built-in export lookup for the current process. */
+#define HEARTOS_SYSCALL_GET_BUILTIN_MODULE_HANDLE 76
+#define HEARTOS_SYSCALL_GET_BUILTIN_PROC_ADDRESS 77
 /* SEEK_FILE_EX extended mode marker in R8; safely reads offset at RSI and
    optionally writes the resulting int64_t position at RBX. */
 #define HEARTOS_SYSCALL_SEEK_FILE_EX_POINTER_MODE 0x53465058u

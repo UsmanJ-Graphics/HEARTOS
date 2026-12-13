@@ -189,6 +189,120 @@ namespace Process
 {
 namespace WinAPI
 {
+    uint64_t builtin_module_handle(uint64_t process_id, BuiltinModule module)
+    {
+        const uint8_t module_id = static_cast<uint8_t>(module);
+        if (process_id == 0 || process_id > 0xFFFFFFFFULL ||
+            module_id == 0 || module_id > 4)
+            return 0;
+        /* Keep opaque HMODULE values in the canonical lower half, while
+           separating tag, 32-bit PID, and module ID fields. */
+        return 0x0000400000000000ULL | (process_id << 8) | module_id;
+    }
+
+    bool builtin_module_from_handle(uint64_t process_id, uint64_t handle,
+                                    BuiltinModule* module)
+    {
+        if (!module || process_id == 0 || process_id > 0xFFFFFFFFULL ||
+            (handle >> 47) != 0 ||
+            (handle & 0x00007F0000000000ULL) != 0x0000400000000000ULL ||
+            ((handle >> 8) & 0xFFFFFFFFULL) != process_id)
+            return false;
+        const uint8_t module_id = static_cast<uint8_t>(handle);
+        if (module_id < 1 || module_id > 4 ||
+            (handle & 0xFF) != module_id)
+            return false;
+        *module = static_cast<BuiltinModule>(module_id);
+        return true;
+    }
+
+    bool builtin_module_name(BuiltinModule module, char* output,
+                             size_t capacity)
+    {
+        if (!output || capacity == 0)
+            return false;
+        const char* name = nullptr;
+        switch (module)
+        {
+        case BuiltinModule::Kernel32: name = "KERNEL32.dll"; break;
+        case BuiltinModule::Kernelbase: name = "KERNELBASE.dll"; break;
+        case BuiltinModule::Msvcrt: name = "MSVCRT.dll"; break;
+        case BuiltinModule::Ucrtbase: name = "UCRTBASE.dll"; break;
+        default: return false;
+        }
+        size_t index = 0;
+        while (name[index] != '\0')
+        {
+            if (index + 1 >= capacity)
+                return false;
+            output[index] = name[index];
+            ++index;
+        }
+        output[index] = '\0';
+        return true;
+    }
+
+    bool resolve_export(const char* module_name, const char* export_name,
+                        uint64_t stub_page, uint64_t* guest_address,
+                        Error* error)
+    {
+        if (error)
+            *error = Error::None;
+        if (!module_name || !export_name || !guest_address)
+        {
+            if (error)
+                *error = Error::InvalidArgument;
+            return false;
+        }
+        PE64::ImportModule module{};
+        PE64::Import import{};
+        size_t index = 0;
+        for (; index + 1 < sizeof(module.name) && module_name[index]; ++index)
+            module.name[index] = module_name[index];
+        if (module_name[index] != '\0')
+        {
+            if (error)
+                *error = Error::UnsupportedModule;
+            return false;
+        }
+        index = 0;
+        for (; index + 1 < sizeof(import.name) && export_name[index]; ++index)
+            import.name[index] = export_name[index];
+        if (export_name[index] != '\0' || index == 0)
+        {
+            if (error)
+                *error = Error::UnsupportedImport;
+            return false;
+        }
+        const bool crt_module =
+            equal_ascii_case_insensitive(module.name, "MSVCRT.dll") ||
+            equal_ascii_case_insensitive(module.name, "UCRTBASE.dll");
+        const bool crt_export =
+            equal_ascii_case_insensitive(import.name, "memcpy") ||
+            equal_ascii_case_insensitive(import.name, "memmove") ||
+            equal_ascii_case_insensitive(import.name, "memset") ||
+            equal_ascii_case_insensitive(import.name, "memcmp") ||
+            equal_ascii_case_insensitive(import.name, "strlen") ||
+            equal_ascii_case_insensitive(import.name, "strcmp") ||
+            equal_ascii_case_insensitive(import.name, "strcpy") ||
+            equal_ascii_case_insensitive(import.name, "malloc") ||
+            equal_ascii_case_insensitive(import.name, "calloc") ||
+            equal_ascii_case_insensitive(import.name, "realloc") ||
+            equal_ascii_case_insensitive(import.name, "free") ||
+            equal_ascii_case_insensitive(import.name, "memchr") ||
+            equal_ascii_case_insensitive(import.name, "strncmp") ||
+            equal_ascii_case_insensitive(import.name, "_strnicmp") ||
+            equal_ascii_case_insensitive(import.name, "wcslen");
+        if (crt_module != crt_export)
+        {
+            if (error)
+                *error = Error::UnsupportedImport;
+            return false;
+        }
+        import.by_ordinal = false;
+        return resolve_import(module, import, stub_page, guest_address, error);
+    }
+
     bool resolve_import(const PE64::ImportModule& module,
                         const PE64::Import& import, uint64_t stub_page,
                         uint64_t* guest_address, Error* error)
@@ -379,6 +493,16 @@ namespace WinAPI
             offset = GET_MODULE_HANDLE_A_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetModuleHandleW"))
             offset = GET_MODULE_HANDLE_W_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "GetProcAddress"))
+        {
+            if (!equal_ascii_case_insensitive(module.name, "KERNEL32.dll"))
+            {
+                if (error)
+                    *error = Error::UnsupportedImport;
+                return false;
+            }
+            offset = GET_PROC_ADDRESS_OFFSET;
+        }
         else if (equal_ascii_case_insensitive(import.name, "GetModuleFileNameA"))
             offset = GET_MODULE_FILE_NAME_A_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetModuleFileNameW"))
@@ -1504,15 +1628,37 @@ namespace WinAPI
             0x5F,
             0xC3
         };
-        /* GetModuleHandleA/W(NULL): only the current executable module is
-           represented by this loader. Named DLL lookup returns NULL. */
-        static const uint8_t get_module_handle[] = {
+        /* GetModuleHandleA(NULL) returns the current executable. Named A
+           lookups remain unsupported. */
+        static const uint8_t get_module_handle_a[] = {
             0x48, 0x85, 0xC9,                         // test rcx,rcx
             0x75, 0x0B,                               // nonnull -> NULL
             0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0,    // mov rax,image base
             0xC3,
             0x31, 0xC0, 0xC3                          // NULL result
         };
+        /* Named UTF-16 lookup is bounded and copied safely by syscall 76;
+           NULL continues to return the current executable image base. */
+        static const uint8_t get_module_handle_w[] = {
+            0xE3, 0x0B,                               // jrcxz: null -> image-base path
+            0x57,                                     // preserve Win64 nonvolatile rdi
+            0x48, 0x89, 0xCF,                         // rdi = module name
+            0x6A, 0x4C, 0x58,                         // push syscall 76; pop rax
+            0xCD, 0x80,                               // int 0x80
+            0x5F,                                     // restore rdi
+            0xC3,                                     // return syscall result
+            0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0,    // mov rax,image base
+            0xC3
+        };
+        /* GetProcAddress delegates bounded name-copy and export validation to
+           syscall 77. The loader patches this process's stub-page base in R8. */
+        static const uint8_t get_proc_address[] = {
+            0x49, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0,    // mov r8,stub page
+            0x6A, 0x4D, 0x58,                         // push syscall 77; pop rax
+            0xCD, 0x80,                               // int 0x80
+            0xC3                                      // ret address / NULL
+        };
+        constexpr uint32_t GET_PROC_ADDRESS_PAGE_IMMEDIATE_OFFSET = 2;
         /* Module filename stubs support the current executable with a
            sufficiently large output buffer. GetModuleFileNameA reserves Win64
            shadow space and 16-byte stack alignment around the internal call
@@ -2097,15 +2243,23 @@ namespace WinAPI
                       CRT_FREE_OFFSET - DUPLICATE_HANDLE_OFFSET,
                       "duplicate-handle/free stub overlap");
         static_assert(sizeof(crt_free) <= GET_MODULE_HANDLE_A_OFFSET - CRT_FREE_OFFSET, "stub overlap");
-        static_assert(sizeof(get_module_handle) <=
+        static_assert(sizeof(get_module_handle_a) <=
                       CRT_MEMCHR_OFFSET - GET_MODULE_HANDLE_A_OFFSET,
                       "module-handle/CRT memchr overlap");
         static_assert(sizeof(crt_memchr) <=
                       GET_MODULE_HANDLE_W_OFFSET - CRT_MEMCHR_OFFSET,
                       "memchr/module-handle overlap");
-        static_assert(sizeof(get_module_handle) <=
+        static_assert(sizeof(get_module_handle_w) <=
                       CRT_STRNCMP_OFFSET - GET_MODULE_HANDLE_W_OFFSET,
                       "module-handle/CRT strncmp overlap");
+        static_assert(GET_PROC_ADDRESS_OFFSET >= RELEASE_MUTEX_OFFSET +
+                          sizeof(release_mutex) &&
+                      GET_PROC_ADDRESS_OFFSET + sizeof(get_proc_address) <=
+                          CREATE_SEMAPHORE_A_OFFSET,
+                      "GetProcAddress overlaps neighbor or exceeds its slot");
+        static_assert(GET_PROC_ADDRESS_OFFSET + sizeof(get_proc_address) <=
+                          STUB_PAGE_SIZE,
+                      "GetProcAddress stub outside 4 KiB page");
         static_assert(sizeof(crt_strncmp) <=
                       GET_MODULE_FILE_NAME_A_OFFSET - CRT_STRNCMP_OFFSET,
                       "strncmp/module-filename overlap");
@@ -2324,10 +2478,12 @@ namespace WinAPI
         copy_code(page, CRT_CALLOC_OFFSET, crt_calloc, sizeof(crt_calloc));
         copy_code(page, CRT_REALLOC_OFFSET, crt_realloc, sizeof(crt_realloc));
         copy_code(page, CRT_FREE_OFFSET, crt_free, sizeof(crt_free));
-        copy_code(page, GET_MODULE_HANDLE_A_OFFSET, get_module_handle,
-                  sizeof(get_module_handle));
-        copy_code(page, GET_MODULE_HANDLE_W_OFFSET, get_module_handle,
-                  sizeof(get_module_handle));
+        copy_code(page, GET_MODULE_HANDLE_A_OFFSET, get_module_handle_a,
+                  sizeof(get_module_handle_a));
+        copy_code(page, GET_MODULE_HANDLE_W_OFFSET, get_module_handle_w,
+                  sizeof(get_module_handle_w));
+        copy_code(page, GET_PROC_ADDRESS_OFFSET, get_proc_address,
+                  sizeof(get_proc_address));
         copy_code(page, GET_MODULE_FILE_NAME_A_OFFSET,
                   get_module_file_name_a, sizeof(get_module_file_name_a));
         copy_code(page, GET_MODULE_FILE_NAME_W_OFFSET,
@@ -2340,8 +2496,11 @@ namespace WinAPI
         {
             page[GET_MODULE_HANDLE_A_OFFSET + 7 + index] =
                 static_cast<uint8_t>(image_base >> (index * 8));
-            page[GET_MODULE_HANDLE_W_OFFSET + 7 + index] =
+            page[GET_MODULE_HANDLE_W_OFFSET + 15 + index] =
                 static_cast<uint8_t>(image_base >> (index * 8));
+            page[GET_PROC_ADDRESS_OFFSET +
+                 GET_PROC_ADDRESS_PAGE_IMMEDIATE_OFFSET + index] =
+                static_cast<uint8_t>(stub_page_address >> (index * 8));
         }
         size_t path_length = 0;
         if (module_path && module_path[0] == '/')

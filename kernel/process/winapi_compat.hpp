@@ -98,6 +98,7 @@ namespace WinAPI
     constexpr uint32_t CRT_STRNICMP_ASCII_FOLD_HELPER_OFFSET = 0xB20;
     constexpr uint32_t CRT_CALLOC_OFFSET = 0xF80;
     constexpr uint32_t CRT_REALLOC_OFFSET = 0xFA0;
+    constexpr uint32_t GET_PROC_ADDRESS_OFFSET = 0xE8D;
     constexpr uint32_t RETURN_TO_EXIT_OFFSET = 0x150;
     constexpr uint32_t TLS_ALLOC_OFFSET = 0x128;
     constexpr uint32_t TLS_GET_VALUE_OFFSET = 0x137;
@@ -112,6 +113,23 @@ namespace WinAPI
         UnsupportedOrdinal,
         AddressOutOfRange
     };
+
+    enum class BuiltinModule : uint8_t
+    {
+        Kernel32 = 1,
+        Kernelbase = 2,
+        Msvcrt = 3,
+        Ucrtbase = 4
+    };
+
+    uint64_t builtin_module_handle(uint64_t process_id, BuiltinModule module);
+    bool builtin_module_from_handle(uint64_t process_id, uint64_t handle,
+                                    BuiltinModule* module);
+    bool builtin_module_name(BuiltinModule module, char* output,
+                             size_t capacity);
+    bool resolve_export(const char* module_name, const char* export_name,
+                        uint64_t stub_page, uint64_t* guest_address,
+                        Error* error = nullptr);
 
     /* Return the guest virtual address for one explicitly supported import. */
     bool resolve_import(const PE64::ImportModule& module,

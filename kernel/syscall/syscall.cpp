@@ -17,6 +17,7 @@
 #include "../telemetry/cpu_accounting.hpp"
 #include "../process/scheduler.hpp"
 #include "../process/process.hpp"
+#include "../process/winapi_compat.hpp"
 #include "../process/winapi_codepage.hpp"
 #include "../process/elf_loader.hpp"
 #include "../process/pe_loader.hpp"
@@ -232,6 +233,63 @@ namespace
         return false;
     }
 
+    static bool copy_user_module_name_w(char* destination,
+                                        uint64_t user_text,
+                                        uint32_t* failure_error)
+    {
+        constexpr size_t MAX_MODULE_NAME_CHARS = 63;
+        if (!failure_error)
+            return false;
+        *failure_error = 87;
+        if (!destination || !user_text)
+            return false;
+        size_t index = 0;
+        for (; index < MAX_MODULE_NAME_CHARS; ++index)
+        {
+            if (user_text > UINT64_MAX - index * sizeof(uint16_t))
+                return false;
+            uint16_t unit = 0;
+            if (!Memory::Virtual::copy_from_user(
+                    &unit, user_text + index * sizeof(uint16_t), sizeof(unit)))
+            {
+                *failure_error = 998;
+                return false;
+            }
+            if (unit == 0)
+            {
+                if (index == 0)
+                    return false;
+                destination[index] = '\0';
+                return true;
+            }
+            if (unit > 0x7F)
+                return false;
+            destination[index] = static_cast<char>(unit);
+        }
+        return false;
+    }
+
+    static bool equal_ascii_case_insensitive(const char* left,
+                                             const char* right)
+    {
+        if (!left || !right)
+            return false;
+        size_t index = 0;
+        for (;; ++index)
+        {
+            char a = left[index];
+            char b = right[index];
+            if (a >= 'A' && a <= 'Z')
+                a = static_cast<char>(a + ('a' - 'A'));
+            if (b >= 'A' && b <= 'Z')
+                b = static_cast<char>(b + ('a' - 'A'));
+            if (a != b)
+                return false;
+            if (a == '\0')
+                return true;
+        }
+    }
+
     static bool copy_user_path(char* destination, uint64_t user_path)
     {
         return copy_user_text(destination, user_path,
@@ -341,6 +399,109 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
     {
         Scheduler::set_current_last_error(static_cast<uint32_t>(argument1));
         number = 0;
+        return 0;
+    }
+
+    if (number == Syscall::GET_BUILTIN_MODULE_HANDLE)
+    {
+        char module_name[64]{};
+        uint32_t failure_error = 87;
+        if (!copy_user_module_name_w(module_name, argument1, &failure_error))
+        {
+            Scheduler::set_current_last_error(failure_error);
+            number = 0;
+            return 0;
+        }
+        Process::WinAPI::BuiltinModule module{};
+        if (equal_ascii_case_insensitive(module_name, "KERNEL32.dll"))
+            module = Process::WinAPI::BuiltinModule::Kernel32;
+        else if (equal_ascii_case_insensitive(module_name, "KERNELBASE.dll"))
+            module = Process::WinAPI::BuiltinModule::Kernelbase;
+        else if (equal_ascii_case_insensitive(module_name, "MSVCRT.dll"))
+            module = Process::WinAPI::BuiltinModule::Msvcrt;
+        else if (equal_ascii_case_insensitive(module_name, "UCRTBASE.dll"))
+            module = Process::WinAPI::BuiltinModule::Ucrtbase;
+        else
+        {
+            Scheduler::set_current_last_error(126); /* MOD_NOT_FOUND */
+            number = 0;
+            return 0;
+        }
+        number = Process::WinAPI::builtin_module_handle(
+            Process::current_id(), module);
+        if (number == 0)
+            Scheduler::set_current_last_error(87);
+        return 0;
+    }
+
+    if (number == Syscall::GET_BUILTIN_PROC_ADDRESS)
+    {
+        constexpr uint32_t ERROR_MOD_NOT_FOUND = 126;
+        constexpr uint32_t ERROR_PROC_NOT_FOUND = 127;
+        constexpr uint32_t ERROR_NOACCESS = 998;
+        Process::WinAPI::BuiltinModule module{};
+        if (!Process::WinAPI::builtin_module_from_handle(
+                Process::current_id(), saved_rcx, &module))
+        {
+            Scheduler::set_current_last_error(ERROR_MOD_NOT_FOUND);
+            number = 0;
+            return 0;
+        }
+        const uint64_t user_name = argument3;
+        /* MAKEINTRESOURCEA ordinals are intentionally unsupported because the
+           shim has no complete, stable ordinal table. */
+        if (user_name != 0 && user_name <= UINT16_MAX)
+        {
+            Scheduler::set_current_last_error(ERROR_PROC_NOT_FOUND);
+            number = 0;
+            return 0;
+        }
+        char export_name[Process::PE64::IMPORT_NAME_LENGTH]{};
+        bool name_terminated = false;
+        uint32_t name_error = 87;
+        if (user_name != 0)
+        {
+            for (size_t index = 0; index < sizeof(export_name); ++index)
+            {
+                if (user_name > UINT64_MAX - index ||
+                    !Memory::Virtual::copy_from_user(
+                        &export_name[index], user_name + index, 1))
+                {
+                    name_error = ERROR_NOACCESS;
+                    break;
+                }
+                if (export_name[index] == '\0')
+                {
+                    name_terminated = index != 0;
+                    break;
+                }
+            }
+        }
+        if (!name_terminated)
+        {
+            Scheduler::set_current_last_error(name_error);
+            number = 0;
+            return 0;
+        }
+        char module_name[Process::PE64::IMPORT_MODULE_NAME_LENGTH]{};
+        if (!Process::WinAPI::builtin_module_name(
+                module, module_name, sizeof(module_name)))
+        {
+            Scheduler::set_current_last_error(ERROR_MOD_NOT_FOUND);
+            number = 0;
+            return 0;
+        }
+        uint64_t address = 0;
+        Process::WinAPI::Error resolve_error =
+            Process::WinAPI::Error::None;
+        if (!Process::WinAPI::resolve_export(
+                module_name, export_name, argument5, &address, &resolve_error))
+        {
+            Scheduler::set_current_last_error(ERROR_PROC_NOT_FOUND);
+            number = 0;
+            return 0;
+        }
+        number = address;
         return 0;
     }
 
