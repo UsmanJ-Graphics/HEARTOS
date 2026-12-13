@@ -1465,7 +1465,7 @@ def build_critical_section_suite(output_path: pathlib.Path) -> None:
 
 
 def build_crt_string_suite(output_path: pathlib.Path) -> None:
-    """Build a deterministic PE fixture for three bounded CRT string imports."""
+    """Build a deterministic PE fixture for CRT strings and GetStartupInfoA."""
     output = bytearray(0x1000)
     pe = 0x80
     optional = pe + 24
@@ -1489,7 +1489,7 @@ def build_crt_string_suite(output_path: pathlib.Path) -> None:
     struct.pack_into("<I", output, optional + 60, 0x200)
     struct.pack_into("<H", output, optional + 68, 3)
     struct.pack_into("<I", output, optional + 108, 16)
-    struct.pack_into("<II", output, optional + 112 + 8, 0x2000, 60)
+    struct.pack_into("<II", output, optional + 112 + 8, 0x2000, 80)
 
     def section(offset: int, name: bytes, virtual_size: int, rva: int,
                 raw_size: int, raw_offset: int, flags: int) -> None:
@@ -1595,12 +1595,17 @@ def build_crt_string_suite(output_path: pathlib.Path) -> None:
     call_import("wcslen")
     compare_eax(4, 10)
 
+    # GetStartupInfoA: its caller-owned 104-byte structure is checked by the
+    # Unicorn test after this generated PE call returns.
+    lea("rcx", "startup_info")
+    call_import("GetStartupInfoA")
+
     emit(b"\xB9\xF5\xFF\xFF\xFF")
     call_import("GetStdHandle")
     emit(b"\x48\x89\xC1")
     at = emit(b"\x48\x8D\x15\x00\x00\x00\x00")
     rip_references.append((at, "message", 0))
-    message = b"Win64 CRT string APIs passed.\r\n"
+    message = b"Win64 CRT string/startup-info APIs passed.\r\n"
     emit(b"\x41\xB8" + struct.pack("<I", len(message)))
     emit(b"\x45\x31\xC9")
     emit(b"\x48\xC7\x44\x24\x20\x00\x00\x00\x00")
@@ -1624,12 +1629,13 @@ def build_crt_string_suite(output_path: pathlib.Path) -> None:
 
     modules = (
         ("KERNELBASE.dll",
-         ("ExitProcess", "GetStdHandle", "WriteFile"), 0x2040, 0x2080,
-         0x20C0),
-        ("MSVCRT.dll", ("memchr", "strncmp", "wcslen"), 0x2060, 0x20A0,
-         0x20D0),
+         ("ExitProcess", "GetStdHandle", "WriteFile"), 0x2060, 0x20C0,
+         0x2120),
+        ("KERNEL32.dll", ("GetStartupInfoA",), 0x2080, 0x20E0, 0x2140),
+        ("MSVCRT.dll", ("memchr", "strncmp", "wcslen"), 0x20A0, 0x2100,
+         0x2160),
     )
-    name_cursor = 0x20F0
+    name_cursor = 0x2180
     name_rvas = {}
     for _, names, _, _, _ in modules:
         for name in names:
@@ -1655,6 +1661,7 @@ def build_crt_string_suite(output_path: pathlib.Path) -> None:
     append_data("wide", struct.pack("<5H", 0x41, 0x03A9, 0xD83D, 0xDE00, 0),
                 2)
     append_data("message", message + b"\0")
+    append_data("startup_info", b"\xA5" * 104, 8)
     if data_rvas["message"] + len(message) + 1 > 0x2600:
         raise SystemExit("STRTEST.EXE .idata exceeds 0x600")
 
@@ -1728,7 +1735,7 @@ def main() -> None:
                              "bounded Win64 critical-section subset")
     parser.add_argument("--crt-string-suite", action="store_true",
                         help="build a 4096-byte PE fixture exercising memchr, "
-                             "strncmp, and wcslen")
+                             "strncmp, wcslen, and KERNEL32 GetStartupInfoA")
     args = parser.parse_args()
     if args.error_suite:
         build_error_suite(pathlib.Path(args.output))

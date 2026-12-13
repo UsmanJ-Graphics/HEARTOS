@@ -768,6 +768,7 @@ class Env:
         by_name["GetCommandLineA"] = "GetCommandLineA"
         by_name["GetCommandLineW"] = "GetCommandLineW"
         by_name["GetTickCount64"] = "GetTickCount64"
+        by_name["GetStartupInfoA"] = "GetStartupInfoA"
         by_name["GetFileType"] = "GetFileType"
         by_name["GetCurrentProcessId"] = "GetCurrentProcessId"
         by_name["GetCurrentProcess"] = "GetCurrentProcess"
@@ -1766,6 +1767,13 @@ class MemtestAndStubTests(unittest.TestCase):
 
         self.assertEqual(e.call_stub("GetTickCount")[0], (e.k.ticks * 10) & 0xFFFFFFFF)
         self.assertEqual(e.call_stub("GetTickCount64")[0], e.k.ticks * 10)
+        startup_info = 0x40007700
+        e.uc.mem_write(startup_info, b"\xA5" * 104)
+        e.call_stub("GetStartupInfoA", rcx=startup_info)
+        self.assertEqual(
+            struct.unpack("<I", bytes(e.uc.mem_read(startup_info, 4)))[0],
+            104)
+        covered.add("GetStartupInfoA")
         self.assertEqual(e.call_stub("GetCurrentProcessId")[0], e.k.process_id)
         self.assertEqual(e.call_stub("GetCurrentProcess")[0], 0xFFFFFFFFFFFFFFFF)
         self.assertEqual(e.call_stub("GetCurrentThreadId")[0], e.k.thread_id)
@@ -2153,11 +2161,34 @@ class MemtestAndStubTests(unittest.TestCase):
         imports = [name for _, name in _imports(pe)]
         self.assertEqual(set(imports), {
             "ExitProcess", "GetStdHandle", "WriteFile",
-            "memchr", "strncmp", "wcslen",
+            "GetStartupInfoA", "memchr", "strncmp", "wcslen",
         })
         e = self.env(pe)
         self.assertEqual(e.run_program(), ("exit", 0))
-        self.assertEqual(bytes(e.k.out), b"Win64 CRT string APIs passed.\r\n")
+        self.assertEqual(
+            bytes(e.k.out),
+            b"Win64 CRT string/startup-info APIs passed.\r\n")
+
+        marker = b"\xA5" * 104
+        raw_offset = pe.find(marker, 0xA00)
+        self.assertNotEqual(raw_offset, -1)
+        startup_info = IMAGE_BASE + 0x2000 + raw_offset - 0xA00
+        expected = bytearray(104)
+        struct.pack_into("<I", expected, 0, 104)
+        for offset in (80, 88, 96):
+            struct.pack_into("<Q", expected, offset, 1)
+        self.assertEqual(bytes(e.uc.mem_read(startup_info, 104)), expected)
+        for standard_handle in (
+                0xFFFFFFFFFFFFFFF6, 0xFFFFFFFFFFFFFFF5,
+                0xFFFFFFFFFFFFFFF4):
+            self.assertEqual(
+                e.call_stub("GetStdHandle", rcx=standard_handle)[0], 1)
+
+    def test_get_startup_info_bad_pointer_faults_in_user_stub(self):
+        e = self.env()
+        with self.assertRaises(UcError):
+            e.call_stub("GetStartupInfoA", rcx=0x50000000)
+        self.assertEqual(e.k.syscalls, [])
 
     def test_local_event_stub_semantics_and_last_error(self):
         e = self.env()

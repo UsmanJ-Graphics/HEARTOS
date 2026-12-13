@@ -487,6 +487,7 @@ int main()
             {"VirtualAlloc", Process::WinAPI::VIRTUAL_ALLOC_OFFSET},
             {"VirtualFree", Process::WinAPI::VIRTUAL_FREE_OFFSET},
             {"GetStdHandle", Process::WinAPI::GET_STD_HANDLE_OFFSET},
+            {"GetStartupInfoA", Process::WinAPI::GET_STARTUP_INFO_A_OFFSET},
             {"WriteFile", Process::WinAPI::WRITE_FILE_OFFSET},
             {"GetTickCount64", Process::WinAPI::GET_TICK_COUNT64_OFFSET}
         };

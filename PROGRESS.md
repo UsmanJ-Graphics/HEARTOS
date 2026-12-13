@@ -358,7 +358,24 @@ thread APIs, and exception handling remain unsupported; this does not imply
 that it or general Windows applications can run. On Linux, run
 `make BUILD=/tmp/heartos-sync-check run-uefi`, then `hrun STRTEST.EXE` at the
 HeartOS shell and approve the Valve prompt. QEMU remains pending until the
-fixture prints `Win64 CRT string APIs passed.` and exits with code zero.
+fixture prints `Win64 CRT string/startup-info APIs passed.` and exits with code zero.
+
+The current 4b28e01-based Phase 17 increment adds only KERNEL32
+`GetStartupInfoA`, without moving an existing import offset. Its ring-3 stub
+returns a zero-initialized 104-byte Win64 `STARTUPINFOA`, `cb = 104`, and the
+same handle value 1 for all three standard-handle fields, matching the current
+`GetStdHandle` console-output shim. A compile-time layout check covers every
+field offset and total size. `STRTEST.EXE` now imports the API through its PE
+IAT and remains 4096 bytes; host tests check KERNEL32-only resolution, stub
+bytes/bounds, structure contents, console-handle values, and invalid-pointer
+fault containment, while Unicorn execution remains optional for normal host
+tests. This does not add desktop/window startup behavior, other startup/CRT
+imports, threads, exception handling, DLL loading, or arbitrary Win32 file
+writes. The target application's remaining requirements remain unsupported.
+Run `make BUILD=/tmp/heartos-sync-check run-uefi` on Linux, then
+`hrun STRTEST.EXE` in the HeartOS shell and approve the Valve prompt. QEMU
+remains pending until `Win64 CRT string/startup-info APIs passed.` and exit
+code zero are observed.
 
 ## Progress estimate
 

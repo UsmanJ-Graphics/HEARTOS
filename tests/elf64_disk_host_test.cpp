@@ -421,13 +421,16 @@ int main(int argc, char** argv)
     Process::PE64::ImagePlan crt_string_plan{};
     const char* crt_string_imports[] = {
         "ExitProcess", "GetStdHandle", "WriteFile",
-        "memchr", "strncmp", "wcslen"
+        "GetStartupInfoA", "memchr", "strncmp", "wcslen"
+    };
+    const char* crt_string_modules[] = {
+        "KERNELBASE.dll", "KERNEL32.dll", "MSVCRT.dll"
     };
     constexpr size_t crt_string_import_count =
         sizeof(crt_string_imports) / sizeof(crt_string_imports[0]);
     if (!Process::PE64::inspect(image, image_size, &crt_string_plan) ||
         crt_string_plan.import_count != crt_string_import_count ||
-        crt_string_plan.import_module_count != 2 ||
+    crt_string_plan.import_module_count != 3 ||
         !Process::PE64::materialize(image, image_size, &crt_string_plan,
                                     mapped_image, sizeof(mapped_image)) ||
         !Process::PE64::bind_imports(mapped_image, sizeof(mapped_image),
@@ -440,13 +443,16 @@ int main(int argc, char** argv)
     {
         const Process::PE64::Import& import =
             crt_string_plan.imports[index];
-        const size_t expected_module = index < 3 ? 0 : 1;
+        const size_t expected_module =
+            index < 3 ? 0 : (index == 3 ? 1 : 2);
         uint64_t expected_address = 0;
         uint64_t bound_address = 0;
         memcpy(&bound_address, mapped_image + import.iat_rva,
                sizeof(bound_address));
         if (strcmp(import.name, crt_string_imports[index]) != 0 ||
             import.module_index != expected_module ||
+            strcmp(crt_string_plan.import_modules[expected_module].name,
+                   crt_string_modules[expected_module]) != 0 ||
             !Process::WinAPI::resolve_import(
                 crt_string_plan.import_modules[expected_module], import,
                 0x140003000ULL, &expected_address) ||
@@ -564,6 +570,6 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    std::cout << "PASS: FAT32 VFS loads ELF and PE fixtures; console, CRT, command-line, timing, memory, TLS, critical-section, and read-only file APIs bind to the Win64 shim\n";
+    std::cout << "PASS: FAT32 VFS loads ELF and PE fixtures; console, CRT, startup-info, command-line, timing, memory, TLS, critical-section, and read-only file APIs bind to the Win64 shim\n";
     return 0;
 }

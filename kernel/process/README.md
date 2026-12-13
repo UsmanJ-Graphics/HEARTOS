@@ -155,7 +155,8 @@ The current shim resolves its supported exports from `KERNEL32.dll`,
 primitives). This is module
 name compatibility only: every imported function must still be in the explicit
 supported-export list below. It supports `ExitProcess`, `GetStdHandle`,
-`WriteFile`, `WriteConsoleA`, `GetLastError`, `VirtualAlloc`, `VirtualFree`,
+`WriteFile`, `WriteConsoleA`, `GetStartupInfoA`, `GetLastError`,
+`VirtualAlloc`, `VirtualFree`,
 `GetProcessHeap`, `HeapAlloc`, `HeapFree`, `CreateFileA`, `ReadFile`,
 `SetFilePointer`, `SetFilePointerEx`, `GetFileSizeEx`, `GetFileAttributesA`,
 `GetFileAttributesW`, `GetCommandLineA`, `GetCommandLineW`, `GetModuleHandleA`,
@@ -205,8 +206,25 @@ Fixture generation, import binding, root listing, and reproducibility are
 host-tested and do not establish QEMU execution. On Linux, run
 `make BUILD=/tmp/heartos-sync-check run-uefi`, then at the HeartOS shell run
 `hrun STRTEST.EXE` and approve the Valve prompt. Confirm
-`Win64 CRT string APIs passed.` and exit code zero; QEMU execution remains
-pending until both are observed.
+`Win64 CRT string/startup-info APIs passed.` and exit code zero; QEMU execution
+remains pending until both are observed.
+`GetStartupInfoA` is supported only as a KERNEL32 import. Its Win64
+`STARTUPINFOA` output is exactly 104 bytes (`cb = 104`); the remaining fields
+are zero except `hStdInput`, `hStdOutput`, and `hStdError`, each set to handle
+1, matching the current `GetStdHandle` stub, which maps standard handles to
+the same console-output handle. No desktop/window station/title or arbitrary
+process-startup behavior is provided. The stub writes from ring 3, so a bad
+output pointer follows the existing user-process fault path rather than
+faulting the kernel. `STRTEST.EXE` now imports and exercises this API too; the
+fixture remains 4096 bytes, and host import binding, structure/stub checks,
+Unicorn behavior, and reproducibility remain distinct from QEMU execution.
+Other startup and CRT imports, thread APIs, exception handling, DLL loading,
+arbitrary Win32 file writes (the supported `WriteFile` path is console-only),
+and the target application's remaining requirements remain unsupported.
+For Linux/QEMU verification, run `make BUILD=/tmp/heartos-sync-check run-uefi`,
+then `hrun STRTEST.EXE` at the HeartOS shell and approve the Valve prompt.
+Confirm `Win64 CRT string/startup-info APIs passed.` and exit code zero; QEMU
+execution remains pending until observed.
 `SetFilePointer` supports
 `FILE_BEGIN`, `FILE_CURRENT`, and `FILE_END` with signed 32-bit displacements
 and a null high-offset pointer. The resulting cursor must fit in 32 bits;

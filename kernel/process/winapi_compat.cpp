@@ -2,6 +2,64 @@
 
 namespace
 {
+    struct StartupInfoA64
+    {
+        uint32_t cb;
+        char* lpReserved;
+        char* lpDesktop;
+        char* lpTitle;
+        uint32_t dwX;
+        uint32_t dwY;
+        uint32_t dwXSize;
+        uint32_t dwYSize;
+        uint32_t dwXCountChars;
+        uint32_t dwYCountChars;
+        uint32_t dwFillAttribute;
+        uint32_t dwFlags;
+        uint16_t wShowWindow;
+        uint16_t cbReserved2;
+        uint8_t* lpReserved2;
+        void* hStdInput;
+        void* hStdOutput;
+        void* hStdError;
+    };
+
+    static_assert(sizeof(void*) == 8, "STARTUPINFOA requires Win64 pointers");
+    static_assert(sizeof(StartupInfoA64) == 104, "STARTUPINFOA x64 size");
+    static_assert(offsetof(StartupInfoA64, cb) == 0, "STARTUPINFOA cb offset");
+    static_assert(offsetof(StartupInfoA64, lpReserved) == 8,
+                  "STARTUPINFOA lpReserved offset");
+    static_assert(offsetof(StartupInfoA64, lpDesktop) == 16,
+                  "STARTUPINFOA lpDesktop offset");
+    static_assert(offsetof(StartupInfoA64, lpTitle) == 24,
+                  "STARTUPINFOA lpTitle offset");
+    static_assert(offsetof(StartupInfoA64, dwX) == 32, "STARTUPINFOA dwX offset");
+    static_assert(offsetof(StartupInfoA64, dwY) == 36, "STARTUPINFOA dwY offset");
+    static_assert(offsetof(StartupInfoA64, dwXSize) == 40,
+                  "STARTUPINFOA dwXSize offset");
+    static_assert(offsetof(StartupInfoA64, dwYSize) == 44,
+                  "STARTUPINFOA dwYSize offset");
+    static_assert(offsetof(StartupInfoA64, dwXCountChars) == 48,
+                  "STARTUPINFOA dwXCountChars offset");
+    static_assert(offsetof(StartupInfoA64, dwYCountChars) == 52,
+                  "STARTUPINFOA dwYCountChars offset");
+    static_assert(offsetof(StartupInfoA64, dwFillAttribute) == 56,
+                  "STARTUPINFOA dwFillAttribute offset");
+    static_assert(offsetof(StartupInfoA64, dwFlags) == 60,
+                  "STARTUPINFOA dwFlags offset");
+    static_assert(offsetof(StartupInfoA64, wShowWindow) == 64,
+                  "STARTUPINFOA wShowWindow offset");
+    static_assert(offsetof(StartupInfoA64, cbReserved2) == 66,
+                  "STARTUPINFOA cbReserved2 offset");
+    static_assert(offsetof(StartupInfoA64, lpReserved2) == 72,
+                  "STARTUPINFOA lpReserved2 offset");
+    static_assert(offsetof(StartupInfoA64, hStdInput) == 80,
+                  "STARTUPINFOA hStdInput offset");
+    static_assert(offsetof(StartupInfoA64, hStdOutput) == 88,
+                  "STARTUPINFOA hStdOutput offset");
+    static_assert(offsetof(StartupInfoA64, hStdError) == 96,
+                  "STARTUPINFOA hStdError offset");
+
     bool equal_ascii_case_insensitive(const char* left, const char* right)
     {
         if (!left || !right)
@@ -145,6 +203,16 @@ namespace WinAPI
             offset = EXIT_PROCESS_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetStdHandle"))
             offset = GET_STD_HANDLE_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "GetStartupInfoA"))
+        {
+            if (!equal_ascii_case_insensitive(module.name, "KERNEL32.dll"))
+            {
+                if (error)
+                    *error = Error::UnsupportedImport;
+                return false;
+            }
+            offset = GET_STARTUP_INFO_A_OFFSET;
+        }
         else if (equal_ascii_case_insensitive(import.name, "WriteFile"))
             offset = WRITE_FILE_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "WriteConsoleA"))
@@ -1020,6 +1088,21 @@ namespace WinAPI
             0x48, 0x6B, 0xC0, 0x0A,                 // imul rax,rax,10 ms/tick
             0xC3                                      // ret
         };
+        /* GetStartupInfoA: zero the exact x64 structure, set cb, and expose
+           the same console handle (1) returned by GetStdHandle. */
+        static const uint8_t get_startup_info_a[] = {
+            0x57,                                     // preserve Win64 nonvolatile rdi
+            0x48, 0x89, 0xCF,                         // rdi = structure
+            0x48, 0x89, 0xCA,                         // rdx = structure
+            0x31, 0xC0,                               // zero qword fill
+            0xB9, 0x0D, 0, 0, 0,                     // 13 qwords (104 bytes)
+            0xF3, 0x48, 0xAB,                         // rep stosq
+            0xC7, 0x02, 0x68, 0, 0, 0,               // cb = 104
+            0xC7, 0x42, 0x50, 0x01, 0, 0, 0,         // hStdInput = 1
+            0xC7, 0x42, 0x58, 0x01, 0, 0, 0,         // hStdOutput = 1
+            0xC7, 0x42, 0x60, 0x01, 0, 0, 0,         // hStdError = 1
+            0x5F, 0xC3                                // restore rdi; ret
+        };
         /* GetTickCount(): same PIT source, with the Windows DWORD wraparound. */
         static const uint8_t get_tick_count[] = {
             0x31, 0xC0,                               // mov eax,GET_TICKS (0)
@@ -1557,8 +1640,14 @@ namespace WinAPI
                       GET_TICK_COUNT64_OFFSET - GET_FILE_ATTRIBUTES_A_OFFSET,
                       "stub overlap");
         static_assert(sizeof(get_tick_count64) <=
-                      GET_FILE_TYPE_OFFSET - GET_TICK_COUNT64_OFFSET,
+                      GET_STARTUP_INFO_A_OFFSET - GET_TICK_COUNT64_OFFSET,
                       "stub overlap");
+        static_assert(sizeof(get_startup_info_a) <=
+                      GET_FILE_TYPE_OFFSET - GET_STARTUP_INFO_A_OFFSET,
+                      "GetStartupInfoA stub overlap");
+        static_assert(GET_STARTUP_INFO_A_OFFSET +
+                          sizeof(get_startup_info_a) <= STUB_PAGE_SIZE,
+                      "GetStartupInfoA stub outside 4 KiB page");
         static_assert(sizeof(get_file_type) <=
                       GET_CURRENT_PROCESS_ID_OFFSET - GET_FILE_TYPE_OFFSET,
                       "stub overlap");
@@ -1736,6 +1825,8 @@ namespace WinAPI
                   sizeof(set_file_pointer_ex));
         copy_code(page, GET_FILE_SIZE_EX_OFFSET, get_file_size_ex,
                   sizeof(get_file_size_ex));
+        copy_code(page, GET_STARTUP_INFO_A_OFFSET, get_startup_info_a,
+                  sizeof(get_startup_info_a));
         copy_code(page, GET_FILE_ATTRIBUTES_A_OFFSET, get_file_attributes_a,
                   sizeof(get_file_attributes_a));
         copy_code(page, GET_FILE_ATTRIBUTES_W_OFFSET, get_file_attributes_w,

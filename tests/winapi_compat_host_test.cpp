@@ -78,6 +78,35 @@ int main()
         return 1;
     }
 
+    std::strcpy(import.name, "GetStartupInfoA");
+    if (!Process::WinAPI::resolve_import(module, import, 0x50000000,
+                                         &address, &error) ||
+        address != 0x50000000 +
+            Process::WinAPI::GET_STARTUP_INFO_A_OFFSET ||
+        error != Process::WinAPI::Error::None)
+    {
+        std::fputs("FAIL: resolve KERNEL32 GetStartupInfoA\n", stderr);
+        return 1;
+    }
+    Process::PE64::ImportModule kernelbase{};
+    std::strcpy(kernelbase.name, "KERNELBASE.dll");
+    if (Process::WinAPI::resolve_import(kernelbase, import, 0x50000000,
+                                        &address, &error) ||
+        error != Process::WinAPI::Error::UnsupportedImport)
+    {
+        std::fputs("FAIL: reject non-KERNEL32 GetStartupInfoA\n", stderr);
+        return 1;
+    }
+    Process::PE64::ImportModule apiset{};
+    std::strcpy(apiset.name, "api-ms-win-core-processthreads-l1-1-0.dll");
+    if (Process::WinAPI::resolve_import(apiset, import, 0x50000000,
+                                        &address, &error) ||
+        error != Process::WinAPI::Error::UnsupportedImport)
+    {
+        std::fputs("FAIL: reject API-set GetStartupInfoA\n", stderr);
+        return 1;
+    }
+
     std::memcpy(import.name, "WriteConsoleA", 14);
     if (!Process::WinAPI::resolve_import(module, import, 0x50000000,
                                          &address) ||
@@ -506,6 +535,15 @@ int main()
         0x31, 0xC0, 0x66, 0x83, 0x3C, 0x41, 0x00,
         0x74, 0x05, 0x48, 0xFF, 0xC0, 0xEB, 0xF4, 0xC3
     };
+    static const uint8_t expected_startup_info_stub[] = {
+        0x57, 0x48, 0x89, 0xCF, 0x48, 0x89, 0xCA, 0x31, 0xC0,
+        0xB9, 0x0D, 0x00, 0x00, 0x00, 0xF3, 0x48, 0xAB,
+        0xC7, 0x02, 0x68, 0x00, 0x00, 0x00,
+        0xC7, 0x42, 0x50, 0x01, 0x00, 0x00, 0x00,
+        0xC7, 0x42, 0x58, 0x01, 0x00, 0x00, 0x00,
+        0xC7, 0x42, 0x60, 0x01, 0x00, 0x00, 0x00,
+        0x5F, 0xC3
+    };
     if (std::memcmp(page + Process::WinAPI::CRT_MEMCHR_OFFSET,
                     expected_memchr_stub, sizeof(expected_memchr_stub)) != 0 ||
         !check_rel8_target(page, Process::WinAPI::CRT_MEMCHR_OFFSET + 3,
@@ -535,9 +573,14 @@ int main()
         page[Process::WinAPI::CRT_STRNCMP_OFFSET +
              sizeof(expected_strncmp_stub)] != 0 ||
         page[Process::WinAPI::CRT_WCSLEN_OFFSET +
-             sizeof(expected_wcslen_stub)] != 0)
+             sizeof(expected_wcslen_stub)] != 0 ||
+        std::memcmp(page + Process::WinAPI::GET_STARTUP_INFO_A_OFFSET,
+                    expected_startup_info_stub,
+                    sizeof(expected_startup_info_stub)) != 0 ||
+        page[Process::WinAPI::GET_STARTUP_INFO_A_OFFSET +
+             sizeof(expected_startup_info_stub)] != 0)
     {
-        std::fputs("FAIL: CRT string stub layout or branch targets\n", stderr);
+        std::fputs("FAIL: CRT string or startup-info stub layout\n", stderr);
         return 1;
     }
     const uint32_t calloc_null =
@@ -774,6 +817,9 @@ int main()
             Process::WinAPI::CRT_MEMCHR_OFFSET != 0xA60 ||
             Process::WinAPI::CRT_STRNCMP_OFFSET != 0xA98 ||
             Process::WinAPI::CRT_WCSLEN_OFFSET != 0xB10 ||
+            Process::WinAPI::GET_TICK_COUNT64_OFFSET != 0x4C0 ||
+            Process::WinAPI::GET_STARTUP_INFO_A_OFFSET != 0x4D0 ||
+            Process::WinAPI::GET_FILE_TYPE_OFFSET != 0x500 ||
             Process::WinAPI::CRT_MEMCHR_OFFSET >=
                 Process::WinAPI::STUB_PAGE_SIZE ||
             Process::WinAPI::CRT_STRNCMP_OFFSET >=
@@ -1022,8 +1068,8 @@ int main()
 
     std::puts("PASS: bounded KERNEL32 console, process, memory, seek, file, "
               "event, multiple-wait, TLS, and critical-section API stubs");
-    std::puts("PASS: CRT calloc/realloc and memchr/strncmp/wcslen imports, "
-              "stub layout, branches, and bounds");
+    std::puts("PASS: CRT calloc/realloc and string imports; "
+              "KERNEL32 GetStartupInfoA resolution, stub layout, and bounds");
     std::puts("PASS: exact GetCommandLineA/W content, quoting, and length limits");
     return 0;
 }

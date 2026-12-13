@@ -41,6 +41,7 @@ namespace WinAPI
     constexpr uint32_t GET_FILE_SIZE_EX_OFFSET = 0x440;
     constexpr uint32_t GET_FILE_ATTRIBUTES_A_OFFSET = 0x480;
     constexpr uint32_t GET_TICK_COUNT64_OFFSET = 0x4C0;
+    constexpr uint32_t GET_STARTUP_INFO_A_OFFSET = 0x4D0;
     constexpr uint32_t GET_FILE_TYPE_OFFSET = 0x500;
     constexpr uint32_t GET_CURRENT_PROCESS_ID_OFFSET = 0x540;
     constexpr uint32_t GET_CURRENT_PROCESS_OFFSET = 0x580;
