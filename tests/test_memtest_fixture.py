@@ -833,7 +833,8 @@ class Env:
         by_name["QueryPerformanceCounter"] = "QueryPerformanceCounter"
         by_name["QueryPerformanceFrequency"] = "QueryPerformanceFrequency"
         for name in ("memcpy", "memmove", "memset", "memcmp", "strlen",
-                     "strcmp", "strcpy", "memchr", "strncmp", "wcslen",
+                     "strcmp", "strcpy", "memchr", "strncmp", "_strnicmp",
+                     "wcslen",
                      "malloc", "calloc", "realloc", "free"):
             by_name[name] = name
         by_name["GetModuleHandleA"] = "GetModuleHandleA"
@@ -1815,7 +1816,11 @@ class MemtestAndStubTests(unittest.TestCase):
                                      r8=4)[0], 0)
         e.uc.mem_write(tmp_buf, struct.pack("<3H", 0x41, 0x03A9, 0))
         self.assertEqual(e.call_stub("wcslen", rcx=tmp_buf)[0], 2)
-        covered.update(("memchr", "strncmp", "wcslen"))
+        e.uc.mem_write(tmp_buf, b"AbC\0")
+        e.uc.mem_write(tmp_buf2, b"aBc\0")
+        self.assertEqual(e.call_stub(
+            "_strnicmp", rcx=tmp_buf, rdx=tmp_buf2, r8=3)[0], 0)
+        covered.update(("memchr", "strncmp", "_strnicmp", "wcslen"))
 
         self.assertEqual(e.call_stub("GetTickCount")[0], (e.k.ticks * 10) & 0xFFFFFFFF)
         self.assertEqual(e.call_stub("GetTickCount64")[0], e.k.ticks * 10)
@@ -1999,9 +2004,46 @@ class MemtestAndStubTests(unittest.TestCase):
         self.assertEqual(e.call_stub("strncmp", rcx=left, rdx=right,
                                      r8=3)[0], 0)
 
+        self.assertEqual(e.call_stub(
+            "_strnicmp", rcx=0, rdx=0, r8=0)[0], 0)
+        e.uc.mem_write(left, b"HeLLo\0")
+        e.uc.mem_write(right, b"hEllO\0")
+        self.assertEqual(e.call_stub(
+            "_strnicmp", rcx=left, rdx=right, r8=5)[0], 0)
+
+        e.uc.mem_write(left, b"A\0X")
+        e.uc.mem_write(right, b"a\0Y")
+        self.assertEqual(e.call_stub(
+            "_strnicmp", rcx=left, rdx=right, r8=3)[0], 0)
+
+        e.uc.mem_write(left, b"ABCDx")
+        e.uc.mem_write(right, b"abcdY")
+        self.assertEqual(e.call_stub(
+            "_strnicmp", rcx=left, rdx=right, r8=4)[0], 0)
+        self.assertEqual(e.call_stub(
+            "_strnicmp", rcx=left, rdx=right, r8=5)[0], 0xFFFFFFFF)
+
+        e.uc.mem_write(left, b"\x80x\0")
+        e.uc.mem_write(right, b"\x7Fx\0")
+        self.assertEqual(e.call_stub(
+            "_strnicmp", rcx=left, rdx=right, r8=1)[0], 1)
+        self.assertEqual(e.call_stub(
+            "_strnicmp", rcx=right, rdx=left, r8=1)[0], 0xFFFFFFFF)
+
+        e.uc.mem_write(left, b"@\0")
+        e.uc.mem_write(right, b"`\0")
+        self.assertEqual(e.call_stub(
+            "_strnicmp", rcx=left, rdx=right, r8=1)[0], 0xFFFFFFE0)
+
         e.uc.mem_write(buffer + 0x60,
                        struct.pack("<5H", 0x41, 0x03A9, 0xD83D, 0xDE00, 0))
         self.assertEqual(e.call_stub("wcslen", rcx=buffer + 0x60)[0], 4)
+
+    def test_strnicmp_bad_pointer_faults_only_in_guest(self):
+        e = self.env()
+        with self.assertRaises(UcError):
+            e.call_stub("_strnicmp", rcx=0x50000000, rdx=0x40007000, r8=1)
+        self.assertEqual(e.k.syscalls, [])
 
     def test_calloc_overflow_zero_and_oom_semantics(self):
         e = self.env()
@@ -2246,13 +2288,13 @@ class MemtestAndStubTests(unittest.TestCase):
             "GetProcessAffinityMask", "GetLastError", "SetLastError",
             "CreateEventA", "SetEvent", "WaitForSingleObject", "CloseHandle",
             "GetHandleInformation", "DuplicateHandle",
-            "memchr", "strncmp", "wcslen",
+            "memchr", "strncmp", "_strnicmp", "wcslen",
         })
         e = self.env(pe)
         self.assertEqual(e.run_program(), ("exit", 0))
         self.assertEqual(
             bytes(e.k.out),
-            b"Win64 CRT/query and duplicated-handle APIs passed.\r\n")
+            b"Win64 CRT/query/_strnicmp and duplicated-handle APIs passed.\r\n")
 
         marker = b"\xA5" * 104
         raw_offset = pe.find(marker, 0xA00)

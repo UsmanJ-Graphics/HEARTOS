@@ -417,9 +417,21 @@ process/WinAPI host tests and generated-disk import/root-listing checks passed,
 and the changed process, syscall, and WinAPI translation units compiled with
 the project's freestanding flags. The user-provided QEMU log also shows a
 zero-error, zero-warning boot followed by that STRTEST success line and exit
-code zero, so QEMU integration for this fixture is verified. This confirms
-only the tested imports and fixture behavior; it does not imply broad Windows
-application compatibility.
+code zero for the fixture before `_strnicmp` coverage was added. That earlier
+run does not verify the updated fixture. This confirms only the imports and
+fixture behavior present in that earlier build; it does not imply broad
+Windows application compatibility.
+
+The current Phase 17 increment adds the CRT `_strnicmp` import and extends
+`STRTEST.EXE` with bounded, ASCII-only case-insensitive comparison checks.
+Only ASCII `A`–`Z` are folded; all other bytes are compared unsigned, and
+locale/code-page behavior remains unsupported. The updated deterministic image
+remains exactly 4096 bytes. The 74-test MEMTEST/stub suite, PE binding and disk
+tests, fixture reproducibility, freestanding WinAPI compilation, and
+`git diff --check` passed. The user-provided QEMU log shows a zero-error,
+zero-warning boot followed by `Win64 CRT/query/_strnicmp and duplicated-handle
+APIs passed.` and exit code zero. This verifies only this fixture's tested API
+subset, not general Windows application support.
 
 ## Progress estimate
 

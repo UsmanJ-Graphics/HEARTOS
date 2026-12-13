@@ -392,6 +392,7 @@ int main()
     } crt_string_imports[] = {
         {"memchr", Process::WinAPI::CRT_MEMCHR_OFFSET},
         {"strncmp", Process::WinAPI::CRT_STRNCMP_OFFSET},
+        {"_strnicmp", Process::WinAPI::CRT_STRNICMP_OFFSET},
         {"wcslen", Process::WinAPI::CRT_WCSLEN_OFFSET},
     };
     const char* const supported_crt_modules[] = {
@@ -658,6 +659,20 @@ int main()
         0x31, 0xC0, 0x66, 0x83, 0x3C, 0x41, 0x00,
         0x74, 0x05, 0x48, 0xFF, 0xC0, 0xEB, 0xF4, 0xC3
     };
+    static const uint8_t expected_strnicmp_stub[] = {
+        0x49, 0x89, 0xD3, 0x4D, 0x85, 0xC0, 0x74, 0x21,
+        0x0F, 0xB6, 0x01, 0x41, 0x8A, 0x13, 0x0F, 0xB6,
+        0xD2, 0xE9, 0xF9, 0x01, 0x00, 0x00, 0x85, 0xC0,
+        0x75, 0x12, 0x84, 0xD2, 0x74, 0x0E, 0x48, 0xFF,
+        0xC1, 0x49, 0xFF, 0xC3, 0x49, 0xFF, 0xC8, 0x75,
+        0xDF, 0x31, 0xC0, 0xC3, 0xC3
+    };
+    static const uint8_t expected_strnicmp_helper[] = {
+        0x3C, 0x41, 0x72, 0x06, 0x3C, 0x5A, 0x77, 0x02,
+        0x0C, 0x20, 0x80, 0xFA, 0x41, 0x72, 0x08, 0x80,
+        0xFA, 0x5A, 0x77, 0x03, 0x80, 0xCA, 0x20, 0x29,
+        0xD0, 0xE9, 0xE9, 0xFD, 0xFF, 0xFF
+    };
     static const uint8_t expected_startup_info_stub[] = {
         0x57, 0x48, 0x89, 0xCF, 0x48, 0x89, 0xCA, 0x31, 0xC0,
         0xB9, 0x0D, 0x00, 0x00, 0x00, 0xF3, 0x48, 0xAB,
@@ -691,12 +706,66 @@ int main()
                            0x74, Process::WinAPI::CRT_WCSLEN_OFFSET + 14) ||
         !check_rel8_target(page, Process::WinAPI::CRT_WCSLEN_OFFSET + 12,
                            0xEB, Process::WinAPI::CRT_WCSLEN_OFFSET + 2) ||
+        std::memcmp(page + Process::WinAPI::CRT_STRNICMP_OFFSET,
+                    expected_strnicmp_stub,
+                    sizeof(expected_strnicmp_stub)) != 0 ||
+        !check_rel8_target(page,
+                           Process::WinAPI::CRT_STRNICMP_OFFSET + 6,
+                           0x74,
+                           Process::WinAPI::CRT_STRNICMP_OFFSET + 41) ||
+        !check_rel8_target(page,
+                           Process::WinAPI::CRT_STRNICMP_OFFSET + 24,
+                           0x75,
+                           Process::WinAPI::CRT_STRNICMP_OFFSET + 44) ||
+        !check_rel8_target(page,
+                           Process::WinAPI::CRT_STRNICMP_OFFSET + 28,
+                           0x74,
+                           Process::WinAPI::CRT_STRNICMP_OFFSET + 44) ||
+        !check_rel8_target(page,
+                           Process::WinAPI::CRT_STRNICMP_OFFSET + 39,
+                           0x75,
+                           Process::WinAPI::CRT_STRNICMP_OFFSET + 8) ||
+        !check_rel32_target(
+            page, Process::WinAPI::CRT_STRNICMP_OFFSET + 17, 5, 0xE9,
+            Process::WinAPI::CRT_STRNICMP_ASCII_FOLD_HELPER_OFFSET) ||
+        std::memcmp(
+            page + Process::WinAPI::CRT_STRNICMP_ASCII_FOLD_HELPER_OFFSET,
+            expected_strnicmp_helper,
+            sizeof(expected_strnicmp_helper)) != 0 ||
+        !check_rel8_target(
+            page,
+            Process::WinAPI::CRT_STRNICMP_ASCII_FOLD_HELPER_OFFSET + 2,
+            0x72,
+            Process::WinAPI::CRT_STRNICMP_ASCII_FOLD_HELPER_OFFSET + 10) ||
+        !check_rel8_target(
+            page,
+            Process::WinAPI::CRT_STRNICMP_ASCII_FOLD_HELPER_OFFSET + 6,
+            0x77,
+            Process::WinAPI::CRT_STRNICMP_ASCII_FOLD_HELPER_OFFSET + 10) ||
+        !check_rel8_target(
+            page,
+            Process::WinAPI::CRT_STRNICMP_ASCII_FOLD_HELPER_OFFSET + 13,
+            0x72,
+            Process::WinAPI::CRT_STRNICMP_ASCII_FOLD_HELPER_OFFSET + 23) ||
+        !check_rel8_target(
+            page,
+            Process::WinAPI::CRT_STRNICMP_ASCII_FOLD_HELPER_OFFSET + 18,
+            0x77,
+            Process::WinAPI::CRT_STRNICMP_ASCII_FOLD_HELPER_OFFSET + 23) ||
+        !check_rel32_target(
+            page,
+            Process::WinAPI::CRT_STRNICMP_ASCII_FOLD_HELPER_OFFSET + 25,
+            5, 0xE9, Process::WinAPI::CRT_STRNICMP_OFFSET + 22) ||
         page[Process::WinAPI::CRT_MEMCHR_OFFSET +
              sizeof(expected_memchr_stub)] != 0 ||
         page[Process::WinAPI::CRT_STRNCMP_OFFSET +
              sizeof(expected_strncmp_stub)] != 0 ||
         page[Process::WinAPI::CRT_WCSLEN_OFFSET +
              sizeof(expected_wcslen_stub)] != 0 ||
+        page[Process::WinAPI::CRT_STRNICMP_OFFSET +
+             sizeof(expected_strnicmp_stub)] != 0 ||
+        page[Process::WinAPI::CRT_STRNICMP_ASCII_FOLD_HELPER_OFFSET +
+             sizeof(expected_strnicmp_helper)] != 0 ||
         std::memcmp(page + Process::WinAPI::GET_STARTUP_INFO_A_OFFSET,
                     expected_startup_info_stub,
                     sizeof(expected_startup_info_stub)) != 0 ||
@@ -940,6 +1009,8 @@ int main()
             Process::WinAPI::CRT_MEMCHR_OFFSET != 0xA60 ||
             Process::WinAPI::CRT_STRNCMP_OFFSET != 0xA98 ||
             Process::WinAPI::CRT_WCSLEN_OFFSET != 0xB10 ||
+            Process::WinAPI::CRT_STRNICMP_OFFSET != 0x911 ||
+            Process::WinAPI::CRT_STRNICMP_ASCII_FOLD_HELPER_OFFSET != 0xB20 ||
             Process::WinAPI::GET_TICK_COUNT64_OFFSET != 0x4C0 ||
             Process::WinAPI::GET_STARTUP_INFO_A_OFFSET != 0x4D0 ||
             Process::WinAPI::GET_FILE_TYPE_OFFSET != 0x500 ||
@@ -948,6 +1019,10 @@ int main()
             Process::WinAPI::CRT_STRNCMP_OFFSET >=
                 Process::WinAPI::STUB_PAGE_SIZE ||
             Process::WinAPI::CRT_WCSLEN_OFFSET >=
+                Process::WinAPI::STUB_PAGE_SIZE ||
+            Process::WinAPI::CRT_STRNICMP_OFFSET >=
+                Process::WinAPI::STUB_PAGE_SIZE ||
+            Process::WinAPI::CRT_STRNICMP_ASCII_FOLD_HELPER_OFFSET >=
                 Process::WinAPI::STUB_PAGE_SIZE ||
             Process::WinAPI::EXIT_PROCESS_OFFSET != 0x100)
         {

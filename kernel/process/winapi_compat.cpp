@@ -164,6 +164,25 @@ namespace
                 static_cast<uint8_t>(encoded >> (index * 8));
         return true;
     }
+
+    bool patch_rel8_branch(uint8_t* page, uint32_t branch_offset,
+                           uint32_t instruction_size,
+                           uint32_t target_offset)
+    {
+        if (!page || instruction_size < 2 ||
+            instruction_size > Process::WinAPI::STUB_PAGE_SIZE ||
+            branch_offset > Process::WinAPI::STUB_PAGE_SIZE - instruction_size ||
+            target_offset >= Process::WinAPI::STUB_PAGE_SIZE)
+            return false;
+        const int64_t displacement = static_cast<int64_t>(target_offset) -
+            (static_cast<int64_t>(branch_offset) +
+             static_cast<int64_t>(instruction_size));
+        if (displacement > INT8_MAX || displacement < INT8_MIN)
+            return false;
+        page[branch_offset + instruction_size - 1] =
+            static_cast<uint8_t>(static_cast<int8_t>(displacement));
+        return true;
+    }
 }
 
 namespace Process
@@ -352,6 +371,8 @@ namespace WinAPI
             offset = CRT_MEMCHR_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "strncmp"))
             offset = CRT_STRNCMP_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "_strnicmp"))
+            offset = CRT_STRNICMP_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "wcslen"))
             offset = CRT_WCSLEN_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetModuleHandleA"))
@@ -410,6 +431,7 @@ namespace WinAPI
             offset == CRT_REALLOC_OFFSET ||
             offset == CRT_MEMCHR_OFFSET ||
             offset == CRT_STRNCMP_OFFSET ||
+            offset == CRT_STRNICMP_OFFSET ||
             offset == CRT_WCSLEN_OFFSET;
         if (crt_module != crt_export)
         {
@@ -1297,6 +1319,43 @@ namespace WinAPI
             0xEB, 0xF4,                               // loop
             0xC3
         };
+        /* _strnicmp entry jumps through an out-of-line ASCII fold helper.
+           It uses only volatile registers; the helper folds A-Z and leaves
+           all other byte values unchanged. */
+        static const uint8_t crt_strnicmp[] = {
+            0x49, 0x89, 0xD3,                         // r11 = right pointer
+            0x4D, 0x85, 0xC0,                         // test count
+            0x74, 0x00,                               // jz .equal (patched)
+            0x0F, 0xB6, 0x01,                         // .loop: eax = [rcx]
+            0x41, 0x8A, 0x13,                         // dl = [r11]
+            0x0F, 0xB6, 0xD2,                         // zero-extend right byte
+            0xE9, 0, 0, 0, 0,                        // jmp ASCII fold helper
+            0x85, 0xC0,                               // .continue: test result
+            0x75, 0x00,                               // jnz .return (patched)
+            0x84, 0xD2,                               // test folded right byte
+            0x74, 0x00,                               // jz .return (patched)
+            0x48, 0xFF, 0xC1,                         // inc left pointer
+            0x49, 0xFF, 0xC3,                         // inc right pointer
+            0x49, 0xFF, 0xC8,                         // dec count
+            0x75, 0x00,                               // jnz .loop (patched)
+            0x31, 0xC0,                               // .equal: xor eax,eax
+            0xC3,
+            0xC3                                      // .return: ret
+        };
+        static const uint8_t crt_strnicmp_ascii_fold_helper[] = {
+            0x3C, 0x41,                               // cmp al,'A'
+            0x72, 0x00,                               // jb .right (patched)
+            0x3C, 0x5A,                               // cmp al,'Z'
+            0x77, 0x00,                               // ja .right (patched)
+            0x0C, 0x20,                               // or al,0x20
+            0x80, 0xFA, 0x41,                         // .right: cmp dl,'A'
+            0x72, 0x00,                               // jb .compare (patched)
+            0x80, 0xFA, 0x5A,                         // cmp dl,'Z'
+            0x77, 0x00,                               // ja .compare (patched)
+            0x80, 0xCA, 0x20,                         // or dl,0x20
+            0x29, 0xD0,                               // .compare: sub eax,edx
+            0xE9, 0, 0, 0, 0                         // jmp back to caller stub
+        };
         static const uint8_t crt_strcpy[] = {
             0x49, 0x89, 0xC8,                         // r8 = destination (return value)
             0x8A, 0x02,                               // .loop: al = [rdx]
@@ -1838,6 +1897,12 @@ namespace WinAPI
         static_assert(sizeof(crt_memset) <= CRT_MEMCMP_OFFSET - CRT_MEMSET_OFFSET, "stub overlap");
         static_assert(sizeof(crt_memcmp) <= CRT_STRLEN_OFFSET - CRT_MEMCMP_OFFSET, "stub overlap");
         static_assert(sizeof(crt_strlen) <= CRT_STRCMP_OFFSET - CRT_STRLEN_OFFSET, "stub overlap");
+        static_assert(sizeof(crt_strlen) <=
+                      CRT_STRNICMP_OFFSET - CRT_STRLEN_OFFSET,
+                      "strlen/_strnicmp stub overlap");
+        static_assert(sizeof(crt_strnicmp) <=
+                      CRT_STRCMP_OFFSET - CRT_STRNICMP_OFFSET,
+                      "_strnicmp/strcmp stub overlap");
         static_assert(sizeof(crt_strcmp) <= CRT_STRCPY_OFFSET - CRT_STRCMP_OFFSET, "stub overlap");
         static_assert(sizeof(crt_strcpy) <= CRT_MALLOC_OFFSET - CRT_STRCPY_OFFSET, "stub overlap");
         static_assert(sizeof(crt_malloc) <= CRT_FREE_OFFSET - CRT_MALLOC_OFFSET, "stub overlap");
@@ -1868,8 +1933,13 @@ namespace WinAPI
                       CRT_WCSLEN_OFFSET - GET_HANDLE_INFORMATION_OFFSET,
                       "handle-information/CRT wcslen overlap");
         static_assert(sizeof(crt_wcslen) <=
-                      GET_MODULE_FILE_NAME_W_OFFSET - CRT_WCSLEN_OFFSET,
-                      "wcslen/module-filename overlap");
+                      CRT_STRNICMP_ASCII_FOLD_HELPER_OFFSET -
+                          CRT_WCSLEN_OFFSET,
+                      "wcslen/_strnicmp helper overlap");
+        static_assert(sizeof(crt_strnicmp_ascii_fold_helper) <=
+                      GET_MODULE_FILE_NAME_W_OFFSET -
+                          CRT_STRNICMP_ASCII_FOLD_HELPER_OFFSET,
+                      "_strnicmp helper/module-filename overlap");
         static_assert(sizeof(get_module_file_name_w) <= ADD_ATOM_A_OFFSET - GET_MODULE_FILE_NAME_W_OFFSET, "stub overlap");
         static_assert(sizeof(add_atom_a) <= FIND_ATOM_A_OFFSET - ADD_ATOM_A_OFFSET, "stub overlap");
         static_assert(sizeof(find_atom_a) <= GET_ATOM_NAME_A_OFFSET - FIND_ATOM_A_OFFSET, "stub overlap");
@@ -1884,6 +1954,10 @@ namespace WinAPI
                       "stub overlap");
         static_assert(CRT_MEMCHR_OFFSET + sizeof(crt_memchr) <= STUB_PAGE_SIZE &&
                       CRT_STRNCMP_OFFSET + sizeof(crt_strncmp) <= STUB_PAGE_SIZE &&
+                      CRT_STRNICMP_OFFSET + sizeof(crt_strnicmp) <= STUB_PAGE_SIZE &&
+                      CRT_STRNICMP_ASCII_FOLD_HELPER_OFFSET +
+                          sizeof(crt_strnicmp_ascii_fold_helper) <=
+                              STUB_PAGE_SIZE &&
                       CRT_WCSLEN_OFFSET + sizeof(crt_wcslen) <= STUB_PAGE_SIZE &&
                       DUPLICATE_HANDLE_OFFSET + sizeof(duplicate_handle) <=
                           STUB_PAGE_SIZE &&
@@ -2036,6 +2110,11 @@ namespace WinAPI
         copy_code(page, CRT_MEMCHR_OFFSET, crt_memchr, sizeof(crt_memchr));
         copy_code(page, CRT_STRNCMP_OFFSET, crt_strncmp, sizeof(crt_strncmp));
         copy_code(page, CRT_WCSLEN_OFFSET, crt_wcslen, sizeof(crt_wcslen));
+        copy_code(page, CRT_STRNICMP_OFFSET, crt_strnicmp,
+                  sizeof(crt_strnicmp));
+        copy_code(page, CRT_STRNICMP_ASCII_FOLD_HELPER_OFFSET,
+                  crt_strnicmp_ascii_fold_helper,
+                  sizeof(crt_strnicmp_ascii_fold_helper));
         copy_code(page, CRT_STRCPY_OFFSET, crt_strcpy, sizeof(crt_strcpy));
         copy_code(page, CRT_MALLOC_OFFSET, crt_malloc, sizeof(crt_malloc));
         copy_code(page, DUPLICATE_HANDLE_OFFSET, duplicate_handle,
@@ -2135,6 +2214,36 @@ namespace WinAPI
                                 5, SET_LAST_ERROR_FROM_ERRNO_OFFSET) ||
             !patch_rel32_branch(page, TAIL_ERR_RET_QWORD_M1_CALL_OFFSET,
                                 5, SET_LAST_ERROR_FROM_ERRNO_OFFSET) ||
+            !patch_rel8_branch(
+                page, CRT_STRNICMP_OFFSET + 6, 2,
+                CRT_STRNICMP_OFFSET + 41) ||
+            !patch_rel8_branch(
+                page, CRT_STRNICMP_OFFSET + 24, 2,
+                CRT_STRNICMP_OFFSET + 44) ||
+            !patch_rel8_branch(
+                page, CRT_STRNICMP_OFFSET + 28, 2,
+                CRT_STRNICMP_OFFSET + 44) ||
+            !patch_rel8_branch(
+                page, CRT_STRNICMP_OFFSET + 39, 2,
+                CRT_STRNICMP_OFFSET + 8) ||
+            !patch_rel32_branch(
+                page, CRT_STRNICMP_OFFSET + 17, 5,
+                CRT_STRNICMP_ASCII_FOLD_HELPER_OFFSET) ||
+            !patch_rel8_branch(
+                page, CRT_STRNICMP_ASCII_FOLD_HELPER_OFFSET + 2, 2,
+                CRT_STRNICMP_ASCII_FOLD_HELPER_OFFSET + 10) ||
+            !patch_rel8_branch(
+                page, CRT_STRNICMP_ASCII_FOLD_HELPER_OFFSET + 6, 2,
+                CRT_STRNICMP_ASCII_FOLD_HELPER_OFFSET + 10) ||
+            !patch_rel8_branch(
+                page, CRT_STRNICMP_ASCII_FOLD_HELPER_OFFSET + 13, 2,
+                CRT_STRNICMP_ASCII_FOLD_HELPER_OFFSET + 23) ||
+            !patch_rel8_branch(
+                page, CRT_STRNICMP_ASCII_FOLD_HELPER_OFFSET + 18, 2,
+                CRT_STRNICMP_ASCII_FOLD_HELPER_OFFSET + 23) ||
+            !patch_rel32_branch(
+                page, CRT_STRNICMP_ASCII_FOLD_HELPER_OFFSET + 25, 5,
+                CRT_STRNICMP_OFFSET + 22) ||
             !patch_rel32_branch(
                 page, GET_PROCESS_AFFINITY_MASK_OFFSET +
                           GET_PROCESS_AFFINITY_MASK_INVALID_HANDLE_JMP,

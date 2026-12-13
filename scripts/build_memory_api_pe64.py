@@ -1596,6 +1596,52 @@ def build_crt_string_suite(output_path: pathlib.Path) -> None:
     call_import("wcslen")
     compare_eax(4, 10)
 
+    # _strnicmp: zero count avoids dereferences, ASCII case folding, NUL
+    # termination, count bounds, and unsigned non-ASCII byte ordering.
+    emit(b"\x31\xC9\x31\xD2\x45\x31\xC0")
+    call_import("_strnicmp")
+    compare_eax(0, 40)
+
+    lea("rcx", "fold_left")
+    lea("rdx", "fold_right")
+    emit(b"\x41\xB8\x05\x00\x00\x00")
+    call_import("_strnicmp")
+    compare_eax(0, 41)
+
+    lea("rcx", "nul_left")
+    lea("rdx", "nul_right")
+    emit(b"\x41\xB8\x03\x00\x00\x00")
+    call_import("_strnicmp")
+    compare_eax(0, 42)
+
+    lea("rcx", "bound_left")
+    lea("rdx", "bound_right")
+    emit(b"\x41\xB8\x04\x00\x00\x00")
+    call_import("_strnicmp")
+    compare_eax(0, 43)
+    lea("rcx", "bound_left")
+    lea("rdx", "bound_right")
+    emit(b"\x41\xB8\x05\x00\x00\x00")
+    call_import("_strnicmp")
+    compare_eax(0xFFFFFFFF, 44)
+
+    lea("rcx", "high_left")
+    lea("rdx", "high_right")
+    emit(b"\x41\xB8\x01\x00\x00\x00")
+    call_import("_strnicmp")
+    compare_eax(1, 45)
+    lea("rcx", "high_right")
+    lea("rdx", "high_left")
+    emit(b"\x41\xB8\x01\x00\x00\x00")
+    call_import("_strnicmp")
+    compare_eax(0xFFFFFFFF, 46)
+
+    lea("rcx", "punct_left")
+    lea("rdx", "punct_right")
+    emit(b"\x41\xB8\x01\x00\x00\x00")
+    call_import("_strnicmp")
+    compare_eax(0xFFFFFFE0, 47)
+
     # GetStartupInfoA: its caller-owned 104-byte structure is checked by the
     # Unicorn test after this generated PE call returns.
     lea("rcx", "startup_info")
@@ -1723,7 +1769,7 @@ def build_crt_string_suite(output_path: pathlib.Path) -> None:
     emit(b"\x48\x89\xC1")
     at = emit(b"\x48\x8D\x15\x00\x00\x00\x00")
     rip_references.append((at, "message", 0))
-    message = b"Win64 CRT/query and duplicated-handle APIs passed.\r\n"
+    message = b"Win64 CRT/query/_strnicmp and duplicated-handle APIs passed.\r\n"
     emit(b"\x41\xB8" + struct.pack("<I", len(message)))
     emit(b"\x45\x31\xC9")
     emit(b"\x48\xC7\x44\x24\x20\x00\x00\x00\x00")
@@ -1747,18 +1793,19 @@ def build_crt_string_suite(output_path: pathlib.Path) -> None:
 
     modules = (
         ("KERNELBASE.dll",
-         ("ExitProcess", "GetStdHandle", "WriteFile"), 0x2060, 0x2110,
-         0x21C0),
+         ("ExitProcess", "GetStdHandle", "WriteFile"), 0x2060, 0x2120,
+         0x21E0),
         ("KERNEL32.dll",
          ("GetStartupInfoA", "GetCurrentProcess", "GetCurrentThread",
           "GetThreadPriority", "GetProcessAffinityMask", "GetLastError",
           "SetLastError", "CreateEventA", "SetEvent", "WaitForSingleObject",
           "CloseHandle", "GetHandleInformation", "DuplicateHandle"),
-         0x2080, 0x2130, 0x21D0),
-        ("MSVCRT.dll", ("memchr", "strncmp", "wcslen"), 0x20F0, 0x21A0,
-         0x21E0),
+         0x2080, 0x2140, 0x21F0),
+        ("MSVCRT.dll",
+         ("memchr", "strncmp", "_strnicmp", "wcslen"),
+         0x20F0, 0x21B0, 0x2200),
     )
-    name_cursor = 0x21F0
+    name_cursor = 0x2210
     name_rvas = {}
     for _, names, _, _, _ in modules:
         for name in names:
@@ -1781,6 +1828,14 @@ def build_crt_string_suite(output_path: pathlib.Path) -> None:
     append_data("high_right", b"\x7Fx\0")
     append_data("diff_left", b"abcd\0")
     append_data("diff_right", b"abce\0")
+    append_data("fold_left", b"HeLLo\0")
+    append_data("fold_right", b"hEllO\0")
+    append_data("nul_left", b"A\0X")
+    append_data("nul_right", b"a\0Y")
+    append_data("bound_left", b"ABCDx")
+    append_data("bound_right", b"abcdY")
+    append_data("punct_left", b"@\0")
+    append_data("punct_right", b"`\0")
     append_data("wide", struct.pack("<5H", 0x41, 0x03A9, 0xD83D, 0xDE00, 0),
                 2)
     append_data("message", message + b"\0")
@@ -1789,7 +1844,7 @@ def build_crt_string_suite(output_path: pathlib.Path) -> None:
     append_data("affinity_system", struct.pack("<Q", 0xBBBBBBBBBBBBBBBB), 8)
     append_data("handle_flags", struct.pack("<I", 0xFFFFFFFF), 4)
     append_data("duplicate_handle", struct.pack("<Q", 0xAAAAAAAAAAAAAAAA), 8)
-    if data_rvas["message"] + len(message) + 1 > 0x2600:
+    if extra_base_rva + len(extra_data) > 0x2600:
         raise SystemExit("STRTEST.EXE .idata exceeds 0x600")
 
     for insn, label, addend in rip_references:
@@ -1862,7 +1917,7 @@ def main() -> None:
                              "bounded Win64 critical-section subset")
     parser.add_argument("--crt-string-suite", action="store_true",
                         help="build a 4096-byte PE fixture exercising memchr, "
-                             "strncmp, wcslen, and KERNEL32 GetStartupInfoA")
+                             "strncmp, _strnicmp, wcslen, and GetStartupInfoA")
     args = parser.parse_args()
     if args.error_suite:
         build_error_suite(pathlib.Path(args.output))

@@ -426,7 +426,7 @@ int main(int argc, char** argv)
         "GetProcessAffinityMask", "GetLastError", "SetLastError",
         "CreateEventA", "SetEvent", "WaitForSingleObject", "CloseHandle",
         "GetHandleInformation", "DuplicateHandle",
-        "memchr", "strncmp", "wcslen"
+        "memchr", "strncmp", "_strnicmp", "wcslen"
     };
     const char* crt_string_modules[] = {
         "KERNELBASE.dll", "KERNEL32.dll", "MSVCRT.dll"

@@ -168,7 +168,7 @@ supported-export list below. It supports `ExitProcess`, `GetStdHandle`,
 `SetLastError`, `CloseHandle`, `AddAtomA`, `FindAtomA`, `GetAtomNameA`,
 `TlsAlloc`, `TlsGetValue`, `TlsSetValue`, and CRT primitives `memcpy`,
 `memmove`, `memset`, `memcmp`, `strlen`, `strcmp`, `strcpy`, `malloc`,
-`calloc`, `realloc`, `free`, `memchr`, `strncmp`, and `wcslen`.
+`calloc`, `realloc`, `free`, `memchr`, `strncmp`, `_strnicmp`, and `wcslen`.
 The bounded CRT `calloc(count, size)` stub rejects zero count/size and
 unsigned multiplication overflow before calling the existing per-process
 user-memory allocator; `malloc` and `calloc` record exact requested byte sizes
@@ -199,15 +199,24 @@ read either pointer when count is zero, and `wcslen` counts 16-bit Windows
 subject to the existing ring-3 process-fault path and cannot fault the kernel.
 This does not provide a complete CRT, exception handling, thread APIs, or the
 other imports/runtime dependencies required by `baap programming.exe`.
+`_strnicmp` is resolved only for the existing supported CRT module family. It
+folds ASCII `A`–`Z` to lowercase, compares all other bytes as unsigned, stops
+at NUL, and does not read either pointer when the byte count is zero.
+Locale- and code-page-sensitive behavior is unsupported. A bad pointer with a
+nonzero count follows the ring-3 fault path and cannot fault the kernel. This
+increment does not make `baap programming.exe` or general Windows applications
+runnable.
 The separate deterministic `STRTEST.EXE` fixture is exactly 4096 bytes and is
 wired into the launcher's final root slot. It exercises these generated PE
 stubs, including zero-count, first/last/no-match, unsigned-byte ordering,
-equal/differing strings, count-limited comparison, and UTF-16 code-unit length.
+equal/differing strings, count-limited comparison, UTF-16 code-unit length,
+and `_strnicmp` case folding, NUL termination, unsigned-byte ordering, and
+bound handling.
 Fixture generation, import binding, root listing, and reproducibility are
 host-tested and do not establish QEMU execution. On Linux, run
 `make BUILD=/tmp/heartos-sync-check run-uefi`, then at the HeartOS shell run
 `hrun STRTEST.EXE` and approve the Valve prompt. Confirm
-`Win64 CRT/query and duplicated-handle APIs passed.` and exit code
+`Win64 CRT/query/_strnicmp and duplicated-handle APIs passed.` and exit code
 zero; QEMU execution
 remains pending until both are observed.
 `GetStartupInfoA` is supported only as a KERNEL32 import. Its Win64
@@ -225,7 +234,7 @@ arbitrary Win32 file writes (the supported `WriteFile` path is console-only),
 and the target application's remaining requirements remain unsupported.
 For Linux/QEMU verification, run `make BUILD=/tmp/heartos-sync-check run-uefi`,
 then `hrun STRTEST.EXE` at the HeartOS shell and approve the Valve prompt.
-Confirm `Win64 CRT/query and duplicated-handle APIs passed.` and exit
+Confirm `Win64 CRT/query/_strnicmp and duplicated-handle APIs passed.` and exit
 code zero; QEMU
 execution remains pending until observed.
 `SetFilePointer` supports
@@ -417,7 +426,7 @@ their generated Win64 stubs. It checks zero handle flags for supported console,
 file, and synchronization handles, invalid handles and output pointers,
 same-object state and lifetime across duplicates, close behavior, handle-table
 exhaustion/reuse, and last-error results; it prints
-`Win64 CRT/query and duplicated-handle APIs passed.` Host and optional Unicorn
+`Win64 CRT/query/_strnicmp and duplicated-handle APIs passed.` Host and optional Unicorn
 tests do not establish QEMU execution. On Linux, run
 `make BUILD=/tmp/heartos-sync-check run-uefi`, then `hrun STRTEST.EXE` at the
 HeartOS shell and approve the Valve prompt. Confirm that line and exit code

@@ -212,7 +212,7 @@ def critical_section_fixture_import_contract(path: pathlib.Path):
 def crt_string_fixture_import_contract(path: pathlib.Path):
     image = path.read_bytes()
     if (len(image) != 4096 or
-            b"Win64 CRT/query and duplicated-handle APIs passed.\r\n"
+            b"Win64 CRT/query/_strnicmp and duplicated-handle APIs passed.\r\n"
             not in image):
         return False
     pe_off = struct.unpack_from("<I", image, 0x3C)[0]
@@ -254,7 +254,7 @@ def crt_string_fixture_import_contract(path: pathlib.Path):
         "GetProcessAffinityMask", "GetLastError", "SetLastError",
         "CreateEventA", "SetEvent", "WaitForSingleObject", "CloseHandle",
         "GetHandleInformation", "DuplicateHandle",
-        "memchr", "strncmp", "wcslen",
+        "memchr", "strncmp", "_strnicmp", "wcslen",
     } and call_targets == expected_targets)
 
 
