@@ -27,6 +27,7 @@ FIXTURE_SCRIPTS = (
     ("build_memory_api_pe64.py", "STRTEST.EXE", ("--crt-string-suite",)),
     ("build_memory_api_pe64.py", "DBCSTEST.EXE", ("--dbcs-suite",)),
     ("build_memory_api_pe64.py", "WIDETEST.EXE", ("--wide-char-suite",)),
+    ("build_memory_api_pe64.py", "MODULETEST.EXE", ("--module-test",)),
 )
 
 
@@ -56,6 +57,7 @@ def build_fixture_set(directory):
         "STRTEST.EXE": directory / "STRTEST.EXE",
         "DBCSTEST.EXE": directory / "DBCSTEST.EXE",
         "WIDETEST.EXE": directory / "WIDETEST.EXE",
+        "MODULETEST.EXE": directory / "MODULETEST.EXE",
     }
     for script, name, extra_args in FIXTURE_SCRIPTS:
         subprocess.run(
@@ -87,6 +89,7 @@ def build_fixture_set(directory):
             str(outputs["STRTEST.EXE"]),
             str(outputs["DBCSTEST.EXE"]),
             str(outputs["WIDETEST.EXE"]),
+            str(outputs["MODULETEST.EXE"]),
         ],
         cwd=ROOT,
         check=True,

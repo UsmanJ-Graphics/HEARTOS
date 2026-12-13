@@ -507,11 +507,18 @@ lookups remain unsupported because no stable ordinal table exists. Invalid
 guest pointers are copied through bounded validation rather than dereferenced
 in kernel context. The `GetModuleHandleW` and `GetProcAddress` stub offsets
 remain fixed and compile-time bounds ensure no neighboring stub or 4 KiB page
-overlap. The 80-test host/Unicorn suite and WinAPI compatibility host test
+overlap. The 81-test host/Unicorn suite and WinAPI compatibility host test
 passed, and the syscall and WinAPI objects compiled with the freestanding
 kernel flags. QEMU boot verification remains pending. This provides
 module-name compatibility only, not DLL loading or broad Windows application
 support.
+
+The matching 4096-byte `MODULETEST.EXE` fixture is now generated as part of
+the launcher disk and reproducibility check. Its Unicorn run checks NULL and
+named module lookup, success last-error preservation, supported-export
+resolution, and unknown-module/name/ordinal failures. The FAT32/PE host test
+checks that the fixture is listed, loaded, inspected, and bound to the
+existing stubs. These host checks pass; launching it in QEMU remains pending.
 
 ## Progress estimate
 

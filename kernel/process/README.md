@@ -191,6 +191,15 @@ set `ERROR_NOACCESS`; unknown module names set `ERROR_MOD_NOT_FOUND`.
 This lookup subset does not implement `LoadLibrary`, DLL loading, API-set
 module handles, or arbitrary exports, and does not make
 `baap programming.exe` or general Windows applications runnable.
+The deterministic `MODULETEST.EXE` fixture exercises the NULL/current-image
+form, a named `KERNEL32.dll` lookup, successful resolution of the already
+supported `GetTickCount64` stub with last-error preservation, and failures for
+an unknown module, export name, and ordinal. It is exactly 4096 bytes and is
+included in the reproducible AHCI launcher image. `tests/test_memtest_fixture.py`
+executes it with the real generated stubs under Unicorn; the disk host test
+checks VFS loading, PE inspection, and import binding. These host checks do
+not establish boot-level execution; run `hrun moduletest.exe` in QEMU and
+confirm its success message and zero exit code.
 The bounded CRT `calloc(count, size)` stub rejects zero count/size and
 unsigned multiplication overflow before calling the existing per-process
 user-memory allocator; `malloc` and `calloc` record exact requested byte sizes

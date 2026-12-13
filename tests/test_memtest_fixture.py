@@ -1080,6 +1080,15 @@ def _build_wide_char_fixture(workdir, name="WIDETEST.EXE"):
     return bytearray(out.read_bytes())
 
 
+def _build_module_fixture(workdir, name="MODULETEST.EXE"):
+    out = workdir / name
+    subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "build_memory_api_pe64.py"),
+         str(out), "--module-test"],
+        check=True, stdout=subprocess.DEVNULL)
+    return bytearray(out.read_bytes())
+
+
 def _expected_command_line(module_path, arguments):
     text = module_path
     if text.startswith("/"):
@@ -1172,6 +1181,7 @@ class Env:
             by_name[name] = name
         by_name["GetModuleHandleA"] = "GetModuleHandleA"
         by_name["GetModuleHandleW"] = "GetModuleHandleW"
+        by_name["GetProcAddress"] = "GetProcAddress"
         by_name["GetModuleFileNameA"] = "GetModuleFileNameA"
         by_name["GetModuleFileNameW"] = "GetModuleFileNameW"
         by_name["AddAtomA"] = "AddAtomA"
@@ -2789,6 +2799,22 @@ class MemtestAndStubTests(unittest.TestCase):
         numbers = [number for number, _ in e.k.syscalls]
         self.assertIn(SYS_MULTIBYTE_TO_WIDECHAR, numbers)
         self.assertIn(SYS_WIDECHAR_TO_MULTIBYTE, numbers)
+
+    def test_module_lookup_suite_pe_fixture_exercises_apis(self):
+        pe = _build_module_fixture(self.tmp)
+        self.assertEqual(len(pe), 4096)
+        imports = [name for _, name in _imports(pe)]
+        self.assertEqual(set(imports), {
+            "ExitProcess", "GetStdHandle", "WriteFile", "GetLastError",
+            "SetLastError", "GetModuleHandleW", "GetProcAddress",
+        })
+        e = self.env(pe)
+        self.assertEqual(e.run_program(), ("exit", 0), e.k.syscalls)
+        self.assertEqual(bytes(e.k.out),
+                         b"Win64 module lookup APIs passed.\r\n")
+        numbers = [number for number, _ in e.k.syscalls]
+        self.assertIn(76, numbers)  # GET_BUILTIN_MODULE_HANDLE
+        self.assertIn(77, numbers)  # GET_BUILTIN_PROC_ADDRESS
 
     def test_is_dbcs_lead_byte_ex_ranges_and_error_policy(self):
         e = self.env(_build_crt_string_fixture(self.tmp))

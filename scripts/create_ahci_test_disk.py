@@ -98,9 +98,9 @@ def make_long_name_entries(name: str, short_name: bytes):
 
 
 def main() -> None:
-    if len(sys.argv) not in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17):
+    if len(sys.argv) not in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18):
         raise SystemExit(
-            f"usage: {sys.argv[0]} OUTPUT.img [HELLO.ELF [PROBE.ELF [CAPABILITY.ELF [HELLO.EXE [MEMTEST.EXE [BADWRITE.ELF [BADPTR.ELF [LOWBASE.EXE [REALLOC.EXE [ATOMTEST.EXE [TLSTEST.EXE [CRITSECT.EXE [STRTEST.EXE [DBCSTEST.EXE [WIDETEST.EXE]]]]]]]]]]]]]]]]]"
+            f"usage: {sys.argv[0]} OUTPUT.img [HELLO.ELF [PROBE.ELF [CAPABILITY.ELF [HELLO.EXE [MEMTEST.EXE [BADWRITE.ELF [BADPTR.ELF [LOWBASE.EXE [REALLOC.EXE [ATOMTEST.EXE [TLSTEST.EXE [CRITSECT.EXE [STRTEST.EXE [DBCSTEST.EXE [WIDETEST.EXE [MODULETEST.EXE]]]]]]]]]]]]]]]]]]"
         )
 
     image_path = pathlib.Path(sys.argv[1])
@@ -118,7 +118,8 @@ def main() -> None:
     critical_section_pe = pathlib.Path(sys.argv[13]).read_bytes() if len(sys.argv) >= 14 else None
     crt_string_pe = pathlib.Path(sys.argv[14]).read_bytes() if len(sys.argv) >= 15 else None
     dbcs_pe = pathlib.Path(sys.argv[15]).read_bytes() if len(sys.argv) >= 16 else None
-    wide_pe = pathlib.Path(sys.argv[16]).read_bytes() if len(sys.argv) == 17 else None
+    wide_pe = pathlib.Path(sys.argv[16]).read_bytes() if len(sys.argv) >= 17 else None
+    module_pe = pathlib.Path(sys.argv[17]).read_bytes() if len(sys.argv) == 18 else None
     for name, elf in (("HELLO.ELF", hello_elf), ("PROBE.ELF", probe_elf),
                       ("CAPABILITY.ELF", capability_elf),
                       ("BADWRITE.ELF", badwrite_elf),
@@ -147,6 +148,8 @@ def main() -> None:
         raise SystemExit("DBCSTEST.EXE must fit within the 4096-byte VFS file limit")
     if wide_pe is not None and (not wide_pe or len(wide_pe) > 4096):
         raise SystemExit("WIDETEST.EXE must fit within the 4096-byte VFS file limit")
+    if module_pe is not None and (not module_pe or len(module_pe) > 4096):
+        raise SystemExit("MODULETEST.EXE must fit within the 4096-byte VFS file limit")
     hello_pe_cluster_count = (
         (len(hello_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE
         if hello_pe is not None else 0
@@ -206,7 +209,12 @@ def main() -> None:
         (len(wide_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE
         if wide_pe is not None else 0
     )
-    root_extra_cluster = wide_pe_first_cluster + wide_pe_cluster_count
+    module_pe_first_cluster = wide_pe_first_cluster + wide_pe_cluster_count
+    module_pe_cluster_count = (
+        (len(module_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE
+        if module_pe is not None else 0
+    )
+    root_extra_cluster = module_pe_first_cluster + module_pe_cluster_count
     image_path.parent.mkdir(parents=True, exist_ok=True)
 
     entries = bytearray(ENTRY_COUNT * ENTRY_SIZE)
@@ -276,7 +284,7 @@ def main() -> None:
     struct.pack_into("<I", fat, 1 * 4, 0x0FFFFFFF)
     struct.pack_into("<I", fat, 2 * 4,
                      root_extra_cluster
-                     if dbcs_pe is not None or wide_pe is not None
+                     if dbcs_pe is not None or wide_pe is not None or module_pe is not None
                      else 0x0FFFFFFF)
     struct.pack_into("<I", fat, 3 * 4, 4)
     struct.pack_into("<I", fat, 4 * 4, 0x0FFFFFFF)
@@ -358,7 +366,16 @@ def main() -> None:
             struct.pack_into(
                 "<I", fat, (wide_pe_first_cluster + index) * 4,
                 next_cluster)
-    if dbcs_pe is not None or wide_pe is not None:
+    if module_pe is not None:
+        for index in range(module_pe_cluster_count):
+            next_cluster = (
+                module_pe_first_cluster + index + 1
+                if index + 1 < module_pe_cluster_count else 0x0FFFFFFF
+            )
+            struct.pack_into("<I", fat,
+                             (module_pe_first_cluster + index) * 4,
+                             next_cluster)
+    if dbcs_pe is not None or wide_pe is not None or module_pe is not None:
         struct.pack_into("<I", fat, root_extra_cluster * 4, 0x0FFFFFFF)
 
     root_directory = bytearray(SECTOR_SIZE)
@@ -424,15 +441,29 @@ def main() -> None:
             len(crt_string_pe)
         )
     root_extra_directory = None
-    if dbcs_pe is not None or wide_pe is not None:
+    if dbcs_pe is not None or wide_pe is not None or module_pe is not None:
         root_extra_directory = bytearray(SECTOR_SIZE)
+        directory_slot = 0
         if dbcs_pe is not None:
-            root_extra_directory[0:32] = make_directory_entry(
+            root_extra_directory[directory_slot * 32:(directory_slot + 1) * 32] = make_directory_entry(
                 b"DBCSTESTEXE", 0x20, dbcs_pe_first_cluster, len(dbcs_pe)
             )
+            directory_slot += 1
         if wide_pe is not None:
-            root_extra_directory[32:64] = make_directory_entry(
+            root_extra_directory[directory_slot * 32:(directory_slot + 1) * 32] = make_directory_entry(
                 b"WIDETESTEXE", 0x20, wide_pe_first_cluster, len(wide_pe)
+            )
+            directory_slot += 1
+        if module_pe is not None:
+            alias = b"MODTEST EXE"
+            lfn_entries = make_long_name_entries("MODULETEST.EXE", alias)
+            for lfn_entry in lfn_entries:
+                start = directory_slot * 32
+                root_extra_directory[start:start + 32] = lfn_entry
+                directory_slot += 1
+            start = directory_slot * 32
+            root_extra_directory[start:start + 32] = make_directory_entry(
+                alias, 0x20, module_pe_first_cluster, len(module_pe)
             )
 
     docs_directory = bytearray(SECTOR_SIZE)
@@ -549,6 +580,10 @@ def main() -> None:
             image.seek((first_data_lba +
                         wide_pe_first_cluster - 2) * SECTOR_SIZE)
             image.write(wide_pe)
+        if module_pe is not None:
+            image.seek((first_data_lba +
+                        module_pe_first_cluster - 2) * SECTOR_SIZE)
+            image.write(module_pe)
         if root_extra_directory is not None:
             image.seek((first_data_lba + root_extra_cluster - 2) *
                        SECTOR_SIZE)
@@ -600,6 +635,8 @@ def main() -> None:
         suffix += " and DBCSTEST.EXE bounded Win64 DBCS query fixture"
     if wide_pe is not None:
         suffix += " and WIDETEST.EXE bounded Win64 codepage fixture"
+    if module_pe is not None:
+        suffix += " and MODULETEST.EXE bounded Win64 module lookup fixture"
     print(f"Created {image_path} with FAT32 read/write fixtures{suffix}.")
 
 

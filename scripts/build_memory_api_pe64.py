@@ -2313,6 +2313,207 @@ def build_wide_char_suite(output_path: pathlib.Path) -> None:
     print(f"Created {output_path} ({len(output)} bytes).")
 
 
+def build_module_test_suite(output_path: pathlib.Path) -> None:
+    """Build a PE fixture that exercises the bounded module lookup APIs."""
+    output = bytearray(0x1000)
+    pe = 0x80
+    optional = pe + 24
+    section_table = optional + 0xF0
+
+    output[:2] = b"MZ"
+    struct.pack_into("<I", output, 0x3C, pe)
+    struct.pack_into("<I", output, pe, 0x00004550)
+    struct.pack_into("<HHIIIHH", output, pe + 4,
+                     0x8664, 2, 0, 0, 0, 0xF0, 0x0022)
+    struct.pack_into("<H", output, optional, 0x20B)
+    output[optional + 2] = 14
+    struct.pack_into("<I", output, optional + 4, 0x800)
+    struct.pack_into("<I", output, optional + 16, 0x1000)
+    struct.pack_into("<I", output, optional + 20, 0x1000)
+    struct.pack_into("<Q", output, optional + 24, 0x140000000)
+    struct.pack_into("<II", output, optional + 32, 0x1000, 0x200)
+    struct.pack_into("<HH", output, optional + 40, 6, 0)
+    struct.pack_into("<HH", output, optional + 48, 6, 0)
+    struct.pack_into("<I", output, optional + 56, 0x3000)
+    struct.pack_into("<I", output, optional + 60, 0x200)
+    struct.pack_into("<H", output, optional + 68, 3)
+    struct.pack_into("<I", output, optional + 108, 16)
+    struct.pack_into("<II", output, optional + 112 + 8, 0x2000, 40)
+
+    def section(offset: int, name: bytes, virtual_size: int, rva: int,
+                raw_size: int, raw_offset: int, flags: int) -> None:
+        output[offset:offset + len(name)] = name
+        struct.pack_into("<IIII", output, offset + 8,
+                         virtual_size, rva, raw_size, raw_offset)
+        struct.pack_into("<I", output, offset + 36, flags)
+
+    section(section_table, b".text", 0x800, 0x1000, 0x800, 0x200,
+            0x60000020)
+    section(section_table + 40, b".idata", 0x600, 0x2000, 0x600, 0xA00,
+            0xC0000040)
+
+    imports = ("ExitProcess", "GetStdHandle", "WriteFile", "GetLastError",
+               "SetLastError", "GetModuleHandleW", "GetProcAddress")
+    code = bytearray()
+    iat_calls = {}
+    data_refs = []
+    failures = []
+
+    def emit(data: bytes) -> int:
+        at = len(code)
+        code.extend(data)
+        return at
+
+    def call_import(name: str) -> None:
+        at = emit(b"\xFF\x15\x00\x00\x00\x00")
+        iat_calls.setdefault(name, []).append(at)
+
+    def lea_data(reg_opcode: int, rva: int) -> None:
+        # lea rcx/r dx,[rip+disp32]; patch once final code length is known.
+        at = emit(b"\x48\x8D" + bytes((reg_opcode,)) + b"\x00\x00\x00\x00")
+        data_refs.append((at + 3, at + 7, rva))
+
+    def fail_if(condition_opcode: bytes) -> None:
+        failures.append(emit(condition_opcode + b"\x00\x00\x00\x00"))
+
+    # Windows x64 entry alignment plus the required 32-byte shadow area.
+    emit(b"\x48\x83\xEC\x38")
+
+    # GetModuleHandleW(NULL) must return the running image base.
+    emit(b"\x31\xC9")
+    call_import("GetModuleHandleW")
+    emit(b"\x48\x85\xC0")
+    fail_if(b"\x0F\x84")
+
+    # Successful calls must preserve the thread's last-error value.
+    emit(b"\xB9\x78\x56\x34\x12")
+    call_import("SetLastError")
+    lea_data(0x0D, 0x2200)  # rcx = UTF-16 KERNEL32.dll
+    call_import("GetModuleHandleW")
+    emit(b"\x48\x85\xC0")
+    fail_if(b"\x0F\x84")
+    emit(b"\x48\x89\xC3")  # preserve HMODULE in nonvolatile RBX
+    call_import("GetLastError")
+    emit(b"\x3D\x78\x56\x34\x12")
+    fail_if(b"\x0F\x85")
+
+    # Resolve a real existing KERNEL32 stub and recheck success preservation.
+    emit(b"\x48\x89\xD9")  # rcx = HMODULE
+    lea_data(0x15, 0x2220)  # rdx = "GetTickCount64"
+    call_import("GetProcAddress")
+    emit(b"\x48\x85\xC0")
+    fail_if(b"\x0F\x84")
+    call_import("GetLastError")
+    emit(b"\x3D\x78\x56\x34\x12")
+    fail_if(b"\x0F\x85")
+
+    # Unknown DLL must fail with ERROR_MOD_NOT_FOUND (126).
+    lea_data(0x0D, 0x2240)  # rcx = UTF-16 missing.dll
+    call_import("GetModuleHandleW")
+    emit(b"\x48\x85\xC0")
+    fail_if(b"\x0F\x85")
+    call_import("GetLastError")
+    emit(b"\x3D\x7E\x00\x00\x00")
+    fail_if(b"\x0F\x85")
+
+    # Unknown export and unsupported ordinal both report ERROR_PROC_NOT_FOUND.
+    emit(b"\xB9\x78\x56\x34\x12")
+    call_import("SetLastError")
+    emit(b"\x48\x89\xD9")
+    lea_data(0x15, 0x2260)  # rdx = "NoSuchExport"
+    call_import("GetProcAddress")
+    emit(b"\x48\x85\xC0")
+    fail_if(b"\x0F\x85")
+    call_import("GetLastError")
+    emit(b"\x3D\x7F\x00\x00\x00")
+    fail_if(b"\x0F\x85")
+    emit(b"\x48\x89\xD9")
+    emit(b"\xBA\x01\x00\x00\x00")  # MAKEINTRESOURCEA(1)
+    call_import("GetProcAddress")
+    emit(b"\x48\x85\xC0")
+    fail_if(b"\x0F\x85")
+    call_import("GetLastError")
+    emit(b"\x3D\x7F\x00\x00\x00")
+    fail_if(b"\x0F\x85")
+
+    success = emit(b"\xB9\xF5\xFF\xFF\xFF")  # GetStdHandle(-11)
+    call_import("GetStdHandle")
+    emit(b"\x48\x89\xC1")
+    lea_data(0x15, 0x2280)  # rdx = success message
+    message = b"Win64 module lookup APIs passed.\r\n"
+    emit(b"\x41\xB8" + struct.pack("<I", len(message)))
+    emit(b"\x4C\x8D\x4C\x24\x28")  # r9 = bytes-written local
+    emit(b"\x48\xC7\x44\x24\x20\x00\x00\x00\x00")
+    call_import("WriteFile")
+    emit(b"\x84\xC0")
+    fail_if(b"\x0F\x84")
+    emit(b"\x31\xC9")
+    call_import("ExitProcess")
+    emit(b"\x0F\x0B")
+
+    failure_target = len(code)
+    emit(b"\xB9\x01\x00\x00\x00")
+    call_import("ExitProcess")
+    emit(b"\x0F\x0B")
+
+    if len(code) > 0x800:
+        raise SystemExit(f"MODULETEST.EXE .text exceeds 0x800 ({len(code)})")
+    for branch in failures:
+        struct.pack_into("<i", code, branch + 2,
+                         failure_target - (branch + 6))
+    for displacement_offset, next_rva_offset, target_rva in data_refs:
+        struct.pack_into("<i", code, displacement_offset,
+                         target_rva - (0x1000 + next_rva_offset))
+
+    module_name = "KERNEL32.dll"
+    ilt_rva, iat_rva, module_rva = 0x2040, 0x2080, 0x20C0
+    name_cursor = 0x20E0
+    name_rvas = {}
+    for name in imports:
+        name_rvas[name] = name_cursor
+        name_cursor += 2 + len(name) + 1
+    if name_cursor > 0x2200:
+        raise SystemExit("MODULETEST.EXE import names overlap test strings")
+
+    for name, calls in iat_calls.items():
+        target = iat_rva + imports.index(name) * 8
+        for call in calls:
+            struct.pack_into("<i", code, call + 2,
+                             target - (0x1000 + call + 6))
+    output[0x200:0x200 + len(code)] = code
+
+    idata_file = 0xA00
+    struct.pack_into("<IIIII", output, idata_file,
+                     ilt_rva, 0, 0, module_rva, iat_rva)
+    module_bytes = module_name.encode("ascii") + b"\0"
+    module_file = idata_file + module_rva - 0x2000
+    output[module_file:module_file + len(module_bytes)] = module_bytes
+    for index, name in enumerate(imports):
+        name_rva = name_rvas[name]
+        struct.pack_into("<Q", output,
+                         idata_file + ilt_rva - 0x2000 + index * 8,
+                         name_rva)
+        struct.pack_into("<Q", output,
+                         idata_file + iat_rva - 0x2000 + index * 8,
+                         name_rva)
+        name_file = idata_file + name_rva - 0x2000
+        output[name_file:name_file + 2] = b"\0\0"
+        output[name_file + 2:name_file + 2 + len(name) + 1] = (
+            name.encode("ascii") + b"\0")
+    for rva, value in (
+            (0x2200, "KERNEL32.dll\0".encode("utf-16le")),
+            (0x2240, "missing.dll\0".encode("utf-16le")),
+            (0x2220, b"GetTickCount64\0"),
+            (0x2260, b"NoSuchExport\0"),
+            (0x2280, message)):
+        file_offset = idata_file + rva - 0x2000
+        output[file_offset:file_offset + len(value)] = value
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_bytes(output)
+    print(f"Created {output_path} ({len(output)} bytes).")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", metavar="OUTPUT.EXE")
@@ -2345,6 +2546,9 @@ def main() -> None:
     parser.add_argument("--dbcs-suite", action="store_true",
                         help="build a 4096-byte PE fixture exercising the "
                              "bounded IsDBCSLeadByteEx subset")
+    parser.add_argument("--module-test", action="store_true",
+                        help="build a 4096-byte PE fixture exercising the "
+                             "bounded GetModuleHandleW / GetProcAddress subset")
     parser.add_argument("--wide-char-suite", action="store_true",
                         help="build a 4096-byte PE fixture exercising the "
                              "bounded UTF-8 and CP1252 codepage subset")
@@ -2369,6 +2573,9 @@ def main() -> None:
         return
     if args.dbcs_suite:
         build_dbcs_suite(pathlib.Path(args.output))
+        return
+    if args.module_test:
+        build_module_test_suite(pathlib.Path(args.output))
         return
     if args.wide_char_suite:
         build_wide_char_suite(pathlib.Path(args.output))
