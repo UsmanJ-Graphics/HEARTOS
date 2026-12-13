@@ -433,6 +433,22 @@ zero-warning boot followed by `Win64 CRT/query/_strnicmp and duplicated-handle
 APIs passed.` and exit code zero. This verifies only this fixture's tested API
 subset, not general Windows application support.
 
+The latest Phase 17 increment adds only KERNEL32 `SetProcessAffinityMask`.
+Its ring-3 stub accepts the current-process pseudo-handle with mask `1`,
+preserves last-error on success, and maps invalid masks/handles to the
+corresponding errors. It performs no syscall or guest-memory access. This is
+single-CPU validation only; it does not schedule affinity or add SMP support.
+The updated `STRTEST.EXE` remains exactly 4096 bytes and checks the valid
+request and success last-error preservation. The 75-test Unicorn suite checks
+zero/unsupported masks, invalid handles, dirty upper argument bits, and
+failure last-error results; host import/stub tests, generated-disk binding,
+fixture reproducibility, and freestanding compilation also passed. The
+user-provided QEMU log shows a zero-error, zero-warning boot followed by
+`Win64 CRT/query/_strnicmp/affinity and duplicated-handle APIs passed.` and
+exit code zero. This verifies the fixture's bounded tested subset only; the
+target application's other imports and runtime requirements remain
+unsupported.
+
 ## Progress estimate
 
 - **Full HeartOS vision: about 28%.** This is a scope-weighted estimate, not a

@@ -423,8 +423,9 @@ int main(int argc, char** argv)
         "ExitProcess", "GetStdHandle", "WriteFile",
         "GetStartupInfoA", "GetCurrentProcess", "GetCurrentThread",
         "GetThreadPriority",
-        "GetProcessAffinityMask", "GetLastError", "SetLastError",
-        "CreateEventA", "SetEvent", "WaitForSingleObject", "CloseHandle",
+        "GetProcessAffinityMask", "SetProcessAffinityMask", "GetLastError",
+        "SetLastError", "CreateEventA", "SetEvent", "WaitForSingleObject",
+        "CloseHandle",
         "GetHandleInformation", "DuplicateHandle",
         "memchr", "strncmp", "_strnicmp", "wcslen"
     };
@@ -449,7 +450,7 @@ int main(int argc, char** argv)
         const Process::PE64::Import& import =
             crt_string_plan.imports[index];
         const size_t expected_module =
-            index < 3 ? 0 : (index < 16 ? 1 : 2);
+            index < 3 ? 0 : (index < 17 ? 1 : 2);
         uint64_t expected_address = 0;
         uint64_t bound_address = 0;
         memcpy(&bound_address, mapped_image + import.iat_rva,

@@ -823,6 +823,7 @@ class Env:
         by_name["GetCurrentThread"] = "GetCurrentThread"
         by_name["GetThreadPriority"] = "GetThreadPriority"
         by_name["GetProcessAffinityMask"] = "GetProcessAffinityMask"
+        by_name["SetProcessAffinityMask"] = "SetProcessAffinityMask"
         by_name["GetHandleInformation"] = "GetHandleInformation"
         by_name["DuplicateHandle"] = "DuplicateHandle"
         by_name["Sleep"] = "Sleep"
@@ -1843,13 +1844,20 @@ class MemtestAndStubTests(unittest.TestCase):
             rdx=out_qword, r8=out_qword + 8)[0], 1)
         self.assertEqual(struct.unpack("<QQ", bytes(
             e.uc.mem_read(out_qword, 16))), (1, 1))
+        affinity_last_error = 0xA1B2C3D4
+        e.call_stub("SetLastError", rcx=affinity_last_error)
+        self.assertEqual(e.call_stub(
+            "SetProcessAffinityMask", rcx=0xFFFFFFFFFFFFFFFF,
+            rdx=1)[0], 1)
+        self.assertEqual(self._last_error(e), affinity_last_error)
         e.call_stub("Sleep", rcx=1)
         self.assertEqual(e.call_stub("QueryPerformanceCounter", rcx=out_qword)[0], 1)
         self.assertEqual(e.call_stub("QueryPerformanceFrequency", rcx=out_qword)[0], 1)
         covered.update((
             "GetTickCount", "GetTickCount64", "GetCurrentProcessId",
             "GetCurrentProcess", "GetCurrentThreadId", "GetCurrentThread",
-            "GetThreadPriority", "GetProcessAffinityMask", "Sleep",
+            "GetThreadPriority", "GetProcessAffinityMask",
+            "SetProcessAffinityMask", "Sleep",
             "QueryPerformanceCounter", "QueryPerformanceFrequency",
         ))
 
@@ -2284,8 +2292,8 @@ class MemtestAndStubTests(unittest.TestCase):
         self.assertEqual(set(imports), {
             "ExitProcess", "GetStdHandle", "WriteFile",
             "GetStartupInfoA", "GetCurrentProcess", "GetCurrentThread",
-            "GetThreadPriority",
-            "GetProcessAffinityMask", "GetLastError", "SetLastError",
+            "GetThreadPriority", "GetProcessAffinityMask",
+            "SetProcessAffinityMask", "GetLastError", "SetLastError",
             "CreateEventA", "SetEvent", "WaitForSingleObject", "CloseHandle",
             "GetHandleInformation", "DuplicateHandle",
             "memchr", "strncmp", "_strnicmp", "wcslen",
@@ -2294,7 +2302,7 @@ class MemtestAndStubTests(unittest.TestCase):
         self.assertEqual(e.run_program(), ("exit", 0))
         self.assertEqual(
             bytes(e.k.out),
-            b"Win64 CRT/query/_strnicmp and duplicated-handle APIs passed.\r\n")
+            b"Win64 CRT/query/_strnicmp/affinity and duplicated-handle APIs passed.\r\n")
 
         marker = b"\xA5" * 104
         raw_offset = pe.find(marker, 0xA00)
@@ -2356,6 +2364,25 @@ class MemtestAndStubTests(unittest.TestCase):
             "GetProcessAffinityMask", rcx=0xFFFFFFFFFFFFFFFF,
             rdx=process_mask, r8=0)[0], 0)
         self.assertEqual(self._last_error(e), 87)
+
+    def test_set_process_affinity_mask_single_cpu_subset(self):
+        e = self.env(_build_crt_string_fixture(self.tmp))
+        e.call_stub("SetLastError", rcx=0xA1B2C3D4)
+        self.assertEqual(e.call_stub(
+            "SetProcessAffinityMask", rcx=0xFFFFFFFFFFFFFFFF,
+            rdx=1)[0], 1)
+        self.assertEqual(self._last_error(e), 0xA1B2C3D4)
+
+        for handle, mask, error in (
+                (0xFFFFFFFFFFFFFFFF, 0, 87),
+                (0xFFFFFFFFFFFFFFFF, 2, 87),
+                (0xFFFFFFFFFFFFFFFF, 0x100000001, 87),
+                (0, 1, 6),
+                (0x00000000FFFFFFFF, 1, 6)):
+            e.call_stub("SetLastError", rcx=0x12345678)
+            self.assertEqual(e.call_stub(
+                "SetProcessAffinityMask", rcx=handle, rdx=mask)[0], 0)
+            self.assertEqual(self._last_error(e), error)
 
     def test_affinity_bad_user_pointer_faults_only_in_guest(self):
         e = self.env(_build_crt_string_fixture(self.tmp))

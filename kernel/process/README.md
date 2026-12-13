@@ -164,7 +164,8 @@ supported-export list below. It supports `ExitProcess`, `GetStdHandle`,
 `GetTickCount64`, `GetTickCount`, `QueryPerformanceCounter`,
 `QueryPerformanceFrequency`, `GetFileType`, `GetCurrentProcessId`,
 `GetCurrentProcess`, `GetCurrentThreadId`, `GetCurrentThread`,
-`GetThreadPriority`, `GetProcessAffinityMask`, `Sleep`, `GetFileSize`,
+`GetThreadPriority`, `GetProcessAffinityMask`, `SetProcessAffinityMask`,
+`Sleep`, `GetFileSize`,
 `SetLastError`, `CloseHandle`, `AddAtomA`, `FindAtomA`, `GetAtomNameA`,
 `TlsAlloc`, `TlsGetValue`, `TlsSetValue`, and CRT primitives `memcpy`,
 `memmove`, `memset`, `memcmp`, `strlen`, `strcmp`, `strcpy`, `malloc`,
@@ -216,7 +217,7 @@ Fixture generation, import binding, root listing, and reproducibility are
 host-tested and do not establish QEMU execution. On Linux, run
 `make BUILD=/tmp/heartos-sync-check run-uefi`, then at the HeartOS shell run
 `hrun STRTEST.EXE` and approve the Valve prompt. Confirm
-`Win64 CRT/query/_strnicmp and duplicated-handle APIs passed.` and exit code
+`Win64 CRT/query/_strnicmp/affinity and duplicated-handle APIs passed.` and exit code
 zero; QEMU execution
 remains pending until both are observed.
 `GetStartupInfoA` is supported only as a KERNEL32 import. Its Win64
@@ -234,7 +235,7 @@ arbitrary Win32 file writes (the supported `WriteFile` path is console-only),
 and the target application's remaining requirements remain unsupported.
 For Linux/QEMU verification, run `make BUILD=/tmp/heartos-sync-check run-uefi`,
 then `hrun STRTEST.EXE` at the HeartOS shell and approve the Valve prompt.
-Confirm `Win64 CRT/query/_strnicmp and duplicated-handle APIs passed.` and exit
+Confirm `Win64 CRT/query/_strnicmp/affinity and duplicated-handle APIs passed.` and exit
 code zero; QEMU
 execution remains pending until observed.
 `SetFilePointer` supports
@@ -319,6 +320,15 @@ Successful calls preserve last-error. A non-null invalid output pointer follows
 the existing ring-3 user-fault path and cannot fault the kernel. AP startup,
 SMP, multi-CPU affinity, other process handles, and user-mode thread creation
 remain unsupported; these query APIs do not imply general thread support.
+`SetProcessAffinityMask` is resolved only from `KERNEL32.dll` and accepts only
+the current-process pseudo-handle with mask `1`, matching the single active
+CPU. Other masks fail with `ERROR_INVALID_PARAMETER` (`87`); unsupported
+process handles fail with `ERROR_INVALID_HANDLE` (`6`). Success preserves
+last-error. This validates the current single-CPU configuration only: it does
+not schedule CPU affinity or provide SMP support. The updated 4096-byte
+`STRTEST.EXE` calls the valid current-process/mask-1 case and checks
+last-error preservation. Unicorn tests cover zero and unsupported masks,
+invalid handles, dirty upper argument bits, and failure last-error values.
 `TlsAlloc`, `TlsGetValue`, and `TlsSetValue` provide 64 bounded indexes per
 untrusted process. Index allocation is process-private; values are stored in
 the current scheduler thread's TCB, start at zero for each new/reused thread,
@@ -426,7 +436,7 @@ their generated Win64 stubs. It checks zero handle flags for supported console,
 file, and synchronization handles, invalid handles and output pointers,
 same-object state and lifetime across duplicates, close behavior, handle-table
 exhaustion/reuse, and last-error results; it prints
-`Win64 CRT/query/_strnicmp and duplicated-handle APIs passed.` Host and optional Unicorn
+`Win64 CRT/query/_strnicmp/affinity and duplicated-handle APIs passed.` Host and optional Unicorn
 tests do not establish QEMU execution. On Linux, run
 `make BUILD=/tmp/heartos-sync-check run-uefi`, then `hrun STRTEST.EXE` at the
 HeartOS shell and approve the Valve prompt. Confirm that line and exit code

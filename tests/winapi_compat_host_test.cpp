@@ -116,6 +116,8 @@ int main()
         {"GetThreadPriority", Process::WinAPI::GET_THREAD_PRIORITY_OFFSET},
         {"GetProcessAffinityMask",
          Process::WinAPI::GET_PROCESS_AFFINITY_MASK_OFFSET},
+        {"SetProcessAffinityMask",
+         Process::WinAPI::SET_PROCESS_AFFINITY_MASK_OFFSET},
     };
     for (const ThreadQueryImport& entry : thread_query_imports)
     {
@@ -130,6 +132,26 @@ int main()
             return 1;
         }
     }
+    std::memset(import.name, 0, sizeof(import.name));
+    std::strcpy(import.name, "SetProcessAffinityMask");
+    for (const char* unsupported_module : {
+             "KERNELBASE.dll", "api-ms-win-core-processthreads-l1-1-0.dll",
+             "MSVCRT.dll"})
+    {
+        std::memset(module.name, 0, sizeof(module.name));
+        std::strcpy(module.name, unsupported_module);
+        if (Process::WinAPI::resolve_import(
+                module, import, 0x50000000, &address, &error) ||
+            error != Process::WinAPI::Error::UnsupportedImport)
+        {
+            std::fprintf(stderr,
+                "FAIL: reject SetProcessAffinityMask from %s\n",
+                unsupported_module);
+            return 1;
+        }
+    }
+    std::memset(module.name, 0, sizeof(module.name));
+    std::strcpy(module.name, "KERNEL32.dll");
     const struct HandleInformationImport
     {
         const char* name;
@@ -551,6 +573,8 @@ int main()
                 Process::WinAPI::GET_THREAD_PRIORITY_OFFSET;
             const uint32_t affinity =
                 Process::WinAPI::GET_PROCESS_AFFINITY_MASK_OFFSET;
+            const uint32_t set_affinity =
+                    Process::WinAPI::SET_PROCESS_AFFINITY_MASK_OFFSET;
             const uint32_t tail_err_ret0 =
                 Process::WinAPI::SET_LAST_ERROR_OFFSET + 10;
             if (page[current_thread] != 0x48 ||
@@ -577,6 +601,35 @@ int main()
                                     tail_err_ret0))
             {
                 std::fputs("FAIL: current-thread/priority/affinity stub ABI or branches\n",
+                           stderr);
+                return 1;
+            }
+            const uint8_t expected_set_affinity_prefix[] = {
+                0x48, 0x83, 0xF9, 0xFF, 0x75, 0x0A,
+                0x48, 0x83, 0xFA, 0x01, 0x75, 0x0C,
+                0x6A, 0x01, 0x58, 0xC3,
+                0x6A, 0xF7, 0x58
+            };
+            const uint8_t expected_set_affinity_invalid_parameter[] = {
+                0x6A, 0xEA, 0x58
+            };
+            if (std::memcmp(page + set_affinity, expected_set_affinity_prefix,
+                            sizeof(expected_set_affinity_prefix)) != 0 ||
+                page[set_affinity + 19] != 0xE9 ||
+                std::memcmp(page + set_affinity + 24,
+                            expected_set_affinity_invalid_parameter,
+                            sizeof(expected_set_affinity_invalid_parameter)) != 0 ||
+                page[set_affinity + 27] != 0xE9 ||
+                !check_rel8_target(page, set_affinity + 4, 0x75,
+                                   set_affinity + 16) ||
+                !check_rel8_target(page, set_affinity + 10, 0x75,
+                                   set_affinity + 24) ||
+                !check_rel32_target(page, set_affinity + 19, 5, 0xE9,
+                                    tail_err_ret0) ||
+                !check_rel32_target(page, set_affinity + 27, 5, 0xE9,
+                                    tail_err_ret0))
+            {
+                std::fputs("FAIL: SetProcessAffinityMask stub ABI or branches\n",
                            stderr);
                 return 1;
             }

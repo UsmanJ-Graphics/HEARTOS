@@ -1712,6 +1712,16 @@ def build_crt_string_suite(output_path: pathlib.Path) -> None:
     call_import("GetLastError")
     compare_eax(87, 27)
 
+    # SetProcessAffinityMask accepts only the current-process pseudo-handle
+    # with HeartOS's single active CPU bit, and preserves last-error on success.
+    emit(b"\xB9\x78\x56\x34\x12")
+    call_import("SetLastError")
+    emit(b"\x48\xC7\xC1\xFF\xFF\xFF\xFF\xBA\x01\x00\x00\x00")
+    call_import("SetProcessAffinityMask")
+    compare_eax(1, 48)
+    call_import("GetLastError")
+    compare_eax(0x12345678, 48)
+
     # GetHandleInformation reports only implemented flags. DuplicateHandle
     # creates a non-inheritable SAME_ACCESS alias whose state survives closing
     # the original handle.
@@ -1769,7 +1779,7 @@ def build_crt_string_suite(output_path: pathlib.Path) -> None:
     emit(b"\x48\x89\xC1")
     at = emit(b"\x48\x8D\x15\x00\x00\x00\x00")
     rip_references.append((at, "message", 0))
-    message = b"Win64 CRT/query/_strnicmp and duplicated-handle APIs passed.\r\n"
+    message = b"Win64 CRT/query/_strnicmp/affinity and duplicated-handle APIs passed.\r\n"
     emit(b"\x41\xB8" + struct.pack("<I", len(message)))
     emit(b"\x45\x31\xC9")
     emit(b"\x48\xC7\x44\x24\x20\x00\x00\x00\x00")
@@ -1780,11 +1790,16 @@ def build_crt_string_suite(output_path: pathlib.Path) -> None:
     call_import("ExitProcess")
     emit(b"\x0F\x0B")
 
+    failure_targets = {}
     for branch_at, code_value in failures:
-        failure_at = len(code)
-        emit(b"\xB9" + struct.pack("<I", code_value))
-        call_import("ExitProcess")
-        emit(b"\x0F\x0B")
+        if code_value not in failure_targets:
+            failure_at = len(code)
+            failure_targets[code_value] = failure_at
+            emit(b"\xB9" + struct.pack("<I", code_value))
+            call_import("ExitProcess")
+            emit(b"\x0F\x0B")
+    for branch_at, code_value in failures:
+        failure_at = failure_targets[code_value]
         struct.pack_into("<i", code, branch_at + 2,
                          failure_at - (branch_at + 6))
 
@@ -1797,13 +1812,14 @@ def build_crt_string_suite(output_path: pathlib.Path) -> None:
          0x21E0),
         ("KERNEL32.dll",
          ("GetStartupInfoA", "GetCurrentProcess", "GetCurrentThread",
-          "GetThreadPriority", "GetProcessAffinityMask", "GetLastError",
-          "SetLastError", "CreateEventA", "SetEvent", "WaitForSingleObject",
-          "CloseHandle", "GetHandleInformation", "DuplicateHandle"),
+          "GetThreadPriority", "GetProcessAffinityMask",
+          "SetProcessAffinityMask", "GetLastError", "SetLastError",
+          "CreateEventA", "SetEvent", "WaitForSingleObject", "CloseHandle",
+          "GetHandleInformation", "DuplicateHandle"),
          0x2080, 0x2140, 0x21F0),
         ("MSVCRT.dll",
          ("memchr", "strncmp", "_strnicmp", "wcslen"),
-         0x20F0, 0x21B0, 0x2200),
+         0x20F8, 0x21B8, 0x2200),
     )
     name_cursor = 0x2210
     name_rvas = {}

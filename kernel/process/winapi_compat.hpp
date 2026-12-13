@@ -37,6 +37,7 @@ namespace WinAPI
     constexpr uint32_t WAIT_FOR_MULTIPLE_OBJECTS_OFFSET = 0x410;
     constexpr uint32_t CREATE_MUTEX_A_OFFSET = 0xE20;
     constexpr uint32_t RELEASE_MUTEX_OFFSET = 0xE60;
+    constexpr uint32_t SET_PROCESS_AFFINITY_MASK_OFFSET = 0xE00;
     constexpr uint32_t SET_FILE_POINTER_EX_OFFSET = 0x7C0;
     constexpr uint32_t GET_FILE_SIZE_EX_OFFSET = 0x440;
     constexpr uint32_t GET_FILE_ATTRIBUTES_A_OFFSET = 0x480;

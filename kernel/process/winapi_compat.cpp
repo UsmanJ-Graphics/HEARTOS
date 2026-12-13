@@ -390,6 +390,17 @@ namespace WinAPI
         else if (equal_ascii_case_insensitive(import.name,
                                                "GetProcessAffinityMask"))
             offset = GET_PROCESS_AFFINITY_MASK_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name,
+                                               "SetProcessAffinityMask"))
+        {
+            if (!equal_ascii_case_insensitive(module.name, "KERNEL32.dll"))
+            {
+                if (error)
+                    *error = Error::UnsupportedImport;
+                return false;
+            }
+            offset = SET_PROCESS_AFFINITY_MASK_OFFSET;
+        }
         else if (equal_ascii_case_insensitive(import.name, "GetCurrentProcess"))
             offset = GET_CURRENT_PROCESS_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "SetEvent"))
@@ -1559,6 +1570,20 @@ namespace WinAPI
         };
         constexpr uint32_t GET_PROCESS_AFFINITY_MASK_INVALID_HANDLE_JMP = 37;
         constexpr uint32_t GET_PROCESS_AFFINITY_MASK_INVALID_PARAMETER_JMP = 45;
+        /* SetProcessAffinityMask validates only HeartOS's active CPU-0 mask. */
+        static const uint8_t set_process_affinity_mask[] = {
+            0x48, 0x83, 0xF9, 0xFF,                   // cmp rcx,-1
+            0x75, 0x0A,                               // jne .invalid_handle
+            0x48, 0x83, 0xFA, 0x01,                   // cmp rdx,1
+            0x75, 0x0C,                               // jne .invalid_parameter
+            0x6A, 0x01, 0x58, 0xC3,                   // TRUE; preserve last error
+            0x6A, 0xF7, 0x58,                         // .invalid_handle: -EBADF
+            0xE9, 0, 0, 0, 0,                        // jmp tail_err_ret0
+            0x6A, 0xEA, 0x58,                         // .invalid_parameter: -EINVAL
+            0xE9, 0, 0, 0, 0                         // jmp tail_err_ret0
+        };
+        constexpr uint32_t SET_PROCESS_AFFINITY_MASK_INVALID_HANDLE_JMP = 19;
+        constexpr uint32_t SET_PROCESS_AFFINITY_MASK_INVALID_PARAMETER_JMP = 27;
 
         /* GetCurrentProcess(): Windows' current-process pseudo-handle. */
         static const uint8_t get_current_process[] = {
@@ -1816,6 +1841,13 @@ namespace WinAPI
                       GET_CURRENT_PROCESS_OFFSET -
                           GET_PROCESS_AFFINITY_MASK_OFFSET,
                       "GetProcessAffinityMask stub overlap");
+        static_assert(sizeof(set_process_affinity_mask) <=
+                      CREATE_MUTEX_A_OFFSET -
+                          SET_PROCESS_AFFINITY_MASK_OFFSET,
+                      "SetProcessAffinityMask stub overlap");
+        static_assert(SET_PROCESS_AFFINITY_MASK_OFFSET +
+                          sizeof(set_process_affinity_mask) <= STUB_PAGE_SIZE,
+                      "SetProcessAffinityMask stub outside 4 KiB page");
         static_assert(GET_PROCESS_AFFINITY_MASK_OFFSET +
                           sizeof(get_process_affinity_mask) <= STUB_PAGE_SIZE,
                       "GetProcessAffinityMask stub outside 4 KiB page");
@@ -2066,6 +2098,9 @@ namespace WinAPI
         copy_code(page, GET_PROCESS_AFFINITY_MASK_OFFSET,
                   get_process_affinity_mask,
                   sizeof(get_process_affinity_mask));
+        copy_code(page, SET_PROCESS_AFFINITY_MASK_OFFSET,
+                  set_process_affinity_mask,
+                  sizeof(set_process_affinity_mask));
         copy_code(page, GET_CURRENT_PROCESS_OFFSET, get_current_process,
                   sizeof(get_current_process));
         copy_code(page, SET_EVENT_OFFSET, set_event, sizeof(set_event));
@@ -2251,6 +2286,14 @@ namespace WinAPI
             !patch_rel32_branch(
                 page, GET_PROCESS_AFFINITY_MASK_OFFSET +
                           GET_PROCESS_AFFINITY_MASK_INVALID_PARAMETER_JMP,
+                5, TAIL_ERR_RET0_OFFSET) ||
+            !patch_rel32_branch(
+                page, SET_PROCESS_AFFINITY_MASK_OFFSET +
+                          SET_PROCESS_AFFINITY_MASK_INVALID_HANDLE_JMP,
+                5, TAIL_ERR_RET0_OFFSET) ||
+            !patch_rel32_branch(
+                page, SET_PROCESS_AFFINITY_MASK_OFFSET +
+                          SET_PROCESS_AFFINITY_MASK_INVALID_PARAMETER_JMP,
                 5, TAIL_ERR_RET0_OFFSET) ||
             !patch_rel32_branch(page,
                                 CREATE_FILE_A_OFFSET +
