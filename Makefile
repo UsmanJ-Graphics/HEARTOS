@@ -110,7 +110,7 @@ $(BUILD)/segments.o: kernel/cpu/segments.cpp kernel/cpu/segments.hpp kernel/proc
 $(BUILD)/user_mode.o: kernel/cpu/user_mode.cpp kernel/cpu/user_mode.hpp kernel/cpu/segments.hpp kernel/core/logger.hpp kernel/interrupts/interrupts.hpp kernel/memory/physical.hpp kernel/memory/phys_access.hpp kernel/memory/virtual.hpp kernel/process/scheduler.hpp kernel/syscall/syscall.hpp kernel/heart/self_test_history.hpp kernel/heart/state_machine.hpp include/heartos_syscall.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/syscall.o: kernel/syscall/syscall.cpp kernel/syscall/syscall.hpp kernel/core/logger.hpp kernel/interrupts/interrupts.hpp kernel/memory/virtual.hpp kernel/memory/physical.hpp kernel/drivers/serial.hpp kernel/drivers/vga.hpp kernel/drivers/keyboard.hpp kernel/drivers/mouse.hpp kernel/process/scheduler.hpp kernel/process/process.hpp kernel/process/elf_loader.hpp kernel/process/pe_loader.hpp kernel/security/authorization.hpp kernel/security/valve_manager.hpp kernel/heart/state_machine.hpp kernel/heart/instincts.hpp kernel/telemetry/cpu_accounting.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp kernel/filesystem/fat32.hpp include/heartos_syscall.h include/heartos_keyboard.h include/heartos_mouse.h include/heartos_ipc.h include/heartos_telemetry.h include/heartos_heart.h | $(BUILD)
+$(BUILD)/syscall.o: kernel/syscall/syscall.cpp kernel/syscall/syscall.hpp kernel/core/logger.hpp kernel/interrupts/interrupts.hpp kernel/memory/virtual.hpp kernel/memory/physical.hpp kernel/drivers/serial.hpp kernel/drivers/vga.hpp kernel/drivers/keyboard.hpp kernel/drivers/mouse.hpp kernel/process/scheduler.hpp kernel/process/process.hpp kernel/process/winapi_codepage.hpp kernel/process/elf_loader.hpp kernel/process/pe_loader.hpp kernel/security/authorization.hpp kernel/security/valve_manager.hpp kernel/heart/state_machine.hpp kernel/heart/instincts.hpp kernel/telemetry/cpu_accounting.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp kernel/filesystem/fat32.hpp include/heartos_syscall.h include/heartos_keyboard.h include/heartos_mouse.h include/heartos_ipc.h include/heartos_telemetry.h include/heartos_heart.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/user_mode_entry.o: kernel/cpu/user_mode.asm | $(BUILD)
@@ -378,8 +378,11 @@ $(BUILD)/STRTEST.EXE: scripts/build_memory_api_pe64.py | $(BUILD)
 $(BUILD)/DBCSTEST.EXE: scripts/build_memory_api_pe64.py | $(BUILD)
 	$(PYTHON) $< $@ --dbcs-suite
 
-prepare-ahci-launcher-disk: $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF $(BUILD)/BADPTR.ELF $(BUILD)/LOWBASE.EXE $(BUILD)/REALLOC.EXE $(BUILD)/ATOMTEST.EXE $(BUILD)/TLSTEST.EXE $(BUILD)/CRITSECT.EXE $(BUILD)/STRTEST.EXE $(BUILD)/DBCSTEST.EXE | $(BUILD)
-	$(PYTHON) scripts/create_ahci_test_disk.py $(AHCI_LAUNCHER_DISK) $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF $(BUILD)/BADPTR.ELF $(BUILD)/LOWBASE.EXE $(BUILD)/REALLOC.EXE $(BUILD)/ATOMTEST.EXE $(BUILD)/TLSTEST.EXE $(BUILD)/CRITSECT.EXE $(BUILD)/STRTEST.EXE $(BUILD)/DBCSTEST.EXE
+$(BUILD)/WIDETEST.EXE: scripts/build_memory_api_pe64.py | $(BUILD)
+	$(PYTHON) $< $@ --wide-char-suite
+
+prepare-ahci-launcher-disk: $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF $(BUILD)/BADPTR.ELF $(BUILD)/LOWBASE.EXE $(BUILD)/REALLOC.EXE $(BUILD)/ATOMTEST.EXE $(BUILD)/TLSTEST.EXE $(BUILD)/CRITSECT.EXE $(BUILD)/STRTEST.EXE $(BUILD)/DBCSTEST.EXE $(BUILD)/WIDETEST.EXE | $(BUILD)
+	$(PYTHON) scripts/create_ahci_test_disk.py $(AHCI_LAUNCHER_DISK) $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF $(BUILD)/BADPTR.ELF $(BUILD)/LOWBASE.EXE $(BUILD)/REALLOC.EXE $(BUILD)/ATOMTEST.EXE $(BUILD)/TLSTEST.EXE $(BUILD)/CRITSECT.EXE $(BUILD)/STRTEST.EXE $(BUILD)/DBCSTEST.EXE $(BUILD)/WIDETEST.EXE
 
 $(BUILD)/fat32_path_host_test: tests/fat32_path_host_test.cpp kernel/filesystem/fat32.cpp kernel/filesystem/vfs.cpp kernel/filesystem/fat32.hpp kernel/filesystem/vfs.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \
@@ -417,7 +420,7 @@ $(BUILD)/pe_loader_host_test: tests/pe_loader_host_test.cpp kernel/process/pe_lo
 test-pe-loader: $(BUILD)/pe_loader_host_test
 	$(BUILD)/pe_loader_host_test
 
-$(BUILD)/winapi_compat_host_test: tests/winapi_compat_host_test.cpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/pe64.hpp | $(BUILD)
+$(BUILD)/winapi_compat_host_test: tests/winapi_compat_host_test.cpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/winapi_codepage.hpp kernel/process/pe64.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. $< kernel/process/winapi_compat.cpp -o $@
 
 test-winapi-compat: $(BUILD)/winapi_compat_host_test

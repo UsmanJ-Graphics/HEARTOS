@@ -478,6 +478,26 @@ QEMU integration. This does not make `baap programming.exe` or general Windows
 applications runnable; its remaining imports and runtime requirements are
 unsupported.
 
+The next Phase 17 increment adds bounded KERNEL32 `MultiByteToWideChar` and
+`WideCharToMultiByte` for `CP_UTF8` (65001) and `CP1252` (1252). It supports
+the documented strict-invalid-character flags, required-size queries,
+`-1` NUL-terminated lengths, CP1252 default-character/used-default reporting,
+and 4096-byte/unit input caps. UTF-8 decoding rejects overlong forms,
+surrogates, out-of-range values, truncated sequences, and bad continuations;
+surrogate pairs are combined on output. Unsupported code pages return
+`ERROR_INVALID_PARAMETER`, invalid flags return `ERROR_INVALID_FLAGS`,
+unreadable guest memory returns `ERROR_NOACCESS`, and insufficient buffers
+return `ERROR_INSUFFICIENT_BUFFER`. The 4096-byte `WIDETEST.EXE` fixture is
+wired into PE binding, the FAT32 root listing, disk generation, and fixture
+reproducibility. Host tests, the 78-test host/Unicorn suite, PE binding and
+disk tests, fixture reproducibility, and freestanding compilation passed.
+QEMU has not been run for this increment. On Linux, run
+`make BUILD=/tmp/heartos-sync-check run-uefi`, then `hrun WIDETEST.EXE` at the
+HeartOS shell, approve the Valve prompt, and verify
+`Win64 UTF-8 and CP1252 codepage subset passed.` with exit code zero before
+claiming QEMU integration. This is a narrow code-page slice, not general
+locale, DBCS conversion, or Windows application support.
+
 ## Progress estimate
 
 - **Full HeartOS vision: about 28%.** This is a scope-weighted estimate, not a

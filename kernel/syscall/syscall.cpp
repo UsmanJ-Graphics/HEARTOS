@@ -17,6 +17,7 @@
 #include "../telemetry/cpu_accounting.hpp"
 #include "../process/scheduler.hpp"
 #include "../process/process.hpp"
+#include "../process/winapi_codepage.hpp"
 #include "../process/elf_loader.hpp"
 #include "../process/pe_loader.hpp"
 #include "../security/authorization.hpp"
@@ -118,6 +119,53 @@ namespace
         GuardedFat32WriteGuard(const GuardedFat32WriteGuard&) = delete;
         GuardedFat32WriteGuard& operator=(const GuardedFat32WriteGuard&) = delete;
     };
+
+    Process::WinAPI::CodePage::Scratch winapi_codepage_scratch;
+    uint8_t winapi_codepage_lock = 0;
+
+    class WinAPICodePageGuard
+    {
+    public:
+        WinAPICodePageGuard()
+        {
+            while (__atomic_test_and_set(&winapi_codepage_lock,
+                                         __ATOMIC_ACQUIRE))
+            {
+                __asm__ __volatile__("pause");
+            }
+        }
+
+        ~WinAPICodePageGuard()
+        {
+            __atomic_clear(&winapi_codepage_lock, __ATOMIC_RELEASE);
+        }
+
+        WinAPICodePageGuard(const WinAPICodePageGuard&) = delete;
+        WinAPICodePageGuard& operator=(const WinAPICodePageGuard&) = delete;
+    };
+
+    bool winapi_codepage_read(void*, void* destination, uint64_t source,
+                              size_t length)
+    {
+        return Memory::Virtual::copy_from_user(destination, source, length);
+    }
+
+    bool winapi_codepage_write(void*, uint64_t destination,
+                               const void* source, size_t length)
+    {
+        return Memory::Virtual::copy_to_user(destination, source, length);
+    }
+
+    bool winapi_codepage_writable(void*, uint64_t destination, size_t length)
+    {
+        return Memory::Virtual::user_range_writable(destination, length);
+    }
+
+    Process::WinAPI::CodePage::GuestAccess winapi_codepage_access()
+    {
+        return {winapi_codepage_read, winapi_codepage_write,
+                winapi_codepage_writable, nullptr};
+    }
 
     volatile bool user_test_saw_ticks = false;
     volatile bool user_test_write_passed = false;
@@ -259,6 +307,9 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
     const uint64_t argument3 = interrupt_frame[-4]; /* saved RDX */
     const uint64_t argument4 = interrupt_frame[-2]; /* saved RBX */
     const uint64_t argument5 = interrupt_frame[-8]; /* saved R8 */
+    const uint64_t saved_rcx = interrupt_frame[-3];
+    const uint64_t saved_r9 = interrupt_frame[-9];
+    const uint64_t saved_r10 = interrupt_frame[-10];
 
     if (number == Syscall::GET_TICKS)
     {
@@ -290,6 +341,39 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
     {
         Scheduler::set_current_last_error(static_cast<uint32_t>(argument1));
         number = 0;
+        return 0;
+    }
+
+    if (number == Syscall::MULTIBYTE_TO_WIDECHAR)
+    {
+        WinAPICodePageGuard guard;
+        Process::WinAPI::CodePage::GuestAccess access = winapi_codepage_access();
+        const auto result = Process::WinAPI::CodePage::multi_byte_to_wide(
+            access, winapi_codepage_scratch,
+            static_cast<uint32_t>(saved_rcx),
+            static_cast<uint32_t>(argument3), argument5,
+            static_cast<int32_t>(static_cast<uint32_t>(saved_r9)), argument1,
+            static_cast<int32_t>(static_cast<uint32_t>(argument2)));
+        if (result.error != 0)
+            Scheduler::set_current_last_error(result.error);
+        number = result.count;
+        return 0;
+    }
+
+    if (number == Syscall::WIDECHAR_TO_MULTIBYTE)
+    {
+        WinAPICodePageGuard guard;
+        Process::WinAPI::CodePage::GuestAccess access = winapi_codepage_access();
+        const auto result = Process::WinAPI::CodePage::wide_to_multi_byte(
+            access, winapi_codepage_scratch,
+            static_cast<uint32_t>(saved_rcx),
+            static_cast<uint32_t>(argument3), argument5,
+            static_cast<int32_t>(static_cast<uint32_t>(saved_r9)), argument1,
+            static_cast<int32_t>(static_cast<uint32_t>(argument2)), argument4,
+            saved_r10);
+        if (result.error != 0)
+            Scheduler::set_current_last_error(result.error);
+        number = result.count;
         return 0;
     }
 

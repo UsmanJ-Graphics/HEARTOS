@@ -154,7 +154,9 @@ The current shim resolves its supported exports from `KERNEL32.dll`,
 `MSVCRT.dll`, `UCRTBASE.dll`, and `api-ms-win-crt-*` memory/string/heap
 primitives). This is module
 name compatibility only: every imported function must still be in the explicit
-supported-export list below. It supports `ExitProcess`, `GetStdHandle`,
+supported-export list below. `MultiByteToWideChar` and `WideCharToMultiByte`
+are intentionally restricted to `KERNEL32.dll` and do not resolve through
+`KERNELBASE.dll` or API-set names. It supports `ExitProcess`, `GetStdHandle`,
 `WriteFile`, `WriteConsoleA`, `GetStartupInfoA`, `GetLastError`,
 `VirtualAlloc`, `VirtualFree`,
 `GetProcessHeap`, `HeapAlloc`, `HeapFree`, `CreateFileA`, `ReadFile`,
@@ -166,6 +168,7 @@ supported-export list below. It supports `ExitProcess`, `GetStdHandle`,
 `GetCurrentProcess`, `GetCurrentThreadId`, `GetCurrentThread`,
 `GetThreadPriority`, `GetProcessAffinityMask`, `SetProcessAffinityMask`,
 `IsDBCSLeadByteEx`,
+`MultiByteToWideChar`, `WideCharToMultiByte`,
 `Sleep`, `GetFileSize`,
 `SetLastError`, `CloseHandle`, `AddAtomA`, `FindAtomA`, `GetAtomNameA`,
 `TlsAlloc`, `TlsGetValue`, `TlsSetValue`, and CRT primitives `memcpy`,
@@ -223,6 +226,35 @@ Unicorn checks do not establish QEMU execution. On Linux, run
 HeartOS shell and approve the Valve prompt. Confirm
 `Win64 DBCS lead-byte query subset passed.` and exit code zero; QEMU execution
 remains unverified until observed.
+`MultiByteToWideChar` and `WideCharToMultiByte` are resolved only as
+`KERNEL32.dll` exports. The bounded shim supports `CP_UTF8` (65001) and
+`CP1252` (1252); other code pages return `ERROR_INVALID_PARAMETER` (87).
+`MultiByteToWideChar` accepts flags `0` or `MB_ERR_INVALID_CHARS` (8) for
+UTF-8 and only `0` for CP1252. `WideCharToMultiByte` accepts `0` or
+`WC_ERR_INVALID_CHARS` (128) for UTF-8 and `0` or `WC_NO_BEST_FIT_CHARS`
+(1024) for CP1252; unsupported flags return `ERROR_INVALID_FLAGS` (1004).
+UTF-8 decoding rejects overlong forms, surrogates, values above `U+10FFFF`,
+truncated sequences, and bad continuations with
+`ERROR_NO_UNICODE_TRANSLATION` (1113) when the strict flag is set; otherwise
+each offending byte becomes `U+FFFD`. UTF-16 surrogate pairs are combined on
+output, and unpaired surrogates become `U+FFFD` unless
+`WC_ERR_INVALID_CHARS` is set. CP1252 maps the Windows `0x80-0x9F` table,
+including its five undefined bytes to their matching C1 controls.
+`WideCharToMultiByte` replaces unmappable CP1252 characters with
+`lpDefaultChar` or `?`, writes `*lpUsedDefaultChar` only after a successful
+conversion, and does not use best-fit mappings.
+`-1` lengths scan for a terminating NUL within 4096 input bytes/units; zero
+lengths, invalid pointers, and overlong explicit lengths return 87;
+unreadable guest memory returns `ERROR_NOACCESS` (998). A zero output capacity
+is a required-size query; an insufficient nonzero buffer returns zero and
+`ERROR_INSUFFICIENT_BUFFER` (122). Explicit input is capped at 4096 bytes or
+units, and successful calls preserve the previous last-error value. The
+deterministic 4096-byte `WIDETEST.EXE` fixture exercises UTF-8 and CP1252
+round-trips, query and insufficient-buffer paths, strict and non-strict
+invalid input, invalid flags/code pages, and used-default reporting. Host and
+optional Unicorn checks do not establish QEMU execution; on Linux run
+`make BUILD=/tmp/heartos-sync-check run-uefi`, then `hrun WIDETEST.EXE` and
+confirm `Win64 UTF-8 and CP1252 codepage subset passed.` and exit code zero.
 The separate deterministic `STRTEST.EXE` fixture is exactly 4096 bytes and is
 wired into the launcher's final root slot. It exercises these generated PE
 stubs, including zero-count, first/last/no-match, unsigned-byte ordering,

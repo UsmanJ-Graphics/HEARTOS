@@ -412,6 +412,28 @@ namespace WinAPI
             }
             offset = IS_DBCS_LEAD_BYTE_EX_OFFSET;
         }
+        else if (equal_ascii_case_insensitive(import.name,
+                                               "MultiByteToWideChar"))
+        {
+            if (!equal_ascii_case_insensitive(module.name, "KERNEL32.dll"))
+            {
+                if (error)
+                    *error = Error::UnsupportedImport;
+                return false;
+            }
+            offset = MULTIBYTE_TO_WIDECHAR_OFFSET;
+        }
+        else if (equal_ascii_case_insensitive(import.name,
+                                               "WideCharToMultiByte"))
+        {
+            if (!equal_ascii_case_insensitive(module.name, "KERNEL32.dll"))
+            {
+                if (error)
+                    *error = Error::UnsupportedImport;
+                return false;
+            }
+            offset = WIDECHAR_TO_MULTIBYTE_OFFSET;
+        }
         else if (equal_ascii_case_insensitive(import.name, "GetCurrentProcess"))
             offset = GET_CURRENT_PROCESS_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "SetEvent"))
@@ -448,7 +470,8 @@ namespace WinAPI
 
         const bool crt_export =
             ((offset >= CRT_MEMCPY_OFFSET && offset <= CRT_FREE_OFFSET) &&
-             offset != DUPLICATE_HANDLE_OFFSET) ||
+             offset != DUPLICATE_HANDLE_OFFSET &&
+             offset != WIDECHAR_TO_MULTIBYTE_OFFSET) ||
             offset == CRT_CALLOC_OFFSET ||
             offset == CRT_REALLOC_OFFSET ||
             offset == CRT_MEMCHR_OFFSET ||
@@ -1691,6 +1714,30 @@ namespace WinAPI
             0xC3
         };
 
+        static const uint8_t multi_byte_to_wide_char[] = {
+            0x57,                                     // push rdi
+            0x56,                                     // push rsi
+            0x48, 0x8B, 0x7C, 0x24, 0x38,             // mov rdi,[rsp+0x38]
+            0x48, 0x8B, 0x74, 0x24, 0x40,             // mov rsi,[rsp+0x40]
+            0xB8, 0x4A, 0x00, 0x00, 0x00,             // mov eax,74
+            0xCD, 0x80,                               // int 0x80
+            0x5E, 0x5F,                               // pop rsi; pop rdi
+            0xC3                                      // ret
+        };
+        static const uint8_t wide_char_to_multi_byte[] = {
+            0x57,                                     // push rdi
+            0x56,                                     // push rsi
+            0x53,                                     // push rbx
+            0x48, 0x8B, 0x7C, 0x24, 0x40,             // mov rdi,[rsp+0x40]
+            0x48, 0x8B, 0x74, 0x24, 0x48,             // mov rsi,[rsp+0x48]
+            0x48, 0x8B, 0x5C, 0x24, 0x50,             // mov rbx,[rsp+0x50]
+            0x4C, 0x8B, 0x54, 0x24, 0x58,             // mov r10,[rsp+0x58]
+            0xB8, 0x4B, 0x00, 0x00, 0x00,             // mov eax,75
+            0xCD, 0x80,                               // int 0x80
+            0x5B, 0x5E, 0x5F,                         // pop rbx; pop rsi; pop rdi
+            0xC3                                      // ret
+        };
+
         /* GetFileSize(handle, high): kernel returns low DWORD and safely
            writes the optional high DWORD, or an errno becomes INVALID_FILE_SIZE. */
         static const uint8_t get_file_size[] = {
@@ -1841,6 +1888,11 @@ namespace WinAPI
                       GET_LAST_ERROR_OFFSET - RETURN_TO_EXIT_OFFSET, "stub overlap");
         static_assert(sizeof(get_last_error) <=
                       WRITE_FILE_OFFSET - GET_LAST_ERROR_OFFSET, "stub overlap");
+        static_assert(GET_LAST_ERROR_OFFSET + sizeof(get_last_error) <=
+                      MULTIBYTE_TO_WIDECHAR_OFFSET, "stub overlap");
+        static_assert(sizeof(multi_byte_to_wide_char) <=
+                      WRITE_FILE_OFFSET - MULTIBYTE_TO_WIDECHAR_OFFSET,
+                      "stub overlap");
         static_assert(sizeof(write_console) <=
                       VIRTUAL_ALLOC_OFFSET - WRITE_FILE_OFFSET, "stub overlap");
         static_assert(sizeof(virtual_alloc) <=
@@ -2020,6 +2072,11 @@ namespace WinAPI
                       CRT_MEMCPY_OFFSET - SET_FILE_POINTER_EX_OFFSET,
                       "stub overlap");
         static_assert(sizeof(crt_memcpy) <= CRT_MEMMOVE_OFFSET - CRT_MEMCPY_OFFSET, "stub overlap");
+        static_assert(CRT_MEMCPY_OFFSET + sizeof(crt_memcpy) <=
+                      WIDECHAR_TO_MULTIBYTE_OFFSET, "stub overlap");
+        static_assert(sizeof(wide_char_to_multi_byte) <=
+                      CRT_MEMMOVE_OFFSET - WIDECHAR_TO_MULTIBYTE_OFFSET,
+                      "stub overlap");
         static_assert(sizeof(crt_memmove) <= CRT_MEMSET_OFFSET - CRT_MEMMOVE_OFFSET, "stub overlap");
         static_assert(sizeof(crt_memset) <= CRT_MEMCMP_OFFSET - CRT_MEMSET_OFFSET, "stub overlap");
         static_assert(sizeof(crt_memcmp) <= CRT_STRLEN_OFFSET - CRT_MEMCMP_OFFSET, "stub overlap");
@@ -2129,6 +2186,8 @@ namespace WinAPI
                   sizeof(write_console));
         copy_code(page, GET_LAST_ERROR_OFFSET, get_last_error,
                   sizeof(get_last_error));
+        copy_code(page, MULTIBYTE_TO_WIDECHAR_OFFSET, multi_byte_to_wide_char,
+                  sizeof(multi_byte_to_wide_char));
         copy_code(page, VIRTUAL_ALLOC_OFFSET, virtual_alloc,
                   sizeof(virtual_alloc));
         copy_code(page, VIRTUAL_FREE_OFFSET, virtual_free,
@@ -2243,6 +2302,8 @@ namespace WinAPI
         copy_code(page, RELEASE_SEMAPHORE_OFFSET, release_semaphore,
                   sizeof(release_semaphore));
         copy_code(page, CRT_MEMCPY_OFFSET, crt_memcpy, sizeof(crt_memcpy));
+        copy_code(page, WIDECHAR_TO_MULTIBYTE_OFFSET,
+                  wide_char_to_multi_byte, sizeof(wide_char_to_multi_byte));
         copy_code(page, CRT_MEMMOVE_OFFSET, crt_memmove, sizeof(crt_memmove));
         copy_code(page, CRT_MEMSET_OFFSET, crt_memset, sizeof(crt_memset));
         copy_code(page, CRT_MEMCMP_OFFSET, crt_memcmp, sizeof(crt_memcmp));

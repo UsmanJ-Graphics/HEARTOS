@@ -26,6 +26,7 @@ FIXTURE_SCRIPTS = (
      ("--critical-section-suite",)),
     ("build_memory_api_pe64.py", "STRTEST.EXE", ("--crt-string-suite",)),
     ("build_memory_api_pe64.py", "DBCSTEST.EXE", ("--dbcs-suite",)),
+    ("build_memory_api_pe64.py", "WIDETEST.EXE", ("--wide-char-suite",)),
 )
 
 
@@ -54,6 +55,7 @@ def build_fixture_set(directory):
         "CRITSECT.EXE": directory / "CRITSECT.EXE",
         "STRTEST.EXE": directory / "STRTEST.EXE",
         "DBCSTEST.EXE": directory / "DBCSTEST.EXE",
+        "WIDETEST.EXE": directory / "WIDETEST.EXE",
     }
     for script, name, extra_args in FIXTURE_SCRIPTS:
         subprocess.run(
@@ -84,6 +86,7 @@ def build_fixture_set(directory):
             str(outputs["CRITSECT.EXE"]),
             str(outputs["STRTEST.EXE"]),
             str(outputs["DBCSTEST.EXE"]),
+            str(outputs["WIDETEST.EXE"]),
         ],
         cwd=ROOT,
         check=True,
@@ -309,6 +312,53 @@ def dbcs_fixture_import_contract(path: pathlib.Path):
     } and call_targets == expected_targets)
 
 
+def wide_char_fixture_import_contract(path: pathlib.Path):
+    image = path.read_bytes()
+    if (len(image) != 4096 or
+            b"Win64 UTF-8 and CP1252 codepage subset passed.\r\n" not in image):
+        return False
+    pe_off = struct.unpack_from("<I", image, 0x3C)[0]
+    optional = pe_off + 24
+    import_rva = struct.unpack_from("<I", image, optional + 112 + 8)[0]
+    names = set()
+    expected_targets = set()
+    descriptor = 0
+    while True:
+        desc_off = 0xA00 + import_rva - 0x2000 + descriptor * 20
+        ilt, _, _, module_rva, iat = struct.unpack_from(
+            "<IIIII", image, desc_off)
+        if not any((ilt, module_rva, iat)):
+            break
+        module_off = 0xA00 + module_rva - 0x2000
+        if image[module_off:image.index(b"\0", module_off)] != b"KERNEL32.dll":
+            return False
+        index = 0
+        while True:
+            thunk = struct.unpack_from(
+                "<Q", image, 0xA00 + ilt - 0x2000 + index * 8)[0]
+            if not thunk:
+                break
+            name_off = 0xA00 + thunk - 0x2000 + 2
+            names.add(image[name_off:image.index(b"\0", name_off)].decode())
+            expected_targets.add(iat + index * 8)
+            index += 1
+        descriptor += 1
+    text = image[0x200:0xA00]
+    call_targets = set()
+    for offset in range(len(text) - 5):
+        if text[offset:offset + 2] != b"\xFF\x15":
+            continue
+        displacement = struct.unpack_from("<i", text, offset + 2)[0]
+        target = 0x1000 + offset + 6 + displacement
+        if target not in expected_targets:
+            return False
+        call_targets.add(target)
+    return (names == {
+        "ExitProcess", "GetStdHandle", "WriteFile", "MultiByteToWideChar",
+        "WideCharToMultiByte", "SetLastError", "GetLastError",
+    } and call_targets == expected_targets)
+
+
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="heartos-repro-") as temporary:
         root = pathlib.Path(temporary)
@@ -329,6 +379,9 @@ def main() -> int:
             return 1
         if not dbcs_fixture_import_contract(first["DBCSTEST.EXE"]):
             print("FAIL: DBCSTEST.EXE imports or calls are incomplete")
+            return 1
+        if not wide_char_fixture_import_contract(first["WIDETEST.EXE"]):
+            print("FAIL: WIDETEST.EXE imports or calls are incomplete")
             return 1
 
         for name in first:

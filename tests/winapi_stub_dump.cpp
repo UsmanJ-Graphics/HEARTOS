@@ -52,6 +52,7 @@ int main(int argc, char** argv)
         "\"InitializeCriticalSection\":%u,\"DeleteCriticalSection\":%u,"
         "\"EnterCriticalSection\":%u,\"LeaveCriticalSection\":%u,"
         "\"TryEnterCriticalSection\":%u,\"SetCriticalSectionSpinCount\":%u,"
+        "\"MultiByteToWideChar\":%u,\"WideCharToMultiByte\":%u,"
         "\"ReturnToExit\":%u,\"StubPageSize\":%u}\n",
         (unsigned)EXIT_PROCESS_OFFSET, (unsigned)GET_STD_HANDLE_OFFSET, (unsigned)WRITE_FILE_OFFSET,
         (unsigned)GET_LAST_ERROR_OFFSET, (unsigned)VIRTUAL_ALLOC_OFFSET, (unsigned)VIRTUAL_FREE_OFFSET,
@@ -118,6 +119,8 @@ int main(int argc, char** argv)
         (unsigned)LEAVE_CRITICAL_SECTION_OFFSET,
         (unsigned)TRY_ENTER_CRITICAL_SECTION_OFFSET,
         (unsigned)SET_CRITICAL_SECTION_SPIN_COUNT_OFFSET,
+        (unsigned)MULTIBYTE_TO_WIDECHAR_OFFSET,
+        (unsigned)WIDECHAR_TO_MULTIBYTE_OFFSET,
         (unsigned)RETURN_TO_EXIT_OFFSET, (unsigned)STUB_PAGE_SIZE);
     std::fclose(f); return 0;
 }

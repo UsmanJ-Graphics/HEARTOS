@@ -1,5 +1,7 @@
 #include "kernel/process/winapi_compat.hpp"
+#include "kernel/process/winapi_codepage.hpp"
 
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -61,8 +63,412 @@ namespace
     }
 }
 
+namespace
+{
+    struct MockMemory
+    {
+        static constexpr size_t SIZE = 65536;
+        uint8_t data[SIZE]{};
+        bool fail_read = false;
+        bool fail_write = false;
+        bool fail_writable = false;
+
+        static bool in_range(uint64_t address, size_t length)
+        {
+            return address <= SIZE && length <= SIZE - address;
+        }
+
+        static bool read(void* context, void* destination, uint64_t source,
+                         size_t length)
+        {
+            MockMemory* const memory = static_cast<MockMemory*>(context);
+            if (memory->fail_read || !in_range(source, length))
+                return false;
+            std::memcpy(destination, memory->data + source, length);
+            return true;
+        }
+
+        static bool write(void* context, uint64_t destination,
+                          const void* source, size_t length)
+        {
+            MockMemory* const memory = static_cast<MockMemory*>(context);
+            if (memory->fail_write || !in_range(destination, length))
+                return false;
+            std::memcpy(memory->data + destination, source, length);
+            return true;
+        }
+
+        static bool writable(void* context, uint64_t destination,
+                             size_t length)
+        {
+            MockMemory* const memory = static_cast<MockMemory*>(context);
+            return !memory->fail_writable && in_range(destination, length);
+        }
+
+        Process::WinAPI::CodePage::GuestAccess access()
+        {
+            return {read, write, writable, this};
+        }
+
+        void put(uint64_t address, const void* source, size_t length)
+        {
+            std::memcpy(data + address, source, length);
+        }
+
+        uint16_t unit(uint64_t address) const
+        {
+            uint16_t value = 0;
+            std::memcpy(&value, data + address, sizeof(value));
+            return value;
+        }
+    };
+
+    bool codepage_check(bool condition, const char* expression, int line)
+    {
+        if (condition)
+            return true;
+        std::fprintf(stderr, "FAIL: codepage %s (line %d)\n", expression,
+                     line);
+        return false;
+    }
+
+#define CODEPAGE_CHECK(expression) \
+    do { if (!codepage_check((expression), #expression, __LINE__)) return false; } while (0)
+
+    bool run_codepage_tests()
+    {
+        namespace CP = Process::WinAPI::CodePage;
+        MockMemory memory;
+        CP::Scratch scratch{};
+        CP::GuestAccess access = memory.access();
+
+        const uint8_t utf8[] = {0x41, 0xC3, 0xA9, 0xE2, 0x82, 0xAC,
+                                0xF0, 0x9F, 0x98, 0x80};
+        memory.put(0x1000, utf8, sizeof(utf8));
+        CP::CallResult result = CP::multi_byte_to_wide(
+            access, scratch, CP::CP_UTF8, 0, 0x1000,
+            static_cast<int32_t>(sizeof(utf8)), 0x2000, 8);
+        CODEPAGE_CHECK(result.error == 0 && result.count == 5);
+        CODEPAGE_CHECK(memory.unit(0x2000) == 0x0041);
+        CODEPAGE_CHECK(memory.unit(0x2002) == 0x00E9);
+        CODEPAGE_CHECK(memory.unit(0x2004) == 0x20AC);
+        CODEPAGE_CHECK(memory.unit(0x2006) == 0xD83D);
+        CODEPAGE_CHECK(memory.unit(0x2008) == 0xDE00);
+
+        result = CP::multi_byte_to_wide(
+            access, scratch, CP::CP_UTF8, 0, 0x1000,
+            static_cast<int32_t>(sizeof(utf8)), 0, 0);
+        CODEPAGE_CHECK(result.error == 0 && result.count == 5);
+
+        uint8_t terminated[sizeof(utf8) + 1]{};
+        std::memcpy(terminated, utf8, sizeof(utf8));
+        memory.put(0x1100, terminated, sizeof(terminated));
+        result = CP::multi_byte_to_wide(access, scratch, CP::CP_UTF8, 0,
+                                        0x1100, -1, 0x2100, 8);
+        CODEPAGE_CHECK(result.error == 0 && result.count == 6);
+        CODEPAGE_CHECK(memory.unit(0x210A) == 0);
+
+        const uint16_t sentinel = 0x5A5A;
+        memory.put(0x2200, &sentinel, sizeof(sentinel));
+        result = CP::multi_byte_to_wide(access, scratch, CP::CP_UTF8, 0,
+                                        0x1000, 10, 0x2200, 4);
+        CODEPAGE_CHECK(result.error == CP::ERROR_INSUFFICIENT_BUFFER &&
+                       result.count == 0);
+        CODEPAGE_CHECK(memory.unit(0x2200) == sentinel);
+
+        result = CP::multi_byte_to_wide(access, scratch, CP::CP_UTF8, 0,
+                                        0x1000, 10, 0x70000, 8);
+        CODEPAGE_CHECK(result.error == CP::ERROR_NOACCESS && result.count == 0);
+        result = CP::multi_byte_to_wide(access, scratch, CP::CP_UTF8, 0,
+                                        0, 10, 0x2200, 8);
+        CODEPAGE_CHECK(result.error == CP::ERROR_INVALID_PARAMETER);
+        result = CP::multi_byte_to_wide(access, scratch, CP::CP_UTF8, 0,
+                                        0x1000, 10, 0, 8);
+        CODEPAGE_CHECK(result.error == CP::ERROR_INVALID_PARAMETER);
+        result = CP::multi_byte_to_wide(access, scratch, CP::CP_UTF8, 0,
+                                        0x1000, 10, 0x2200, -1);
+        CODEPAGE_CHECK(result.error == CP::ERROR_INVALID_PARAMETER);
+        result = CP::multi_byte_to_wide(access, scratch, CP::CP_UTF8, 0,
+                                        0x1000, 0, 0x2200, 8);
+        CODEPAGE_CHECK(result.error == CP::ERROR_INVALID_PARAMETER);
+        result = CP::multi_byte_to_wide(access, scratch, CP::CP_UTF8, 0,
+                                        0x1000, -2, 0x2200, 8);
+        CODEPAGE_CHECK(result.error == CP::ERROR_INVALID_PARAMETER);
+        result = CP::multi_byte_to_wide(access, scratch, CP::CP_UTF8, 0,
+                                        0x1000, 4097, 0x2200, 8);
+        CODEPAGE_CHECK(result.error == CP::ERROR_INVALID_PARAMETER);
+        result = CP::multi_byte_to_wide(access, scratch, 932, 0, 0x1000, 10,
+                                        0x2200, 8);
+        CODEPAGE_CHECK(result.error == CP::ERROR_INVALID_PARAMETER);
+        result = CP::multi_byte_to_wide(access, scratch, CP::CP_UTF8, 0x10,
+                                        0x1000, 10, 0x2200, 8);
+        CODEPAGE_CHECK(result.error == CP::ERROR_INVALID_FLAGS);
+        result = CP::multi_byte_to_wide(access, scratch, CP::CP1252,
+                                        CP::MB_ERR_INVALID_CHARS, 0x1000, 10,
+                                        0x2200, 8);
+        CODEPAGE_CHECK(result.error == CP::ERROR_INVALID_FLAGS);
+
+        const uint8_t malformed[] = {0xC3, 0x28};
+        memory.put(0x3000, malformed, sizeof(malformed));
+        result = CP::multi_byte_to_wide(access, scratch, CP::CP_UTF8,
+                                        CP::MB_ERR_INVALID_CHARS, 0x3000, 2,
+                                        0x3100, 4);
+        CODEPAGE_CHECK(result.error == CP::ERROR_NO_UNICODE_TRANSLATION &&
+                       result.count == 0);
+        result = CP::multi_byte_to_wide(access, scratch, CP::CP_UTF8, 0,
+                                        0x3000, 2, 0x3100, 4);
+        CODEPAGE_CHECK(result.error == 0 && result.count == 2);
+        CODEPAGE_CHECK(memory.unit(0x3100) == 0xFFFD);
+        CODEPAGE_CHECK(memory.unit(0x3102) == 0x0028);
+
+        const uint8_t overlong[] = {0xC0, 0xAF};
+        memory.put(0x3200, overlong, sizeof(overlong));
+        result = CP::multi_byte_to_wide(access, scratch, CP::CP_UTF8,
+                                        CP::MB_ERR_INVALID_CHARS, 0x3200, 2,
+                                        0x3300, 4);
+        CODEPAGE_CHECK(result.error == CP::ERROR_NO_UNICODE_TRANSLATION);
+        result = CP::multi_byte_to_wide(access, scratch, CP::CP_UTF8, 0,
+                                        0x3200, 2, 0x3300, 4);
+        CODEPAGE_CHECK(result.error == 0 && result.count == 2);
+
+        const uint8_t surrogate[] = {0xED, 0xA0, 0x80};
+        memory.put(0x3400, surrogate, sizeof(surrogate));
+        result = CP::multi_byte_to_wide(access, scratch, CP::CP_UTF8,
+                                        CP::MB_ERR_INVALID_CHARS, 0x3400, 3,
+                                        0x3500, 4);
+        CODEPAGE_CHECK(result.error == CP::ERROR_NO_UNICODE_TRANSLATION);
+
+        const uint8_t too_high[] = {0xF4, 0x90, 0x80, 0x80};
+        memory.put(0x3600, too_high, sizeof(too_high));
+        result = CP::multi_byte_to_wide(access, scratch, CP::CP_UTF8,
+                                        CP::MB_ERR_INVALID_CHARS, 0x3600, 4,
+                                        0x3700, 4);
+        CODEPAGE_CHECK(result.error == CP::ERROR_NO_UNICODE_TRANSLATION);
+
+        const uint8_t truncated[] = {0xE2, 0x82};
+        memory.put(0x3800, truncated, sizeof(truncated));
+        result = CP::multi_byte_to_wide(access, scratch, CP::CP_UTF8,
+                                        CP::MB_ERR_INVALID_CHARS, 0x3800, 2,
+                                        0x3900, 4);
+        CODEPAGE_CHECK(result.error == CP::ERROR_NO_UNICODE_TRANSLATION);
+        result = CP::multi_byte_to_wide(access, scratch, CP::CP_UTF8, 0,
+                                        0x3800, 2, 0x3900, 4);
+        CODEPAGE_CHECK(result.error == 0 && result.count == 2);
+
+        const uint8_t max_code_point[] = {0xF4, 0x8F, 0xBF, 0xBF};
+        memory.put(0x3A00, max_code_point, sizeof(max_code_point));
+        result = CP::multi_byte_to_wide(access, scratch, CP::CP_UTF8, 0,
+                                        0x3A00, 4, 0x3B00, 4);
+        CODEPAGE_CHECK(result.error == 0 && result.count == 2);
+        CODEPAGE_CHECK(memory.unit(0x3B00) == 0xDBFF);
+        CODEPAGE_CHECK(memory.unit(0x3B02) == 0xDFFF);
+
+        const uint8_t lowest_supplementary[] = {0xF0, 0x90, 0x80, 0x80};
+        memory.put(0x3C00, lowest_supplementary,
+                   sizeof(lowest_supplementary));
+        result = CP::multi_byte_to_wide(access, scratch, CP::CP_UTF8, 0,
+                                        0x3C00, 4, 0x3D00, 4);
+        CODEPAGE_CHECK(result.error == 0 && result.count == 2);
+        CODEPAGE_CHECK(memory.unit(0x3D00) == 0xD800);
+        CODEPAGE_CHECK(memory.unit(0x3D02) == 0xDC00);
+
+        const uint16_t wide_utf8[] = {0x0041, 0x00E9, 0x20AC, 0xD83D, 0xDE00};
+        memory.put(0x4000, wide_utf8, sizeof(wide_utf8));
+        result = CP::wide_to_multi_byte(access, scratch, CP::CP_UTF8, 0,
+                                        0x4000, 5, 0x4100, 16, 0, 0);
+        CODEPAGE_CHECK(result.error == 0 && result.count == 10);
+        CODEPAGE_CHECK(std::memcmp(memory.data + 0x4100, utf8,
+                                   sizeof(utf8)) == 0);
+        result = CP::wide_to_multi_byte(access, scratch, CP::CP_UTF8, 0,
+                                        0x4000, 5, 0, 0, 0, 0);
+        CODEPAGE_CHECK(result.error == 0 && result.count == 10);
+        result = CP::wide_to_multi_byte(access, scratch, CP::CP_UTF8, 0,
+                                        0x4000, 5, 0x4100, 9, 0, 0);
+        CODEPAGE_CHECK(result.error == CP::ERROR_INSUFFICIENT_BUFFER &&
+                       result.count == 0);
+
+        uint16_t wide_terminated[6]{};
+        std::memcpy(wide_terminated, wide_utf8, sizeof(wide_utf8));
+        memory.put(0x4200, wide_terminated, sizeof(wide_terminated));
+        result = CP::wide_to_multi_byte(access, scratch, CP::CP_UTF8, 0,
+                                        0x4200, -1, 0x4300, 16, 0, 0);
+        CODEPAGE_CHECK(result.error == 0 && result.count == 11);
+        CODEPAGE_CHECK(memory.data[0x4300 + 10] == 0);
+
+        const uint16_t unpaired_high[] = {0xD800};
+        memory.put(0x4400, unpaired_high, sizeof(unpaired_high));
+        result = CP::wide_to_multi_byte(access, scratch, CP::CP_UTF8,
+                                        CP::WC_ERR_INVALID_CHARS, 0x4400, 1,
+                                        0x4500, 8, 0, 0);
+        CODEPAGE_CHECK(result.error == CP::ERROR_NO_UNICODE_TRANSLATION);
+        result = CP::wide_to_multi_byte(access, scratch, CP::CP_UTF8, 0,
+                                        0x4400, 1, 0x4500, 8, 0, 0);
+        CODEPAGE_CHECK(result.error == 0 && result.count == 3);
+        CODEPAGE_CHECK(memory.data[0x4500] == 0xEF &&
+                       memory.data[0x4501] == 0xBF &&
+                       memory.data[0x4502] == 0xBD);
+
+        const uint16_t unpaired_low[] = {0xDC00};
+        memory.put(0x4600, unpaired_low, sizeof(unpaired_low));
+        result = CP::wide_to_multi_byte(access, scratch, CP::CP_UTF8,
+                                        CP::WC_ERR_INVALID_CHARS, 0x4600, 1,
+                                        0x4700, 8, 0, 0);
+        CODEPAGE_CHECK(result.error == CP::ERROR_NO_UNICODE_TRANSLATION);
+
+        const uint16_t high_then_ascii[] = {0xD800, 0x0041};
+        memory.put(0x4800, high_then_ascii, sizeof(high_then_ascii));
+        result = CP::wide_to_multi_byte(access, scratch, CP::CP_UTF8,
+                                        CP::WC_ERR_INVALID_CHARS, 0x4800, 2,
+                                        0x4900, 8, 0, 0);
+        CODEPAGE_CHECK(result.error == CP::ERROR_NO_UNICODE_TRANSLATION);
+        result = CP::wide_to_multi_byte(access, scratch, CP::CP_UTF8, 0,
+                                        0x4800, 2, 0x4900, 8, 0, 0);
+        CODEPAGE_CHECK(result.error == 0 && result.count == 4);
+        CODEPAGE_CHECK(memory.data[0x4903] == 0x41);
+
+        result = CP::wide_to_multi_byte(access, scratch, CP::CP_UTF8,
+                                        CP::WC_NO_BEST_FIT_CHARS, 0x4000, 5,
+                                        0x4100, 16, 0, 0);
+        CODEPAGE_CHECK(result.error == CP::ERROR_INVALID_FLAGS);
+        result = CP::wide_to_multi_byte(access, scratch, CP::CP1252,
+                                        CP::WC_ERR_INVALID_CHARS, 0x4000, 5,
+                                        0x4100, 16, 0, 0);
+        CODEPAGE_CHECK(result.error == CP::ERROR_INVALID_FLAGS);
+        result = CP::wide_to_multi_byte(access, scratch, 932, 0, 0x4000, 5,
+                                        0x4100, 16, 0, 0);
+        CODEPAGE_CHECK(result.error == CP::ERROR_INVALID_PARAMETER);
+        result = CP::wide_to_multi_byte(access, scratch, CP::CP_UTF8, 0,
+                                        0, 5, 0x4100, 16, 0, 0);
+        CODEPAGE_CHECK(result.error == CP::ERROR_INVALID_PARAMETER);
+        result = CP::wide_to_multi_byte(access, scratch, CP::CP_UTF8, 0,
+                                        0x4000, 0, 0x4100, 16, 0, 0);
+        CODEPAGE_CHECK(result.error == CP::ERROR_INVALID_PARAMETER);
+        result = CP::wide_to_multi_byte(access, scratch, CP::CP_UTF8, 0,
+                                        0x4000, 5, 0, 16, 0, 0);
+        CODEPAGE_CHECK(result.error == CP::ERROR_INVALID_PARAMETER);
+        result = CP::wide_to_multi_byte(access, scratch, CP::CP_UTF8, 0,
+                                        0x4000, 5, 0x4100, -1, 0, 0);
+        CODEPAGE_CHECK(result.error == CP::ERROR_INVALID_PARAMETER);
+        result = CP::wide_to_multi_byte(access, scratch, CP::CP_UTF8, 0,
+                                        0x70000, 5, 0x4100, 16, 0, 0);
+        CODEPAGE_CHECK(result.error == CP::ERROR_NOACCESS);
+        result = CP::wide_to_multi_byte(access, scratch, CP::CP_UTF8, 0,
+                                        0x4000, 5, 0x70000, 16, 0, 0);
+        CODEPAGE_CHECK(result.error == CP::ERROR_NOACCESS);
+        result = CP::wide_to_multi_byte(access, scratch, CP::CP_UTF8, 0,
+                                        0x4000, 5, 0x4100, 16, 0, 0x70000);
+        CODEPAGE_CHECK(result.error == CP::ERROR_NOACCESS);
+
+        memory.fail_writable = true;
+        result = CP::wide_to_multi_byte(access, scratch, CP::CP_UTF8, 0,
+                                        0x4000, 5, 0x4100, 16, 0, 0);
+        CODEPAGE_CHECK(result.error == CP::ERROR_NOACCESS);
+        memory.fail_writable = false;
+        memory.fail_write = true;
+        result = CP::wide_to_multi_byte(access, scratch, CP::CP_UTF8, 0,
+                                        0x4000, 5, 0x4100, 16, 0, 0);
+        CODEPAGE_CHECK(result.error == CP::ERROR_NOACCESS);
+        memory.fail_write = false;
+        memory.fail_read = true;
+        result = CP::wide_to_multi_byte(access, scratch, CP::CP_UTF8, 0,
+                                        0x4000, 5, 0x4100, 16, 0, 0);
+        CODEPAGE_CHECK(result.error == CP::ERROR_NOACCESS);
+        memory.fail_read = false;
+
+        const uint8_t cp1252_high_bytes[] = {0x80, 0x81, 0x8D, 0x8F, 0x90,
+                                             0x9D, 0xA0, 0xFF};
+        memory.put(0x5000, cp1252_high_bytes, sizeof(cp1252_high_bytes));
+        result = CP::multi_byte_to_wide(access, scratch, CP::CP1252, 0,
+                                        0x5000, 8, 0x5100, 8);
+        CODEPAGE_CHECK(result.error == 0 && result.count == 8);
+        const uint16_t cp1252_expected[] = {0x20AC, 0x0081, 0x008D, 0x008F,
+                                            0x0090, 0x009D, 0x00A0, 0x00FF};
+        for (size_t index = 0; index < 8; ++index)
+            CODEPAGE_CHECK(memory.unit(0x5100 + index * 2) ==
+                           cp1252_expected[index]);
+
+        const uint16_t cp1252_wide[] = {0x20AC, 0x0081, 0x00E9, 0x0100};
+        memory.put(0x5200, cp1252_wide, sizeof(cp1252_wide));
+        uint32_t used = 0xFFFFFFFFu;
+        result = CP::wide_to_multi_byte(access, scratch, CP::CP1252, 0,
+                                        0x5200, 4, 0x5300, 8, 0, 0x5400);
+        CODEPAGE_CHECK(result.error == 0 && result.count == 4);
+        CODEPAGE_CHECK(memory.data[0x5300] == 0x80);
+        CODEPAGE_CHECK(memory.data[0x5301] == 0x81);
+        CODEPAGE_CHECK(memory.data[0x5302] == 0xE9);
+        CODEPAGE_CHECK(memory.data[0x5303] == 0x3F);
+        std::memcpy(&used, memory.data + 0x5400, sizeof(used));
+        CODEPAGE_CHECK(used == 1);
+
+        const uint8_t custom_default = 0x5F;
+        memory.put(0x5500, &custom_default, sizeof(custom_default));
+        result = CP::wide_to_multi_byte(access, scratch, CP::CP1252, 0,
+                                        0x5200, 4, 0x5300, 8, 0x5500, 0x5400);
+        CODEPAGE_CHECK(result.error == 0 && memory.data[0x5303] == 0x5F);
+
+        result = CP::wide_to_multi_byte(access, scratch, CP::CP1252, 0,
+                                        0x5200, 4, 0, 0, 0, 0x5400);
+        CODEPAGE_CHECK(result.error == 0 && result.count == 4);
+        std::memcpy(&used, memory.data + 0x5400, sizeof(used));
+        CODEPAGE_CHECK(used == 1);
+
+        const uint16_t cp1252_supplementary[] = {0xD83D, 0xDE00};
+        memory.put(0x5600, cp1252_supplementary,
+                   sizeof(cp1252_supplementary));
+        used = 0;
+        result = CP::wide_to_multi_byte(access, scratch, CP::CP1252, 0,
+                                        0x5600, 2, 0x5700, 4, 0, 0x5800);
+        CODEPAGE_CHECK(result.error == 0 && result.count == 1);
+        CODEPAGE_CHECK(memory.data[0x5700] == 0x3F);
+        std::memcpy(&used, memory.data + 0x5800, sizeof(used));
+        CODEPAGE_CHECK(used == 1);
+        result = CP::wide_to_multi_byte(access, scratch, CP::CP1252, 0,
+                                        0x5600, 2, 0x5700, 4, 0, 0x5800);
+        std::memcpy(&used, memory.data + 0x5800, sizeof(used));
+        CODEPAGE_CHECK(result.count == 1 && used == 1);
+        result = CP::wide_to_multi_byte(access, scratch, CP::CP1252,
+                                        CP::WC_NO_BEST_FIT_CHARS, 0x5600, 2,
+                                        0x5700, 4, 0, 0x5800);
+        CODEPAGE_CHECK(result.error == 0 && result.count == 1);
+
+        for (uint16_t value = 0; value <= 0xFF; ++value)
+        {
+            const uint8_t byte = static_cast<uint8_t>(value);
+            memory.put(0x6000, &byte, sizeof(byte));
+            result = CP::multi_byte_to_wide(access, scratch, CP::CP1252, 0,
+                                            0x6000, 1, 0x6100, 1);
+            CODEPAGE_CHECK(result.error == 0 && result.count == 1);
+            used = 0xFFFFFFFFu;
+            result = CP::wide_to_multi_byte(access, scratch, CP::CP1252, 0,
+                                            0x6100, 1, 0x6200, 1, 0, 0x6300);
+            CODEPAGE_CHECK(result.error == 0 && result.count == 1);
+            CODEPAGE_CHECK(memory.data[0x6200] == byte);
+            std::memcpy(&used, memory.data + 0x6300, sizeof(used));
+            CODEPAGE_CHECK(used == 0);
+        }
+
+        uint8_t ascii_limit[4096];
+        std::memset(ascii_limit, 'A', sizeof(ascii_limit));
+        memory.put(0x6400, ascii_limit, sizeof(ascii_limit));
+        result = CP::multi_byte_to_wide(access, scratch, CP::CP_UTF8, 0,
+                                        0xFFFFFFFFFFFFFFFEull, -1, 0x6500, 8);
+        CODEPAGE_CHECK(result.error == CP::ERROR_NOACCESS);
+        result = CP::wide_to_multi_byte(access, scratch, CP::CP_UTF8, 0,
+                                        0xFFFFFFFFFFFFFFFEull, -1, 0x6500, 16,
+                                        0, 0);
+        CODEPAGE_CHECK(result.error == CP::ERROR_NOACCESS);
+        result = CP::multi_byte_to_wide(access, scratch, CP::CP_UTF8, 0,
+                                        0x6400, 4096, 0x6500, 4096);
+        CODEPAGE_CHECK(result.error == 0 && result.count == 4096);
+
+        return true;
+    }
+}
+
 int main()
 {
+    if (!run_codepage_tests())
+        return 1;
     Process::PE64::ImportModule module{};
     Process::PE64::Import import{};
     std::memcpy(module.name, "KERNEL32.DLL", 13);
@@ -1412,8 +1818,8 @@ int main()
     }
 
     std::puts("PASS: bounded KERNEL32 console, process, memory, seek, file, "
-              "event, multiple-wait, TLS, critical-section, thread-query, and "
-              "affinity, and DBCS API stubs");
+              "event, multiple-wait, TLS, critical-section, thread-query, "
+              "affinity, DBCS, and codepage API stubs");
     std::puts("PASS: CRT calloc/realloc and string imports; "
               "KERNEL32 GetStartupInfoA resolution, stub layout, and bounds");
     std::puts("PASS: exact GetCommandLineA/W content, quoting, and length limits");

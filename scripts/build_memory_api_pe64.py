@@ -2067,6 +2067,252 @@ def build_dbcs_suite(output_path: pathlib.Path) -> None:
     print(f"Created {output_path} ({len(output)} bytes).")
 
 
+def build_wide_char_suite(output_path: pathlib.Path) -> None:
+    output = bytearray(0x1000)
+    pe = 0x80
+    optional = pe + 24
+    section_table = optional + 0xF0
+
+    output[:2] = b"MZ"
+    struct.pack_into("<I", output, 0x3C, pe)
+    struct.pack_into("<I", output, pe, 0x00004550)
+    struct.pack_into("<HHIIIHH", output, pe + 4,
+                     0x8664, 2, 0, 0, 0, 0xF0, 0x0022)
+    struct.pack_into("<H", output, optional, 0x20B)
+    output[optional + 2] = 14
+    struct.pack_into("<I", output, optional + 4, 0x800)
+    struct.pack_into("<I", output, optional + 16, 0x1000)
+    struct.pack_into("<I", output, optional + 20, 0x1000)
+    struct.pack_into("<Q", output, optional + 24, 0x140000000)
+    struct.pack_into("<II", output, optional + 32, 0x1000, 0x200)
+    struct.pack_into("<HH", output, optional + 40, 6, 0)
+    struct.pack_into("<HH", output, optional + 48, 6, 0)
+    struct.pack_into("<I", output, optional + 56, 0x3000)
+    struct.pack_into("<I", output, optional + 60, 0x200)
+    struct.pack_into("<H", output, optional + 68, 3)
+    struct.pack_into("<I", output, optional + 108, 16)
+    struct.pack_into("<II", output, optional + 112 + 8, 0x2000, 40)
+
+    def section(offset: int, name: bytes, virtual_size: int, rva: int,
+                raw_size: int, raw_offset: int, flags: int) -> None:
+        output[offset:offset + len(name)] = name
+        struct.pack_into("<IIII", output, offset + 8,
+                         virtual_size, rva, raw_size, raw_offset)
+        struct.pack_into("<I", output, offset + 36, flags)
+
+    section(section_table, b".text", 0x800, 0x1000, 0x800, 0x200,
+            0x60000020)
+    section(section_table + 40, b".idata", 0x600, 0x2000, 0x600, 0xA00,
+            0xC0000040)
+
+    code = bytearray()
+    imports = ("ExitProcess", "GetStdHandle", "WriteFile",
+               "MultiByteToWideChar", "WideCharToMultiByte", "SetLastError",
+               "GetLastError")
+    iat_calls = {}
+    failures = []
+    source_patches = []
+    message = b"Win64 UTF-8 and CP1252 codepage subset passed.\r\n"
+
+    def emit(data: bytes) -> int:
+        at = len(code)
+        code.extend(data)
+        return at
+
+    def call_import(name: str) -> None:
+        at = emit(b"\xFF\x15\x00\x00\x00\x00")
+        iat_calls.setdefault(name, []).append(at)
+
+    def expect_eax(value: int) -> None:
+        emit(b"\x3D" + struct.pack("<I", value & 0xFFFFFFFF))
+        failures.append(emit(b"\x0F\x85\x00\x00\x00\x00"))
+
+    def expect_used(value: int) -> None:
+        emit(b"\x83\xBC\x24" + struct.pack("<I", 0xC0) + bytes([value]))
+        failures.append(emit(b"\x0F\x85\x00\x00\x00\x00"))
+
+    def lea_rax(offset: int) -> None:
+        emit(b"\x48\x8D\x84\x24" + struct.pack("<I", offset))
+
+    def store_rax(offset: int) -> None:
+        emit(b"\x48\x89\x84\x24" + struct.pack("<I", offset))
+
+    def store_qword(offset: int, value: int) -> None:
+        emit(b"\x48\xC7\x84\x24" +
+             struct.pack("<II", offset, value & 0xFFFFFFFF))
+
+    def store_word(offset: int, value: int) -> None:
+        emit(b"\x66\xC7\x84\x24" + struct.pack("<IH", offset,
+                                               value & 0xFFFF))
+
+    def load_source(data: bytes) -> None:
+        at = emit(b"\x49\xB8" + b"\x00" * 8)
+        source_patches.append((at + 2, data))
+
+    def mb_to_wc(code_page: int, flags: int, source: bytes, cb: int,
+                 dest: int, cch: int) -> None:
+        emit(b"\xB9" + struct.pack("<I", code_page))
+        if flags:
+            emit(b"\xBA" + struct.pack("<I", flags))
+        else:
+            emit(b"\x31\xD2")
+        load_source(source)
+        emit(b"\x41\xB9" + struct.pack("<I", cb & 0xFFFFFFFF))
+        if dest:
+            lea_rax(dest)
+            store_rax(0x20)
+        else:
+            store_qword(0x20, 0)
+        store_qword(0x28, cch)
+        call_import("MultiByteToWideChar")
+
+    def wc_to_mb(code_page: int, flags: int, source_offset: int, cch: int,
+                 dest_offset: int, cb: int, default_offset: int,
+                 used_offset: int) -> None:
+        emit(b"\xB9" + struct.pack("<I", code_page))
+        if flags:
+            emit(b"\xBA" + struct.pack("<I", flags))
+        else:
+            emit(b"\x31\xD2")
+        lea_rax(source_offset)
+        emit(b"\x49\x89\xC0")
+        emit(b"\x41\xB9" + struct.pack("<I", cch & 0xFFFFFFFF))
+        lea_rax(dest_offset)
+        store_rax(0x20)
+        store_qword(0x28, cb)
+        if default_offset:
+            lea_rax(default_offset)
+            store_rax(0x30)
+        else:
+            store_qword(0x30, 0)
+        lea_rax(used_offset)
+        store_rax(0x38)
+        call_import("WideCharToMultiByte")
+
+    emit(b"\x48\x81\xEC\x38\x02\x00\x00")
+    emit(b"\xB9\x57\x13\x00\x00")
+    call_import("SetLastError")
+
+    utf8 = b"A\xC3\xA9\xE2\x82\xAC"
+    mb_to_wc(65001, 0, utf8, len(utf8), 0x40, 16)
+    expect_eax(3)
+    call_import("GetLastError")
+    expect_eax(0x1357)
+
+    mb_to_wc(65001, 0, utf8, len(utf8), 0, 0)
+    expect_eax(3)
+
+    mb_to_wc(65001, 0, utf8, len(utf8), 0x40, 2)
+    expect_eax(0)
+    call_import("GetLastError")
+    expect_eax(122)
+
+    mb_to_wc(65001, 8, b"\xC3\x28", 2, 0x40, 4)
+    expect_eax(0)
+    call_import("GetLastError")
+    expect_eax(1113)
+
+    mb_to_wc(65001, 0x10, utf8, len(utf8), 0x40, 16)
+    expect_eax(0)
+    call_import("GetLastError")
+    expect_eax(1004)
+
+    mb_to_wc(932, 0, utf8, len(utf8), 0x40, 16)
+    expect_eax(0)
+    call_import("GetLastError")
+    expect_eax(87)
+
+    mb_to_wc(65001, 0, utf8, len(utf8), 0x40, 16)
+    expect_eax(3)
+    wc_to_mb(65001, 0, 0x40, 3, 0x80, 16, 0, 0xC0)
+    expect_eax(len(utf8))
+    expect_used(0)
+
+    mb_to_wc(1252, 0, b"\x80\x81\xE9", 3, 0x40, 8)
+    expect_eax(3)
+    store_word(0x40, 0x0100)
+    wc_to_mb(1252, 0, 0x40, 1, 0x80, 4, 0, 0xC0)
+    expect_eax(1)
+    expect_used(1)
+    emit(b"\x80\xBC\x24" + struct.pack("<I", 0x80) + b"\x3F")
+    failures.append(emit(b"\x0F\x85\x00\x00\x00\x00"))
+
+    emit(b"\xB9\xF5\xFF\xFF\xFF")
+    call_import("GetStdHandle")
+    emit(b"\x48\x89\xC1")
+    message_lea = emit(b"\x48\x8D\x15\x00\x00\x00\x00")
+    emit(b"\x41\xB8" + struct.pack("<I", len(message)))
+    emit(b"\x4C\x8D\x4C\x24\x28")
+    emit(b"\x48\xC7\x44\x24\x20\x00\x00\x00\x00")
+    call_import("WriteFile")
+    emit(b"\x84\xC0")
+    failures.append(emit(b"\x0F\x84\x00\x00\x00\x00"))
+    emit(b"\x31\xC9")
+    call_import("ExitProcess")
+    emit(b"\x0F\x0B")
+
+    failure_target = len(code)
+    emit(b"\xB9\x01\x00\x00\x00")
+    call_import("ExitProcess")
+    emit(b"\x0F\x0B")
+
+    for imm_offset, data in source_patches:
+        rva = 0x1000 + len(code)
+        struct.pack_into("<Q", code, imm_offset, 0x140000000 + rva)
+        code.extend(data)
+    message_rva = 0x1000 + len(code)
+    code.extend(message)
+    for branch in failures:
+        struct.pack_into("<i", code, branch + 2,
+                         failure_target - (branch + 6))
+    struct.pack_into("<i", code, message_lea + 3,
+                     message_rva - (0x1000 + message_lea + 7))
+    if len(code) > 0x800:
+        raise SystemExit(f"WIDETEST.EXE .text exceeds 0x800 ({len(code)})")
+
+    module_name = "KERNEL32.dll"
+    module_rva = 0x20C0
+    ilt_rva = 0x2040
+    iat_rva = 0x2080
+    name_cursor = 0x20E0
+    name_rvas = {}
+    for name in imports:
+        name_rvas[name] = name_cursor
+        name_cursor += 2 + len(name) + 1
+    if name_cursor > 0x2600:
+        raise SystemExit("WIDETEST.EXE import names exceed .idata")
+
+    for name, calls in iat_calls.items():
+        target = iat_rva + imports.index(name) * 8
+        for call in calls:
+            struct.pack_into("<i", code, call + 2,
+                             target - (0x1000 + call + 6))
+    output[0x200:0x200 + len(code)] = code
+
+    idata_file = 0xA00
+    struct.pack_into("<IIIII", output, idata_file,
+                     ilt_rva, 0, 0, module_rva, iat_rva)
+    module_bytes = module_name.encode("ascii") + b"\0"
+    module_file = idata_file + module_rva - 0x2000
+    output[module_file:module_file + len(module_bytes)] = module_bytes
+    for index, name in enumerate(imports):
+        name_rva = name_rvas[name]
+        struct.pack_into("<Q", output,
+                         idata_file + ilt_rva - 0x2000 + index * 8,
+                         name_rva)
+        struct.pack_into("<Q", output,
+                         idata_file + iat_rva - 0x2000 + index * 8,
+                         name_rva)
+        name_file = idata_file + name_rva - 0x2000
+        output[name_file:name_file + 2] = b"\0\0"
+        output[name_file + 2:name_file + 2 + len(name) + 1] = (
+            name.encode("ascii") + b"\0")
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_bytes(output)
+    print(f"Created {output_path} ({len(output)} bytes).")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", metavar="OUTPUT.EXE")
@@ -2099,6 +2345,9 @@ def main() -> None:
     parser.add_argument("--dbcs-suite", action="store_true",
                         help="build a 4096-byte PE fixture exercising the "
                              "bounded IsDBCSLeadByteEx subset")
+    parser.add_argument("--wide-char-suite", action="store_true",
+                        help="build a 4096-byte PE fixture exercising the "
+                             "bounded UTF-8 and CP1252 codepage subset")
     args = parser.parse_args()
     if args.error_suite:
         build_error_suite(pathlib.Path(args.output))
@@ -2120,6 +2369,9 @@ def main() -> None:
         return
     if args.dbcs_suite:
         build_dbcs_suite(pathlib.Path(args.output))
+        return
+    if args.wide_char_suite:
+        build_wide_char_suite(pathlib.Path(args.output))
         return
     expected_command_line = args.expect_command_line
     if expected_command_line is not None:

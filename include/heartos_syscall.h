@@ -95,6 +95,11 @@
 /* DUPLICATE_LOCAL_SYNC_HANDLE(source process, handle, target process, out,
    packed inherit/options); only current-process sync handles are supported. */
 #define HEARTOS_SYSCALL_DUPLICATE_LOCAL_SYNC_HANDLE 73
+/* Bounded Win32 codepage conversion. RCX=code page, RDX=flags, R8=source,
+   R9=source length, RDI=destination, RSI=destination length, RBX=default char,
+   R10=used-default output. Only CP_UTF8 and CP1252 are supported. */
+#define HEARTOS_SYSCALL_MULTIBYTE_TO_WIDECHAR 74
+#define HEARTOS_SYSCALL_WIDECHAR_TO_MULTIBYTE 75
 /* SEEK_FILE_EX extended mode marker in R8; safely reads offset at RSI and
    optionally writes the resulting int64_t position at RBX. */
 #define HEARTOS_SYSCALL_SEEK_FILE_EX_POINTER_MODE 0x53465058u

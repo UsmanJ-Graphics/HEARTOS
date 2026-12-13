@@ -57,6 +57,8 @@ namespace WinAPI
     constexpr uint32_t IS_DBCS_LEAD_BYTE_EX_ERROR_OFFSET = 0x5B6;
     constexpr uint32_t IS_DBCS_LEAD_BYTE_EX_CP932_OFFSET = 0x65C;
     constexpr uint32_t IS_DBCS_LEAD_BYTE_EX_GENERIC_OFFSET = 0x75A;
+    constexpr uint32_t MULTIBYTE_TO_WIDECHAR_OFFSET = 0x168;
+    constexpr uint32_t WIDECHAR_TO_MULTIBYTE_OFFSET = 0x814;
     constexpr uint32_t SET_LAST_ERROR_OFFSET = 0x680;
     constexpr uint32_t SET_LAST_ERROR_FROM_ERRNO_OFFSET = 0x6C0;
     constexpr uint32_t GET_TICK_COUNT_OFFSET = 0x700;

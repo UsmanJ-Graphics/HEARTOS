@@ -33,7 +33,7 @@ try:
                                    UC_X86_REG_RSI, UC_X86_REG_R8, UC_X86_REG_R9,
                                    UC_X86_REG_R12, UC_X86_REG_R13, UC_X86_REG_R14,
                                    UC_X86_REG_R15, UC_X86_REG_RSP, UC_X86_REG_RIP,
-                                   UC_X86_REG_EFLAGS)
+                                   UC_X86_REG_EFLAGS, UC_X86_REG_R10)
     HAVE_UNICORN = True
 except ImportError:  # pragma: no cover
     HAVE_UNICORN = False
@@ -72,6 +72,8 @@ SYS_CREATE_SEMAPHORE, SYS_RELEASE_SEMAPHORE = 60, 61
 SYS_WAIT_MULTIPLE_OBJECTS = 62
 SYS_TLS_ALLOC, SYS_TLS_GET_VALUE, SYS_TLS_SET_VALUE = 63, 64, 65
 SYS_GET_HANDLE_INFORMATION, SYS_DUPLICATE_LOCAL_SYNC_HANDLE = 72, 73
+SYS_MULTIBYTE_TO_WIDECHAR = 74
+SYS_WIDECHAR_TO_MULTIBYTE = 75
 SYS_CRITICAL_SECTION = {
     "InitializeCriticalSection": 66,
     "DeleteCriticalSection": 67,
@@ -87,6 +89,37 @@ MAX_LOCAL_OBJECTS = 16
 MAX_TLS_SLOTS = 64
 MAX_FILE_IO_LENGTH = 256
 HELLO_TXT = b"HeartOS disk-backed FAT32 read works.\r\n" * 16
+CP1252_HIGH = (
+    0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+    0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
+    0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+    0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178,
+)
+CP1252_LOW = {unit: 0x80 + index for index, unit in enumerate(CP1252_HIGH)}
+MAX_CODEPAGE_INPUT = 4096
+
+
+def _signed32(value):
+    return struct.unpack("<i", struct.pack("<I", value & 0xFFFFFFFF))[0]
+
+
+def _cp1252_decode(data):
+    return [CP1252_HIGH[byte - 0x80] if 0x80 <= byte <= 0x9F else byte
+            for byte in data]
+
+
+def _cp1252_encode(units, default):
+    out = bytearray()
+    used = False
+    for unit in units:
+        if unit <= 0x7F or 0xA0 <= unit <= 0xFF:
+            out.append(unit)
+        elif unit in CP1252_LOW:
+            out.append(CP1252_LOW[unit])
+        else:
+            out.append(default)
+            used = True
+    return bytes(out), used
 
 
 class GuestKernel:
@@ -144,6 +177,166 @@ class GuestKernel:
             return True
         except UcError:
             return False
+
+    def _read_memory(self, addr, n):
+        if not addr and n:
+            return None
+        try:
+            return bytes(self.uc.mem_read(addr, n))
+        except UcError:
+            return None
+
+    def _write_memory(self, addr, data):
+        try:
+            self.uc.mem_write(addr, data)
+            return True
+        except UcError:
+            return False
+
+    def _codepage_validate(self, syscall, code_page, flags):
+        if code_page == 65001:
+            mask = 0x08 if syscall == SYS_MULTIBYTE_TO_WIDECHAR else 0x80
+            return 0 if flags & ~mask == 0 else 1004
+        if code_page == 1252:
+            mask = 0 if syscall == SYS_MULTIBYTE_TO_WIDECHAR else 0x400
+            return 0 if flags & ~mask == 0 else 1004
+        return 87
+
+    def _multi_byte_to_wide(self, code_page, flags, source, source_bytes,
+                            destination, destination_units):
+        error = self._codepage_validate(
+            SYS_MULTIBYTE_TO_WIDECHAR, code_page, flags)
+        if error:
+            return 0, error
+        if not source or source_bytes == 0 or source_bytes < -1:
+            return 0, 87
+        if destination_units < 0 or (destination_units > 0 and not destination):
+            return 0, 87
+        if source_bytes == -1:
+            data = bytearray()
+            for index in range(MAX_CODEPAGE_INPUT + 1):
+                byte = self._read_memory(source + index, 1)
+                if byte is None:
+                    return 0, 998
+                data += byte
+                if byte == b"\0":
+                    break
+            if not data or data[-1] != 0 or len(data) > MAX_CODEPAGE_INPUT:
+                return 0, 87
+        else:
+            length = source_bytes & 0xFFFFFFFF
+            if length > MAX_CODEPAGE_INPUT:
+                return 0, 87
+            data = self._read_memory(source, length)
+            if data is None:
+                return 0, 998
+        if code_page == 1252:
+            units = _cp1252_decode(data)
+        else:
+            try:
+                text = bytes(data).decode("utf-8", "strict")
+            except UnicodeDecodeError:
+                if flags & 0x08:
+                    return 0, 1113
+                text = bytes(data).decode("utf-8", "replace")
+            encoded = text.encode("utf-16-le")
+            units = list(struct.unpack("<%dH" % (len(encoded) // 2), encoded))
+        required = len(units)
+        if destination_units > 0:
+            if required > destination_units:
+                return 0, 122
+            if required:
+                payload = struct.pack("<%dH" % required, *units)
+                if (not self._writable(destination, len(payload)) or
+                        not self._write_memory(destination, payload)):
+                    return 0, 998
+        return required, 0
+
+    def _wide_to_multi_byte(self, code_page, flags, source, source_units,
+                            destination, destination_bytes, default_character,
+                            used_default):
+        error = self._codepage_validate(
+            SYS_WIDECHAR_TO_MULTIBYTE, code_page, flags)
+        if error:
+            return 0, error
+        if not source or source_units == 0 or source_units < -1:
+            return 0, 87
+        if destination_bytes < 0 or (destination_bytes > 0 and not destination):
+            return 0, 87
+        if source_units == -1:
+            units = []
+            for index in range(MAX_CODEPAGE_INPUT + 1):
+                raw = self._read_memory(source + index * 2, 2)
+                if raw is None:
+                    return 0, 998
+                unit = struct.unpack("<H", raw)[0]
+                units.append(unit)
+                if unit == 0:
+                    break
+            if not units or units[-1] != 0 or len(units) > MAX_CODEPAGE_INPUT:
+                return 0, 87
+        else:
+            count = source_units & 0xFFFFFFFF
+            if count > MAX_CODEPAGE_INPUT:
+                return 0, 87
+            raw = self._read_memory(source, count * 2)
+            if raw is None:
+                return 0, 998
+            units = list(struct.unpack("<%dH" % count, raw))
+        default = 0x3F
+        if default_character:
+            raw = self._read_memory(default_character, 1)
+            if raw is None:
+                return 0, 998
+            default = raw[0]
+        if used_default and not self._writable(used_default, 4):
+            return 0, 998
+        if code_page == 1252:
+            out = bytearray()
+            used = False
+            index = 0
+            while index < len(units):
+                unit = units[index]
+                byte = default
+                mapped = False
+                if 0xD800 <= unit <= 0xDBFF:
+                    if (index + 1 < len(units) and
+                            0xDC00 <= units[index + 1] <= 0xDFFF):
+                        index += 1
+                elif 0xDC00 <= unit <= 0xDFFF:
+                    mapped = False
+                elif unit <= 0x7F or 0xA0 <= unit <= 0xFF:
+                    byte = unit
+                    mapped = True
+                elif unit in CP1252_LOW:
+                    byte = CP1252_LOW[unit]
+                    mapped = True
+                if not mapped:
+                    used = True
+                out.append(byte)
+                index += 1
+            payload = bytes(out)
+        else:
+            raw = struct.pack("<%dH" % len(units), *units)
+            try:
+                text = raw.decode("utf-16-le", "strict")
+            except UnicodeDecodeError:
+                if flags & 0x80:
+                    return 0, 1113
+                text = raw.decode("utf-16-le", "replace")
+            payload = text.encode("utf-8")
+            used = False
+        required = len(payload)
+        if destination_bytes > 0:
+            if required > destination_bytes:
+                return 0, 122
+            if required and (not self._writable(destination, required) or
+                             not self._write_memory(destination, payload)):
+                return 0, 998
+        if used_default and not self._write_memory(
+                used_default, struct.pack("<I", 1 if used else 0)):
+            return 0, 998
+        return required, 0
 
     def _wait_multiple(self, count, handles_ptr, wait_all, timeout_ms):
         if count < 1 or count > MAX_LOCAL_OBJECTS:
@@ -282,6 +475,9 @@ class GuestKernel:
         a1, a2, a3 = (uc.reg_read(r) for r in (UC_X86_REG_RDI, UC_X86_REG_RSI, UC_X86_REG_RDX))
         a4 = uc.reg_read(UC_X86_REG_RBX)
         a5 = uc.reg_read(UC_X86_REG_R8)
+        rcx = uc.reg_read(UC_X86_REG_RCX)
+        r9 = uc.reg_read(UC_X86_REG_R9)
+        r10 = uc.reg_read(UC_X86_REG_R10)
         self.syscalls.append((rax, (a1, a2, a3)))
         ret = ENOSYS & 0xFFFFFFFFFFFFFFFF
 
@@ -299,6 +495,20 @@ class GuestKernel:
         elif rax == SYS_SET_LAST_ERROR:
             self.last_error = a1 & 0xFFFFFFFF
             ret = 0
+        elif rax == SYS_MULTIBYTE_TO_WIDECHAR:
+            count, error = self._multi_byte_to_wide(
+                rcx & 0xFFFFFFFF, a3 & 0xFFFFFFFF, a5, _signed32(r9),
+                a1, _signed32(a2))
+            if error:
+                self.last_error = error
+            ret = count
+        elif rax == SYS_WIDECHAR_TO_MULTIBYTE:
+            count, error = self._wide_to_multi_byte(
+                rcx & 0xFFFFFFFF, a3 & 0xFFFFFFFF, a5, _signed32(r9),
+                a1, _signed32(a2), a4, r10)
+            if error:
+                self.last_error = error
+            ret = count
         elif rax == SYS_TLS_ALLOC:
             index = next((candidate for candidate in range(MAX_TLS_SLOTS)
                           if candidate not in self.allocated_tls), None)
@@ -760,6 +970,15 @@ def _build_dbcs_fixture(workdir, name="DBCSTEST.EXE"):
     return bytearray(out.read_bytes())
 
 
+def _build_wide_char_fixture(workdir, name="WIDETEST.EXE"):
+    out = workdir / name
+    subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "build_memory_api_pe64.py"),
+         str(out), "--wide-char-suite"],
+        check=True, stdout=subprocess.DEVNULL)
+    return bytearray(out.read_bytes())
+
+
 def _expected_command_line(module_path, arguments):
     text = module_path
     if text.startswith("/"):
@@ -834,6 +1053,8 @@ class Env:
         by_name["GetProcessAffinityMask"] = "GetProcessAffinityMask"
         by_name["SetProcessAffinityMask"] = "SetProcessAffinityMask"
         by_name["IsDBCSLeadByteEx"] = "IsDBCSLeadByteEx"
+        by_name["MultiByteToWideChar"] = "MultiByteToWideChar"
+        by_name["WideCharToMultiByte"] = "WideCharToMultiByte"
         by_name["GetHandleInformation"] = "GetHandleInformation"
         by_name["DuplicateHandle"] = "DuplicateHandle"
         by_name["Sleep"] = "Sleep"
@@ -1935,6 +2156,38 @@ class MemtestAndStubTests(unittest.TestCase):
                         "CreateMutexA", "ReleaseMutex", "CreateSemaphoreA",
                         "ReleaseSemaphore"))
 
+        wide_source = 0x40007700
+        wide_output = 0x40007780
+        used_default = 0x400077F0
+        utf8 = b"A\xC3\xA9\xE2\x82\xAC"
+        e.uc.mem_write(wide_source, utf8)
+        self.assertEqual(e.call_stub(
+            "MultiByteToWideChar", rcx=65001, rdx=0, r8=wide_source, r9=len(utf8),
+            stack_args=(wide_output, 16))[0], 3)
+        self.assertEqual(struct.unpack(
+            "<3H", bytes(e.uc.mem_read(wide_output, 6))), (0x41, 0xE9, 0x20AC))
+        self.assertEqual(e.call_stub(
+            "MultiByteToWideChar", rcx=65001, rdx=0, r8=wide_source, r9=len(utf8),
+            stack_args=(0, 0))[0], 3)
+        self.assertEqual(e.call_stub(
+            "MultiByteToWideChar", rcx=65001, rdx=0, r8=wide_source, r9=len(utf8),
+            stack_args=(wide_output, 2))[0], 0)
+        self.assertEqual(self._last_error(e), 122)
+        self.assertEqual(e.call_stub(
+            "WideCharToMultiByte", rcx=65001, rdx=0, r8=wide_output, r9=3,
+            stack_args=(wide_source, 16, 0, used_default))[0], len(utf8))
+        self.assertEqual(bytes(e.uc.mem_read(wide_source, len(utf8))), utf8)
+        self.assertEqual(struct.unpack(
+            "<I", bytes(e.uc.mem_read(used_default, 4)))[0], 0)
+        e.uc.mem_write(wide_source, b"\x00\x01")
+        self.assertEqual(e.call_stub(
+            "WideCharToMultiByte", rcx=1252, rdx=0, r8=wide_source, r9=1,
+            stack_args=(wide_output, 4, 0, used_default))[0], 1)
+        self.assertEqual(bytes(e.uc.mem_read(wide_output, 1)), b"?")
+        self.assertEqual(struct.unpack(
+            "<I", bytes(e.uc.mem_read(used_default, 4)))[0], 1)
+        covered.update(("MultiByteToWideChar", "WideCharToMultiByte"))
+
         tls_index = e.call_stub("TlsAlloc")[0]
         self.assertEqual(tls_index, 0)
         self.assertEqual(e.call_stub("TlsSetValue", rcx=tls_index,
@@ -2347,6 +2600,24 @@ class MemtestAndStubTests(unittest.TestCase):
         self.assertEqual(
             bytes(e.k.out),
             b"Win64 DBCS lead-byte query subset passed.\r\n")
+
+    def test_wide_char_suite_pe_fixture_exits_zero(self):
+        pe = _build_wide_char_fixture(self.tmp)
+        self.assertEqual(len(pe), 4096)
+        imports = [name for _, name in _imports(pe)]
+        self.assertEqual(set(imports), {
+            "ExitProcess", "GetStdHandle", "WriteFile",
+            "MultiByteToWideChar", "WideCharToMultiByte", "SetLastError",
+            "GetLastError",
+        })
+        e = self.env(pe)
+        self.assertEqual(e.run_program(), ("exit", 0))
+        self.assertEqual(
+            bytes(e.k.out),
+            b"Win64 UTF-8 and CP1252 codepage subset passed.\r\n")
+        numbers = [number for number, _ in e.k.syscalls]
+        self.assertIn(SYS_MULTIBYTE_TO_WIDECHAR, numbers)
+        self.assertIn(SYS_WIDECHAR_TO_MULTIBYTE, numbers)
 
     def test_is_dbcs_lead_byte_ex_ranges_and_error_policy(self):
         e = self.env(_build_crt_string_fixture(self.tmp))
