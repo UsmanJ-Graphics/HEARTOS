@@ -54,7 +54,7 @@ int main(int argc, char** argv)
 
     char root_names[256]{};
     constexpr char expected_root_names[] =
-        "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0REALLOC.EXE\0ATOMTEST.EXE\0TLSTEST.EXE\0CRITSECT.EXE\0STRTEST.EXE\0";
+        "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0REALLOC.EXE\0ATOMTEST.EXE\0TLSTEST.EXE\0CRITSECT.EXE\0STRTEST.EXE\0DBCSTEST.EXE\0";
     const int64_t root_bytes = VFS::list_root(root_names, sizeof(root_names));
     if (root_bytes != static_cast<int64_t>(sizeof(expected_root_names) - 1))
     {
@@ -470,6 +470,52 @@ int main(int argc, char** argv)
     }
 
     image_size = 0;
+    if (VFS::load_file("/DBCSTEST.EXE", image, sizeof(image), &image_size) !=
+            VFS::FileLoadResult::Loaded ||
+        image_size != 4096)
+    {
+        std::cerr << "VFS did not load bounded DBCSTEST.EXE\n";
+        return 1;
+    }
+    Process::PE64::ImagePlan dbcs_plan{};
+    const char* dbcs_imports[] = {
+        "ExitProcess", "GetStdHandle", "WriteFile", "IsDBCSLeadByteEx",
+        "SetLastError", "GetLastError"
+    };
+    if (!Process::PE64::inspect(image, image_size, &dbcs_plan) ||
+        dbcs_plan.import_count !=
+            sizeof(dbcs_imports) / sizeof(dbcs_imports[0]) ||
+        dbcs_plan.import_module_count != 1 ||
+        strcmp(dbcs_plan.import_modules[0].name, "KERNEL32.dll") != 0 ||
+        !Process::PE64::materialize(image, image_size, &dbcs_plan,
+                                    mapped_image, sizeof(mapped_image)) ||
+        !Process::PE64::bind_imports(mapped_image, sizeof(mapped_image),
+                                     &dbcs_plan, 0x140003000ULL))
+    {
+        std::cerr << "DBCSTEST.EXE imports failed PE validation or binding\n";
+        return 1;
+    }
+    for (size_t index = 0;
+         index < sizeof(dbcs_imports) / sizeof(dbcs_imports[0]); ++index)
+    {
+        const Process::PE64::Import& import = dbcs_plan.imports[index];
+        uint64_t expected_address = 0;
+        uint64_t bound_address = 0;
+        memcpy(&bound_address, mapped_image + import.iat_rva,
+               sizeof(bound_address));
+        if (strcmp(import.name, dbcs_imports[index]) != 0 ||
+            import.module_index != 0 ||
+            !Process::WinAPI::resolve_import(
+                dbcs_plan.import_modules[0], import, 0x140003000ULL,
+                &expected_address) ||
+            bound_address != expected_address)
+        {
+            std::cerr << "DBCSTEST.EXE import did not bind to its expected Win64 stub\n";
+            return 1;
+        }
+    }
+
+    image_size = 0;
     if (VFS::load_file("/MEMTEST.EXE", image, sizeof(image), &image_size) !=
             VFS::FileLoadResult::Loaded)
     {
@@ -577,7 +623,7 @@ int main(int argc, char** argv)
     }
 
     std::cout << "PASS: FAT32 VFS loads ELF and PE fixtures; console, CRT, "
-                 "startup-info, thread-query, affinity, command-line, timing, "
+                 "startup-info, thread-query, affinity, DBCS, command-line, timing, "
                  "memory, TLS, critical-section, and read-only file APIs bind "
                  "to the Win64 shim\n";
     return 0;

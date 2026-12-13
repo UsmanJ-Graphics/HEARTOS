@@ -449,6 +449,35 @@ exit code zero. This verifies the fixture's bounded tested subset only; the
 target application's other imports and runtime requirements remain
 unsupported.
 
+The next Phase 17 increment adds KERNEL32 `IsDBCSLeadByteEx` for code pages
+932, 936, 949, and 950. Code pages 936/949/950 use the documented 0x81–0xFE
+lead-byte range; CP932 uses 0x81–0x9F and 0xE0–0xFC. ACP (code page 0) and all
+other pages are rejected because HeartOS has no configured ANSI code page.
+The deterministic `DBCSTEST.EXE` covers boundary bytes and unsupported pages.
+The 77-test host/Unicorn suite, PE binding and disk tests, fixture
+reproducibility, and freestanding compilation passed. The user-provided QEMU
+log shows a clean boot followed by `Win64 DBCS lead-byte query subset passed.`
+and exit code zero. This query does not provide code-page conversion or general
+multibyte string support, and does not make the target Windows application
+runnable.
+
+The latest Phase 17 increment adds only KERNEL32 `IsDBCSLeadByteEx`. The
+bounded implementation supports CP932 ranges `0x81-0x9F` and `0xE0-0xFC`,
+and CP936/949/950 range `0x81-0xFE`; code page 0 is rejected because HeartOS
+does not define an ACP. Unsupported pages set `ERROR_INVALID_PARAMETER`;
+supported-page TRUE/FALSE results preserve last-error. This is a lead-byte
+predicate only, not character conversion or general encoding support. The
+existing `STRTEST.EXE` has no `.text` capacity, so a separate deterministic
+4096-byte `DBCSTEST.EXE` was added and wired into PE binding, the FAT32 root
+listing, and fixture reproducibility checks. Host tests and the optional
+Unicorn suite passed; QEMU has not been run for this increment. On Linux, run
+`make BUILD=/tmp/heartos-sync-check run-uefi`, then `hrun DBCSTEST.EXE` at the
+HeartOS shell, approve the Valve prompt, and verify
+`Win64 DBCS lead-byte query subset passed.` with exit code zero before claiming
+QEMU integration. This does not make `baap programming.exe` or general Windows
+applications runnable; its remaining imports and runtime requirements are
+unsupported.
+
 ## Progress estimate
 
 - **Full HeartOS vision: about 28%.** This is a scope-weighted estimate, not a

@@ -165,6 +165,7 @@ supported-export list below. It supports `ExitProcess`, `GetStdHandle`,
 `QueryPerformanceFrequency`, `GetFileType`, `GetCurrentProcessId`,
 `GetCurrentProcess`, `GetCurrentThreadId`, `GetCurrentThread`,
 `GetThreadPriority`, `GetProcessAffinityMask`, `SetProcessAffinityMask`,
+`IsDBCSLeadByteEx`,
 `Sleep`, `GetFileSize`,
 `SetLastError`, `CloseHandle`, `AddAtomA`, `FindAtomA`, `GetAtomNameA`,
 `TlsAlloc`, `TlsGetValue`, `TlsSetValue`, and CRT primitives `memcpy`,
@@ -207,6 +208,21 @@ Locale- and code-page-sensitive behavior is unsupported. A bad pointer with a
 nonzero count follows the ring-3 fault path and cannot fault the kernel. This
 increment does not make `baap programming.exe` or general Windows applications
 runnable.
+`IsDBCSLeadByteEx` is resolved only as a `KERNEL32.dll` export. The bounded
+query supports CP932 (`0x81-0x9F`, `0xE0-0xFC`) and CP936, CP949, and CP950
+(`0x81-0xFE`). It uses the low 32 bits of the code-page argument and low byte
+of `TestChar`, preserving last-error for supported-page results. Unsupported
+pages, including CP 0 because HeartOS does not define an ANSI code page, return
+FALSE and set `ERROR_INVALID_PARAMETER`. This predicate does not provide
+character conversion, locale configuration, Unicode path support, or general
+multibyte-string handling, and does not make `baap programming.exe` runnable.
+`STRTEST.EXE` already fills the VFS file limit, so `DBCSTEST.EXE` is a separate
+deterministic 4096-byte fixture. Host binding, reproducibility, and optional
+Unicorn checks do not establish QEMU execution. On Linux, run
+`make BUILD=/tmp/heartos-sync-check run-uefi`, then `hrun DBCSTEST.EXE` in the
+HeartOS shell and approve the Valve prompt. Confirm
+`Win64 DBCS lead-byte query subset passed.` and exit code zero; QEMU execution
+remains unverified until observed.
 The separate deterministic `STRTEST.EXE` fixture is exactly 4096 bytes and is
 wired into the launcher's final root slot. It exercises these generated PE
 stubs, including zero-count, first/last/no-match, unsigned-byte ordering,

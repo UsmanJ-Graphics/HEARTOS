@@ -133,6 +133,34 @@ int main()
         }
     }
     std::memset(import.name, 0, sizeof(import.name));
+    std::strcpy(import.name, "IsDBCSLeadByteEx");
+    std::strcpy(module.name, "KERNEL32.dll");
+    if (!Process::WinAPI::resolve_import(
+            module, import, 0x50000000, &address, &error) ||
+        address != 0x50000000 +
+                       Process::WinAPI::IS_DBCS_LEAD_BYTE_EX_OFFSET ||
+        error != Process::WinAPI::Error::None)
+    {
+        std::fputs("FAIL: resolve KERNEL32 IsDBCSLeadByteEx\n", stderr);
+        return 1;
+    }
+    for (const char* unsupported_module : {
+             "KERNELBASE.dll", "api-ms-win-core-nls-l1-1-0.dll",
+             "MSVCRT.dll"})
+    {
+        std::memset(module.name, 0, sizeof(module.name));
+        std::strcpy(module.name, unsupported_module);
+        if (Process::WinAPI::resolve_import(
+                module, import, 0x50000000, &address, &error) ||
+            error != Process::WinAPI::Error::UnsupportedImport)
+        {
+            std::fprintf(stderr,
+                "FAIL: reject IsDBCSLeadByteEx from %s\n",
+                unsupported_module);
+            return 1;
+        }
+    }
+    std::memset(import.name, 0, sizeof(import.name));
     std::strcpy(import.name, "SetProcessAffinityMask");
     for (const char* unsupported_module : {
              "KERNELBASE.dll", "api-ms-win-core-processthreads-l1-1-0.dll",
@@ -712,6 +740,24 @@ int main()
         0x31, 0xC0, 0x66, 0x83, 0x3C, 0x41, 0x00,
         0x74, 0x05, 0x48, 0xFF, 0xC0, 0xEB, 0xF4, 0xC3
     };
+    static const uint8_t expected_dbcs_stub[] = {
+        0x81, 0xE9, 0xA4, 0x03, 0x00, 0x00, 0x83, 0xF9, 0x12,
+        0x77, 0x8A, 0xB8, 0x11, 0x00, 0x06, 0x00, 0x0F, 0xA3,
+        0xC8, 0x73, 0x80, 0x85, 0xC9, 0x74, 0x22, 0xE9, 0x1B,
+        0x01, 0x00, 0x00
+    };
+    static const uint8_t expected_dbcs_error[] = {
+        0x6A, 0xEA, 0x58, 0xE9, 0xCC, 0x00, 0x00, 0x00
+    };
+    static const uint8_t expected_dbcs_cp932[] = {
+        0x80, 0xFA, 0x81, 0x72, 0x15, 0x80, 0xFA, 0x9F, 0x76, 0x0A,
+        0x80, 0xFA, 0xE0, 0x72, 0x0B, 0x80, 0xFA, 0xFC, 0x77, 0x06,
+        0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3, 0x31, 0xC0, 0xC3
+    };
+    static const uint8_t expected_dbcs_generic[] = {
+        0x31, 0xC0, 0x80, 0xFA, 0x81, 0x0F, 0x93, 0xC0, 0x80,
+        0xFA, 0xFE, 0x0F, 0x96, 0xC1, 0x20, 0xC8, 0xC3
+    };
     static const uint8_t expected_strnicmp_stub[] = {
         0x49, 0x89, 0xD3, 0x4D, 0x85, 0xC0, 0x74, 0x21,
         0x0F, 0xB6, 0x01, 0x41, 0x8A, 0x13, 0x0F, 0xB6,
@@ -737,6 +783,48 @@ int main()
     };
     if (std::memcmp(page + Process::WinAPI::CRT_MEMCHR_OFFSET,
                     expected_memchr_stub, sizeof(expected_memchr_stub)) != 0 ||
+        std::memcmp(page + Process::WinAPI::IS_DBCS_LEAD_BYTE_EX_OFFSET,
+                    expected_dbcs_stub, sizeof(expected_dbcs_stub)) != 0 ||
+        std::memcmp(page + Process::WinAPI::IS_DBCS_LEAD_BYTE_EX_ERROR_OFFSET,
+                    expected_dbcs_error, sizeof(expected_dbcs_error)) != 0 ||
+        std::memcmp(
+            page + Process::WinAPI::IS_DBCS_LEAD_BYTE_EX_CP932_OFFSET,
+            expected_dbcs_cp932, sizeof(expected_dbcs_cp932)) != 0 ||
+        std::memcmp(
+            page + Process::WinAPI::IS_DBCS_LEAD_BYTE_EX_GENERIC_OFFSET,
+            expected_dbcs_generic, sizeof(expected_dbcs_generic)) != 0 ||
+        !check_rel8_target(
+            page, Process::WinAPI::IS_DBCS_LEAD_BYTE_EX_OFFSET + 9,
+            0x77, Process::WinAPI::IS_DBCS_LEAD_BYTE_EX_ERROR_OFFSET) ||
+        !check_rel8_target(
+            page, Process::WinAPI::IS_DBCS_LEAD_BYTE_EX_OFFSET + 19,
+            0x73, Process::WinAPI::IS_DBCS_LEAD_BYTE_EX_ERROR_OFFSET) ||
+        !check_rel8_target(
+            page, Process::WinAPI::IS_DBCS_LEAD_BYTE_EX_OFFSET + 23,
+            0x74, Process::WinAPI::IS_DBCS_LEAD_BYTE_EX_CP932_OFFSET) ||
+        !check_rel32_target(
+            page, Process::WinAPI::IS_DBCS_LEAD_BYTE_EX_OFFSET + 25,
+            5, 0xE9, Process::WinAPI::IS_DBCS_LEAD_BYTE_EX_GENERIC_OFFSET) ||
+        !check_rel32_target(
+            page, Process::WinAPI::IS_DBCS_LEAD_BYTE_EX_ERROR_OFFSET + 3,
+            5, 0xE9,
+            Process::WinAPI::SET_LAST_ERROR_OFFSET + 10) ||
+        !check_rel8_target(
+            page, Process::WinAPI::IS_DBCS_LEAD_BYTE_EX_CP932_OFFSET + 3,
+            0x72,
+            Process::WinAPI::IS_DBCS_LEAD_BYTE_EX_CP932_OFFSET + 26) ||
+        !check_rel8_target(
+            page, Process::WinAPI::IS_DBCS_LEAD_BYTE_EX_CP932_OFFSET + 8,
+            0x76,
+            Process::WinAPI::IS_DBCS_LEAD_BYTE_EX_CP932_OFFSET + 20) ||
+        !check_rel8_target(
+            page, Process::WinAPI::IS_DBCS_LEAD_BYTE_EX_CP932_OFFSET + 13,
+            0x72,
+            Process::WinAPI::IS_DBCS_LEAD_BYTE_EX_CP932_OFFSET + 26) ||
+        !check_rel8_target(
+            page, Process::WinAPI::IS_DBCS_LEAD_BYTE_EX_CP932_OFFSET + 18,
+            0x77,
+            Process::WinAPI::IS_DBCS_LEAD_BYTE_EX_CP932_OFFSET + 26) ||
         !check_rel8_target(page, Process::WinAPI::CRT_MEMCHR_OFFSET + 3,
                            0x74, Process::WinAPI::CRT_MEMCHR_OFFSET + 23) ||
         !check_rel8_target(page, Process::WinAPI::CRT_MEMCHR_OFFSET + 13,
@@ -1067,6 +1155,10 @@ int main()
             Process::WinAPI::GET_TICK_COUNT64_OFFSET != 0x4C0 ||
             Process::WinAPI::GET_STARTUP_INFO_A_OFFSET != 0x4D0 ||
             Process::WinAPI::GET_FILE_TYPE_OFFSET != 0x500 ||
+            Process::WinAPI::IS_DBCS_LEAD_BYTE_EX_OFFSET != 0x621 ||
+            Process::WinAPI::IS_DBCS_LEAD_BYTE_EX_ERROR_OFFSET != 0x5B6 ||
+            Process::WinAPI::IS_DBCS_LEAD_BYTE_EX_CP932_OFFSET != 0x65C ||
+            Process::WinAPI::IS_DBCS_LEAD_BYTE_EX_GENERIC_OFFSET != 0x75A ||
             Process::WinAPI::CRT_MEMCHR_OFFSET >=
                 Process::WinAPI::STUB_PAGE_SIZE ||
             Process::WinAPI::CRT_STRNCMP_OFFSET >=
@@ -1076,6 +1168,8 @@ int main()
             Process::WinAPI::CRT_STRNICMP_OFFSET >=
                 Process::WinAPI::STUB_PAGE_SIZE ||
             Process::WinAPI::CRT_STRNICMP_ASCII_FOLD_HELPER_OFFSET >=
+                Process::WinAPI::STUB_PAGE_SIZE ||
+            Process::WinAPI::IS_DBCS_LEAD_BYTE_EX_OFFSET >=
                 Process::WinAPI::STUB_PAGE_SIZE ||
             Process::WinAPI::EXIT_PROCESS_OFFSET != 0x100)
         {
@@ -1319,7 +1413,7 @@ int main()
 
     std::puts("PASS: bounded KERNEL32 console, process, memory, seek, file, "
               "event, multiple-wait, TLS, critical-section, thread-query, and "
-              "affinity API stubs");
+              "affinity, and DBCS API stubs");
     std::puts("PASS: CRT calloc/realloc and string imports; "
               "KERNEL32 GetStartupInfoA resolution, stub layout, and bounds");
     std::puts("PASS: exact GetCommandLineA/W content, quoting, and length limits");

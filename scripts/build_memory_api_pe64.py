@@ -1905,6 +1905,168 @@ def build_crt_string_suite(output_path: pathlib.Path) -> None:
     print(f"Created {output_path} ({len(output)} bytes).")
 
 
+def build_dbcs_suite(output_path: pathlib.Path) -> None:
+    """Build a deterministic PE fixture for the bounded DBCS lead-byte API."""
+    output = bytearray(0x1000)
+    pe = 0x80
+    optional = pe + 24
+    section_table = optional + 0xF0
+
+    output[:2] = b"MZ"
+    struct.pack_into("<I", output, 0x3C, pe)
+    struct.pack_into("<I", output, pe, 0x00004550)
+    struct.pack_into("<HHIIIHH", output, pe + 4,
+                     0x8664, 2, 0, 0, 0, 0xF0, 0x0022)
+    struct.pack_into("<H", output, optional, 0x20B)
+    output[optional + 2] = 14
+    struct.pack_into("<I", output, optional + 4, 0x800)
+    struct.pack_into("<I", output, optional + 16, 0x1000)
+    struct.pack_into("<I", output, optional + 20, 0x1000)
+    struct.pack_into("<Q", output, optional + 24, 0x140000000)
+    struct.pack_into("<II", output, optional + 32, 0x1000, 0x200)
+    struct.pack_into("<HH", output, optional + 40, 6, 0)
+    struct.pack_into("<HH", output, optional + 48, 6, 0)
+    struct.pack_into("<I", output, optional + 56, 0x3000)
+    struct.pack_into("<I", output, optional + 60, 0x200)
+    struct.pack_into("<H", output, optional + 68, 3)
+    struct.pack_into("<I", output, optional + 108, 16)
+    struct.pack_into("<II", output, optional + 112 + 8, 0x2000, 40)
+
+    def section(offset: int, name: bytes, virtual_size: int, rva: int,
+                raw_size: int, raw_offset: int, flags: int) -> None:
+        output[offset:offset + len(name)] = name
+        struct.pack_into("<IIII", output, offset + 8,
+                         virtual_size, rva, raw_size, raw_offset)
+        struct.pack_into("<I", output, offset + 36, flags)
+
+    section(section_table, b".text", 0x800, 0x1000, 0x800, 0x200,
+            0x60000020)
+    section(section_table + 40, b".idata", 0x600, 0x2000, 0x600, 0xA00,
+            0xC0000040)
+
+    code = bytearray()
+    imports = ("ExitProcess", "GetStdHandle", "WriteFile",
+               "IsDBCSLeadByteEx", "SetLastError", "GetLastError")
+    iat_calls = {}
+    failures = []
+    message = b"Win64 DBCS lead-byte query subset passed.\r\n"
+    message_lea = None
+
+    def emit(data: bytes) -> int:
+        at = len(code)
+        code.extend(data)
+        return at
+
+    def call_import(name: str) -> None:
+        at = emit(b"\xFF\x15\x00\x00\x00\x00")
+        iat_calls.setdefault(name, []).append(at)
+
+    def expect_eax(value: int) -> None:
+        emit(b"\x3D" + struct.pack("<I", value & 0xFFFFFFFF))
+        failures.append(emit(b"\x0F\x85\x00\x00\x00\x00"))
+
+    def query(page: int, byte: int, expected: int,
+              dirty_upper: bool = False) -> None:
+        if dirty_upper:
+            emit(b"\x48\xB9" +
+                 struct.pack("<Q", 0xAABBCCDD00000000 | page))
+            emit(b"\x48\xBA" +
+                 struct.pack("<Q", 0x1122334455667700 | byte))
+        else:
+            emit(b"\xB9" + struct.pack("<I", page))
+            emit(b"\xBA" + struct.pack("<I", byte))
+        call_import("IsDBCSLeadByteEx")
+        expect_eax(expected)
+
+    emit(b"\x48\x83\xEC\x38")  # Win64 shadow space and aligned local area.
+    emit(b"\xB9\x57\x13\x00\x00")
+    call_import("SetLastError")
+    for byte, expected in ((0x81, 1), (0x9F, 1), (0xE0, 1), (0xFC, 1),
+                           (0x80, 0), (0xA0, 0), (0xDF, 0), (0xFD, 0)):
+        query(932, byte, expected)
+    for page in (936, 949, 950):
+        for byte, expected in ((0x81, 1), (0xFE, 1), (0x80, 0), (0xFF, 0)):
+            query(page, byte, expected)
+    query(936, 0x81, 1, dirty_upper=True)
+    call_import("GetLastError")
+    expect_eax(0x1357)
+
+    for page in (0, 1252):
+        query(page, 0x81, 0)
+        call_import("GetLastError")
+        expect_eax(87)
+
+    emit(b"\xB9\xF5\xFF\xFF\xFF")  # GetStdHandle(STD_OUTPUT_HANDLE).
+    call_import("GetStdHandle")
+    emit(b"\x48\x89\xC1")
+    message_lea = emit(b"\x48\x8D\x15\x00\x00\x00\x00")
+    emit(b"\x41\xB8" + struct.pack("<I", len(message)))
+    emit(b"\x4C\x8D\x4C\x24\x28")
+    emit(b"\x48\xC7\x44\x24\x20\x00\x00\x00\x00")
+    call_import("WriteFile")
+    emit(b"\x84\xC0")
+    failures.append(emit(b"\x0F\x84\x00\x00\x00\x00"))
+    emit(b"\x31\xC9")
+    call_import("ExitProcess")
+    emit(b"\x0F\x0B")
+
+    failure_target = len(code)
+    emit(b"\xB9\x01\x00\x00\x00")
+    call_import("ExitProcess")
+    emit(b"\x0F\x0B")
+    message_rva = 0x1000 + len(code)
+    code.extend(message)
+    for branch in failures:
+        struct.pack_into("<i", code, branch + 2,
+                         failure_target - (branch + 6))
+    struct.pack_into("<i", code, message_lea + 3,
+                     message_rva - (0x1000 + message_lea + 7))
+    if len(code) > 0x800:
+        raise SystemExit(f"DBCSTEST.EXE .text exceeds 0x800 ({len(code)})")
+
+    module_name = "KERNEL32.dll"
+    module_rva = 0x20C0
+    ilt_rva = 0x2040
+    iat_rva = 0x2080
+    name_cursor = 0x20D0
+    name_rvas = {}
+    for name in imports:
+        name_rvas[name] = name_cursor
+        name_cursor += 2 + len(name) + 1
+    if name_cursor > 0x2600:
+        raise SystemExit("DBCSTEST.EXE import names exceed .idata")
+
+    for name, calls in iat_calls.items():
+        target = iat_rva + imports.index(name) * 8
+        for call in calls:
+            struct.pack_into("<i", code, call + 2,
+                             target - (0x1000 + call + 6))
+    output[0x200:0x200 + len(code)] = code
+
+    idata_file = 0xA00
+    struct.pack_into("<IIIII", output, idata_file,
+                     ilt_rva, 0, 0, module_rva, iat_rva)
+    module_bytes = module_name.encode("ascii") + b"\0"
+    module_file = idata_file + module_rva - 0x2000
+    output[module_file:module_file + len(module_bytes)] = module_bytes
+    for index, name in enumerate(imports):
+        name_rva = name_rvas[name]
+        struct.pack_into("<Q", output,
+                         idata_file + ilt_rva - 0x2000 + index * 8,
+                         name_rva)
+        struct.pack_into("<Q", output,
+                         idata_file + iat_rva - 0x2000 + index * 8,
+                         name_rva)
+        name_file = idata_file + name_rva - 0x2000
+        output[name_file:name_file + 2] = b"\0\0"
+        output[name_file + 2:name_file + 2 + len(name) + 1] = (
+            name.encode("ascii") + b"\0")
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_bytes(output)
+    print(f"Created {output_path} ({len(output)} bytes).")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", metavar="OUTPUT.EXE")
@@ -1934,6 +2096,9 @@ def main() -> None:
     parser.add_argument("--crt-string-suite", action="store_true",
                         help="build a 4096-byte PE fixture exercising memchr, "
                              "strncmp, _strnicmp, wcslen, and GetStartupInfoA")
+    parser.add_argument("--dbcs-suite", action="store_true",
+                        help="build a 4096-byte PE fixture exercising the "
+                             "bounded IsDBCSLeadByteEx subset")
     args = parser.parse_args()
     if args.error_suite:
         build_error_suite(pathlib.Path(args.output))
@@ -1952,6 +2117,9 @@ def main() -> None:
         return
     if args.crt_string_suite:
         build_crt_string_suite(pathlib.Path(args.output))
+        return
+    if args.dbcs_suite:
+        build_dbcs_suite(pathlib.Path(args.output))
         return
     expected_command_line = args.expect_command_line
     if expected_command_line is not None:

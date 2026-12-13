@@ -35,7 +35,7 @@ int main(int argc, char** argv)
         "\"VirtualAlloc\":%u,\"VirtualFree\":%u,\"GetProcessHeap\":%u,\"HeapAlloc\":%u,\"HeapFree\":%u,"
         "\"CreateFileA\":%u,\"ReadFile\":%u,\"CloseHandle\":%u,\"SetFilePointer\":%u,\"SetFilePointerEx\":%u,"
         "\"GetFileSizeEx\":%u,\"GetFileAttributesA\":%u,\"GetFileAttributesW\":%u,\"GetTickCount64\":%u,\"GetStartupInfoA\":%u,\"GetFileType\":%u,"
-        "\"GetCurrentProcessId\":%u,\"GetProcessAffinityMask\":%u,\"SetProcessAffinityMask\":%u,\"GetCurrentProcess\":%u,\"GetCurrentThreadId\":%u,\"GetCurrentThread\":%u,\"GetThreadPriority\":%u,\"Sleep\":%u,\"GetFileSize\":%u,\"SetLastError\":%u,\"GetTickCount\":%u,"
+        "\"GetCurrentProcessId\":%u,\"GetProcessAffinityMask\":%u,\"SetProcessAffinityMask\":%u,\"IsDBCSLeadByteEx\":%u,\"GetCurrentProcess\":%u,\"GetCurrentThreadId\":%u,\"GetCurrentThread\":%u,\"GetThreadPriority\":%u,\"Sleep\":%u,\"GetFileSize\":%u,\"SetLastError\":%u,\"GetTickCount\":%u,"
         "\"QueryPerformanceCounter\":%u,\"QueryPerformanceFrequency\":%u,"
         "\"memcpy\":%u,\"memmove\":%u,\"memset\":%u,\"memcmp\":%u,"
         "\"strlen\":%u,\"strcmp\":%u,\"strcpy\":%u,\"malloc\":%u,\"calloc\":%u,\"realloc\":%u,\"free\":%u,"
@@ -68,6 +68,7 @@ int main(int argc, char** argv)
         (unsigned)GET_CURRENT_PROCESS_ID_OFFSET,
         (unsigned)GET_PROCESS_AFFINITY_MASK_OFFSET,
         (unsigned)SET_PROCESS_AFFINITY_MASK_OFFSET,
+        (unsigned)IS_DBCS_LEAD_BYTE_EX_OFFSET,
         (unsigned)GET_CURRENT_PROCESS_OFFSET,
         (unsigned)GET_CURRENT_THREAD_ID_OFFSET,
         (unsigned)GET_CURRENT_THREAD_OFFSET,

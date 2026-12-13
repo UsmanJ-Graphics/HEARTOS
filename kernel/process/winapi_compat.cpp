@@ -401,6 +401,17 @@ namespace WinAPI
             }
             offset = SET_PROCESS_AFFINITY_MASK_OFFSET;
         }
+        else if (equal_ascii_case_insensitive(import.name,
+                                               "IsDBCSLeadByteEx"))
+        {
+            if (!equal_ascii_case_insensitive(module.name, "KERNEL32.dll"))
+            {
+                if (error)
+                    *error = Error::UnsupportedImport;
+                return false;
+            }
+            offset = IS_DBCS_LEAD_BYTE_EX_OFFSET;
+        }
         else if (equal_ascii_case_insensitive(import.name, "GetCurrentProcess"))
             offset = GET_CURRENT_PROCESS_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "SetEvent"))
@@ -1632,6 +1643,53 @@ namespace WinAPI
             0xCD, 0x80,                               // int 0x80
             0x5F, 0xC3                                // pop rdi; ret
         };
+        /* IsDBCSLeadByteEx supports CP932 and the common 0x81-0xFE range
+           shared by CP936/949/950. Unsupported code pages map -EINVAL to
+           ERROR_INVALID_PARAMETER through the existing tail thunk. */
+        static const uint8_t is_dbcs_lead_byte_ex[] = {
+            0x81, 0xE9, 0xA4, 0x03, 0x00, 0x00,       // sub ecx,932
+            0x83, 0xF9, 0x12,                         // cmp ecx,18
+            0x77, 0x00,                               // ja unsupported
+            0xB8, 0x11, 0x00, 0x06, 0x00,             // supported deltas: 0,4,17,18
+            0x0F, 0xA3, 0xC8,                         // bt eax,ecx
+            0x73, 0x00,                               // jnc unsupported
+            0x85, 0xC9,                               // test ecx,ecx
+            0x74, 0x00,                               // jz CP932 range helper
+            0xE9, 0x00, 0x00, 0x00, 0x00              // jmp common range helper
+        };
+        constexpr uint32_t IS_DBCS_UNSUPPORTED_JA_OFFSET = 9;
+        constexpr uint32_t IS_DBCS_UNSUPPORTED_JNC_OFFSET = 19;
+        constexpr uint32_t IS_DBCS_CP932_JZ_OFFSET = 23;
+        constexpr uint32_t IS_DBCS_GENERIC_JMP_OFFSET = 25;
+        static const uint8_t is_dbcs_lead_byte_ex_error[] = {
+            0x6A, 0xEA, 0x58,                         // -EINVAL
+            0xE9, 0x00, 0x00, 0x00, 0x00              // tail_err_ret0 (patched)
+        };
+        static const uint8_t is_dbcs_lead_byte_ex_cp932[] = {
+            0x80, 0xFA, 0x81,                         // cmp dl,0x81
+            0x72, 0x00,                               // jb .false
+            0x80, 0xFA, 0x9F,                         // cmp dl,0x9F
+            0x76, 0x00,                               // jbe .true
+            0x80, 0xFA, 0xE0,                         // cmp dl,0xE0
+            0x72, 0x00,                               // jb .false
+            0x80, 0xFA, 0xFC,                         // cmp dl,0xFC
+            0x77, 0x00,                               // ja .false
+            0xB8, 0x01, 0x00, 0x00, 0x00,             // .true: mov eax,TRUE
+            0xC3,
+            0x31, 0xC0,                               // .false: xor eax,eax
+            0xC3
+        };
+        constexpr uint32_t IS_DBCS_CP932_FALSE_OFFSET = 26;
+        constexpr uint32_t IS_DBCS_CP932_TRUE_OFFSET = 20;
+        static const uint8_t is_dbcs_lead_byte_ex_generic[] = {
+            0x31, 0xC0,                               // xor eax,eax
+            0x80, 0xFA, 0x81,                         // cmp dl,0x81
+            0x0F, 0x93, 0xC0,                         // setae al
+            0x80, 0xFA, 0xFE,                         // cmp dl,0xFE
+            0x0F, 0x96, 0xC1,                         // setbe cl
+            0x20, 0xC8,                               // and al,cl
+            0xC3
+        };
 
         /* GetFileSize(handle, high): kernel returns low DWORD and safely
            writes the optional high DWORD, or an errno becomes INVALID_FILE_SIZE. */
@@ -1875,6 +1933,43 @@ namespace WinAPI
         static_assert(sizeof(sleep) <=
                       GET_FILE_SIZE_OFFSET - SLEEP_OFFSET,
                       "stub overlap");
+        static_assert(SLEEP_OFFSET + sizeof(sleep) <=
+                          IS_DBCS_LEAD_BYTE_EX_OFFSET &&
+                      IS_DBCS_LEAD_BYTE_EX_OFFSET +
+                              sizeof(is_dbcs_lead_byte_ex) <=
+                          GET_FILE_SIZE_OFFSET,
+                      "IsDBCSLeadByteEx entry overlaps neighboring stubs");
+        static_assert(GET_FILE_SIZE_OFFSET + sizeof(get_file_size) <=
+                          IS_DBCS_LEAD_BYTE_EX_CP932_OFFSET &&
+                      IS_DBCS_LEAD_BYTE_EX_CP932_OFFSET +
+                              sizeof(is_dbcs_lead_byte_ex_cp932) <=
+                          SET_LAST_ERROR_OFFSET,
+                      "IsDBCSLeadByteEx CP932 helper overlaps neighboring stubs");
+        static_assert(QUERY_PERFORMANCE_COUNTER_OFFSET +
+                              sizeof(query_performance_counter) <=
+                          IS_DBCS_LEAD_BYTE_EX_GENERIC_OFFSET &&
+                      IS_DBCS_LEAD_BYTE_EX_GENERIC_OFFSET +
+                              sizeof(is_dbcs_lead_byte_ex_generic) <=
+                          QUERY_PERFORMANCE_FREQUENCY_OFFSET,
+                      "IsDBCSLeadByteEx common helper overlaps neighboring stubs");
+        static_assert(SET_EVENT_OFFSET + sizeof(set_event) <=
+                          IS_DBCS_LEAD_BYTE_EX_ERROR_OFFSET &&
+                      IS_DBCS_LEAD_BYTE_EX_ERROR_OFFSET +
+                              sizeof(is_dbcs_lead_byte_ex_error) <=
+                          GET_CURRENT_THREAD_ID_OFFSET,
+                      "IsDBCSLeadByteEx error helper overlaps neighboring stubs");
+        static_assert(IS_DBCS_LEAD_BYTE_EX_OFFSET +
+                              sizeof(is_dbcs_lead_byte_ex) <= STUB_PAGE_SIZE &&
+                      IS_DBCS_LEAD_BYTE_EX_CP932_OFFSET +
+                              sizeof(is_dbcs_lead_byte_ex_cp932) <=
+                          STUB_PAGE_SIZE &&
+                      IS_DBCS_LEAD_BYTE_EX_GENERIC_OFFSET +
+                              sizeof(is_dbcs_lead_byte_ex_generic) <=
+                          STUB_PAGE_SIZE &&
+                      IS_DBCS_LEAD_BYTE_EX_ERROR_OFFSET +
+                              sizeof(is_dbcs_lead_byte_ex_error) <=
+                          STUB_PAGE_SIZE,
+                      "IsDBCSLeadByteEx code outside 4 KiB stub page");
         static_assert(sizeof(get_file_size) <=
                       SET_LAST_ERROR_OFFSET - GET_FILE_SIZE_OFFSET,
                       "stub overlap");
@@ -2111,6 +2206,17 @@ namespace WinAPI
         copy_code(page, GET_THREAD_PRIORITY_OFFSET, get_thread_priority,
                   sizeof(get_thread_priority));
         copy_code(page, SLEEP_OFFSET, sleep, sizeof(sleep));
+        copy_code(page, IS_DBCS_LEAD_BYTE_EX_OFFSET,
+                  is_dbcs_lead_byte_ex, sizeof(is_dbcs_lead_byte_ex));
+        copy_code(page, IS_DBCS_LEAD_BYTE_EX_ERROR_OFFSET,
+                  is_dbcs_lead_byte_ex_error,
+                  sizeof(is_dbcs_lead_byte_ex_error));
+        copy_code(page, IS_DBCS_LEAD_BYTE_EX_CP932_OFFSET,
+                  is_dbcs_lead_byte_ex_cp932,
+                  sizeof(is_dbcs_lead_byte_ex_cp932));
+        copy_code(page, IS_DBCS_LEAD_BYTE_EX_GENERIC_OFFSET,
+                  is_dbcs_lead_byte_ex_generic,
+                  sizeof(is_dbcs_lead_byte_ex_generic));
         copy_code(page, GET_FILE_SIZE_OFFSET, get_file_size,
                   sizeof(get_file_size));
         copy_code(page, SET_LAST_ERROR_OFFSET, set_last_error,
@@ -2249,6 +2355,41 @@ namespace WinAPI
                                 5, SET_LAST_ERROR_FROM_ERRNO_OFFSET) ||
             !patch_rel32_branch(page, TAIL_ERR_RET_QWORD_M1_CALL_OFFSET,
                                 5, SET_LAST_ERROR_FROM_ERRNO_OFFSET) ||
+            !patch_rel8_branch(
+                page, IS_DBCS_LEAD_BYTE_EX_OFFSET +
+                          IS_DBCS_UNSUPPORTED_JA_OFFSET,
+                2, IS_DBCS_LEAD_BYTE_EX_ERROR_OFFSET) ||
+            !patch_rel8_branch(
+                page, IS_DBCS_LEAD_BYTE_EX_OFFSET +
+                          IS_DBCS_UNSUPPORTED_JNC_OFFSET,
+                2, IS_DBCS_LEAD_BYTE_EX_ERROR_OFFSET) ||
+            !patch_rel8_branch(
+                page, IS_DBCS_LEAD_BYTE_EX_OFFSET +
+                          IS_DBCS_CP932_JZ_OFFSET,
+                2, IS_DBCS_LEAD_BYTE_EX_CP932_OFFSET) ||
+            !patch_rel32_branch(
+                page, IS_DBCS_LEAD_BYTE_EX_OFFSET +
+                          IS_DBCS_GENERIC_JMP_OFFSET,
+                5, IS_DBCS_LEAD_BYTE_EX_GENERIC_OFFSET) ||
+            !patch_rel32_branch(
+                page, IS_DBCS_LEAD_BYTE_EX_ERROR_OFFSET + 3,
+                5, TAIL_ERR_RET0_OFFSET) ||
+            !patch_rel8_branch(
+                page, IS_DBCS_LEAD_BYTE_EX_CP932_OFFSET + 3,
+                2, IS_DBCS_LEAD_BYTE_EX_CP932_OFFSET +
+                       IS_DBCS_CP932_FALSE_OFFSET) ||
+            !patch_rel8_branch(
+                page, IS_DBCS_LEAD_BYTE_EX_CP932_OFFSET + 8,
+                2, IS_DBCS_LEAD_BYTE_EX_CP932_OFFSET +
+                       IS_DBCS_CP932_TRUE_OFFSET) ||
+            !patch_rel8_branch(
+                page, IS_DBCS_LEAD_BYTE_EX_CP932_OFFSET + 13,
+                2, IS_DBCS_LEAD_BYTE_EX_CP932_OFFSET +
+                       IS_DBCS_CP932_FALSE_OFFSET) ||
+            !patch_rel8_branch(
+                page, IS_DBCS_LEAD_BYTE_EX_CP932_OFFSET + 18,
+                2, IS_DBCS_LEAD_BYTE_EX_CP932_OFFSET +
+                       IS_DBCS_CP932_FALSE_OFFSET) ||
             !patch_rel8_branch(
                 page, CRT_STRNICMP_OFFSET + 6, 2,
                 CRT_STRNICMP_OFFSET + 41) ||

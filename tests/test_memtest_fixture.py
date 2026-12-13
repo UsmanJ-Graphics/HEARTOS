@@ -751,6 +751,15 @@ def _build_crt_string_fixture(workdir, name="STRTEST.EXE"):
     return bytearray(out.read_bytes())
 
 
+def _build_dbcs_fixture(workdir, name="DBCSTEST.EXE"):
+    out = workdir / name
+    subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "build_memory_api_pe64.py"),
+         str(out), "--dbcs-suite"],
+        check=True, stdout=subprocess.DEVNULL)
+    return bytearray(out.read_bytes())
+
+
 def _expected_command_line(module_path, arguments):
     text = module_path
     if text.startswith("/"):
@@ -824,6 +833,7 @@ class Env:
         by_name["GetThreadPriority"] = "GetThreadPriority"
         by_name["GetProcessAffinityMask"] = "GetProcessAffinityMask"
         by_name["SetProcessAffinityMask"] = "SetProcessAffinityMask"
+        by_name["IsDBCSLeadByteEx"] = "IsDBCSLeadByteEx"
         by_name["GetHandleInformation"] = "GetHandleInformation"
         by_name["DuplicateHandle"] = "DuplicateHandle"
         by_name["Sleep"] = "Sleep"
@@ -1850,6 +1860,11 @@ class MemtestAndStubTests(unittest.TestCase):
             "SetProcessAffinityMask", rcx=0xFFFFFFFFFFFFFFFF,
             rdx=1)[0], 1)
         self.assertEqual(self._last_error(e), affinity_last_error)
+        dbcs_last_error = 0xD1B2C3D4
+        e.call_stub("SetLastError", rcx=dbcs_last_error)
+        self.assertEqual(e.call_stub(
+            "IsDBCSLeadByteEx", rcx=932, rdx=0x81)[0], 1)
+        self.assertEqual(self._last_error(e), dbcs_last_error)
         e.call_stub("Sleep", rcx=1)
         self.assertEqual(e.call_stub("QueryPerformanceCounter", rcx=out_qword)[0], 1)
         self.assertEqual(e.call_stub("QueryPerformanceFrequency", rcx=out_qword)[0], 1)
@@ -1857,7 +1872,7 @@ class MemtestAndStubTests(unittest.TestCase):
             "GetTickCount", "GetTickCount64", "GetCurrentProcessId",
             "GetCurrentProcess", "GetCurrentThreadId", "GetCurrentThread",
             "GetThreadPriority", "GetProcessAffinityMask",
-            "SetProcessAffinityMask", "Sleep",
+            "SetProcessAffinityMask", "IsDBCSLeadByteEx", "Sleep",
             "QueryPerformanceCounter", "QueryPerformanceFrequency",
         ))
 
@@ -2318,6 +2333,52 @@ class MemtestAndStubTests(unittest.TestCase):
                 0xFFFFFFFFFFFFFFF4):
             self.assertEqual(
                 e.call_stub("GetStdHandle", rcx=standard_handle)[0], 1)
+
+    def test_dbcs_suite_pe_fixture_exits_zero(self):
+        pe = _build_dbcs_fixture(self.tmp)
+        self.assertEqual(len(pe), 4096)
+        imports = [name for _, name in _imports(pe)]
+        self.assertEqual(set(imports), {
+            "ExitProcess", "GetStdHandle", "WriteFile",
+            "IsDBCSLeadByteEx", "SetLastError", "GetLastError",
+        })
+        e = self.env(pe)
+        self.assertEqual(e.run_program(), ("exit", 0))
+        self.assertEqual(
+            bytes(e.k.out),
+            b"Win64 DBCS lead-byte query subset passed.\r\n")
+
+    def test_is_dbcs_lead_byte_ex_ranges_and_error_policy(self):
+        e = self.env(_build_crt_string_fixture(self.tmp))
+        e.call_stub("SetLastError", rcx=0x2468)
+        syscall_count = len(e.k.syscalls)
+        checks = (
+            (932, (0x81, 0x9F, 0xE0, 0xFC), 1),
+            (932, (0x80, 0xA0, 0xDF, 0xFD), 0),
+            (936, (0x81, 0xFE), 1),
+            (936, (0x80, 0xFF), 0),
+            (949, (0x81, 0xFE), 1),
+            (949, (0x80, 0xFF), 0),
+            (950, (0x81, 0xFE), 1),
+            (950, (0x80, 0xFF), 0),
+        )
+        for code_page, values, expected in checks:
+            for byte in values:
+                self.assertEqual(e.call_stub(
+                    "IsDBCSLeadByteEx", rcx=code_page, rdx=byte)[0],
+                    expected, (code_page, byte))
+                self.assertEqual(e.k.last_error, 0x2468)
+        self.assertEqual(len(e.k.syscalls), syscall_count)
+
+        self.assertEqual(e.call_stub(
+            "IsDBCSLeadByteEx", rcx=0xAABBCCDD000003A8,
+            rdx=0x1122334455667781)[0], 1)
+        self.assertEqual(e.k.last_error, 0x2468)
+        for unsupported in (0, 1252):
+            e.call_stub("SetLastError", rcx=0x9876)
+            self.assertEqual(e.call_stub(
+                "IsDBCSLeadByteEx", rcx=unsupported, rdx=0x81)[0], 0)
+            self.assertEqual(e.k.last_error, 87)
 
     def test_current_thread_priority_and_affinity_queries(self):
         pe = _build_crt_string_fixture(self.tmp)
