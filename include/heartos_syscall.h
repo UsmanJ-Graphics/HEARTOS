@@ -100,6 +100,9 @@
    R10=used-default output. Only CP_UTF8 and CP1252 are supported. */
 #define HEARTOS_SYSCALL_MULTIBYTE_TO_WIDECHAR 74
 #define HEARTOS_SYSCALL_WIDECHAR_TO_MULTIBYTE 75
+/* Bounded KERNEL32 VirtualQuery. RCX=address, RDX=flags (must be 0),
+   R8=output buffer, R9=output length, RBX=default (unused), R10=used-out. */
+#define HEARTOS_SYSCALL_VIRTUALQUERY 78
 /* Bounded module-name and built-in export lookup for the current process. */
 #define HEARTOS_SYSCALL_GET_BUILTIN_MODULE_HANDLE 76
 #define HEARTOS_SYSCALL_GET_BUILTIN_PROC_ADDRESS 77

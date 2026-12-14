@@ -1,5 +1,7 @@
 #include "process.hpp"
 
+#include "virtual_query.hpp"
+
 #include "scheduler.hpp"
 #include "../memory/virtual.hpp"
 #include "../memory/physical.hpp"
@@ -102,6 +104,9 @@ namespace
         ProcessSyncObject local_events[Process::MAX_PROCESS_EVENTS];
         ProcessSyncHandle local_event_handles[Process::MAX_PROCESS_EVENTS];
         uint64_t allocated_tls_indexes;
+        Process::WinAPI::TrackedRegion tracked_regions[
+            Process::WinAPI::MAX_TRACKED_REGIONS];
+        size_t tracked_region_count;
     };
 
     static char ascii_lower(char ch)
@@ -401,6 +406,10 @@ namespace
         process->user_stack_top = 0;
         process->wait_claimed = false;
         process->allocated_tls_indexes = 0;
+        process->tracked_region_count = 0;
+        for (size_t index = 0; index < Process::WinAPI::MAX_TRACKED_REGIONS;
+             ++index)
+            process->tracked_regions[index] = {};
         process->mailbox.reset();
         for (size_t index = 0; index < MAX_USER_ALLOCATIONS; ++index)
             process->user_allocations[index] = {};
@@ -1014,6 +1023,105 @@ namespace
                 Process::UserProcessKind::FaultSelfTest,
                 Process::USER_FAULT_EXIT_CODE);
     }
+}
+
+namespace Process
+{
+namespace WinAPI
+{
+
+    namespace
+    {
+        bool find_region_locked(const ProcessControlBlock* process,
+                                uint64_t address, TrackedRegion* region)
+        {
+            if (!process || !region)
+                return false;
+            for (size_t index = 0; index < process->tracked_region_count;
+                 ++index)
+            {
+                const TrackedRegion& candidate = process->tracked_regions[index];
+                if (address >= candidate.base &&
+                    address - candidate.base < candidate.size)
+                {
+                    *region = candidate;
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    bool track_memory_region(uint64_t process_id, uint64_t base,
+                             uint64_t allocation_base, uint64_t size,
+                             uint32_t protect, uint32_t type)
+    {
+        if (size == 0 || base > UINT64_MAX - size)
+            return false;
+        ProcessControlBlock* const process = find_process(process_id);
+        if (!process || process->tracked_region_count >=
+                          Process::WinAPI::MAX_TRACKED_REGIONS)
+            return false;
+        process->tracked_regions[process->tracked_region_count] = {
+            base, allocation_base, size, protect, type};
+        ++process->tracked_region_count;
+        return true;
+    }
+
+    bool query_memory_region(uint64_t process_id, uint64_t address,
+                             TrackedRegion* region)
+    {
+        return find_region_locked(find_process(process_id), address, region);
+    }
+
+    uint64_t virtual_query(uint64_t lp_address, uint32_t flags,
+                           uint64_t lp_buffer, uint64_t dw_length)
+    {
+        if (flags != 0)
+        {
+            Scheduler::set_current_last_error(ERROR_INVALID_PARAMETER);
+            return 0;
+        }
+        if (!lp_buffer)
+        {
+            Scheduler::set_current_last_error(ERROR_INVALID_PARAMETER);
+            return 0;
+        }
+        if (dw_length < sizeof(MemoryBasicInformation64))
+        {
+            Scheduler::set_current_last_error(ERROR_INVALID_PARAMETER);
+            return 0;
+        }
+        if (!Memory::Virtual::user_range_writable(lp_buffer, dw_length))
+        {
+            Scheduler::set_current_last_error(ERROR_NOACCESS);
+            return 0;
+        }
+        TrackedRegion region{};
+        if (!query_memory_region(Scheduler::current_process_id(), lp_address,
+                                 &region))
+        {
+            Scheduler::set_current_last_error(ERROR_INVALID_PARAMETER);
+            return 0;
+        }
+        MemoryBasicInformation64 info{};
+        info.base_address = region.base;
+        info.allocation_base = region.allocation_base;
+        info.allocation_protect = region.protect;
+        info.region_size = region.size;
+        info.state = MEM_COMMIT;
+        info.protect = region.protect;
+        info.type = region.type;
+        if (!Memory::Virtual::copy_to_user(lp_buffer, &info, sizeof(info)))
+        {
+            Scheduler::set_current_last_error(ERROR_NOACCESS);
+            return 0;
+        }
+        /* Success preserves the thread's prior last-error. */
+        return static_cast<uint64_t>(sizeof(info));
+    }
+
+}
 }
 
 namespace Process

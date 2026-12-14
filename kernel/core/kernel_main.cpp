@@ -1018,6 +1018,8 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                     "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0REALLOC.EXE\0ATOMTEST.EXE\0TLSTEST.EXE\0CRITSECT.EXE\0STRTEST.EXE\0DBCSTEST.EXE\0WIDETEST.EXE\0";
                                 const char expected_module_names[] =
                                     "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0REALLOC.EXE\0ATOMTEST.EXE\0TLSTEST.EXE\0CRITSECT.EXE\0STRTEST.EXE\0DBCSTEST.EXE\0WIDETEST.EXE\0MODULETEST.EXE\0";
+                                const char expected_virtualquery_names[] =
+                                    "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0REALLOC.EXE\0ATOMTEST.EXE\0TLSTEST.EXE\0CRITSECT.EXE\0STRTEST.EXE\0DBCSTEST.EXE\0WIDETEST.EXE\0MODULETEST.EXE\0VIRTUALQUERY.EXE\0";
                                 const int64_t listed_bytes = VFS::list_root(
                                     listed_names, sizeof(listed_names));
                                 const char* const expected_options[] = {
@@ -1037,7 +1039,8 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                     expected_crt_string_names,
                                     expected_dbcs_names,
                                     expected_wide_names,
-                                    expected_module_names
+                                    expected_module_names,
+                                    expected_virtualquery_names
                                 };
                                 const size_t expected_lengths[] = {
                                     sizeof(expected_base_names) - 1,
@@ -1056,13 +1059,14 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                     sizeof(expected_crt_string_names) - 1,
                                     sizeof(expected_dbcs_names) - 1,
                                     sizeof(expected_wide_names) - 1,
-                                    sizeof(expected_module_names) - 1
+                                    sizeof(expected_module_names) - 1,
+                                    sizeof(expected_virtualquery_names) - 1
                                 };
                                 const char persisted_config_name[] =
                                     "HSHELL.CFG";
                                 bool listing_test_passed = false;
                                 for (size_t option = 0;
-                                     option < 17 && !listing_test_passed;
+                                             option < 18 && !listing_test_passed;
                                      ++option)
                                 {
                                     const size_t expected_length =

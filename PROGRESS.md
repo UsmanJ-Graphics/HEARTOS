@@ -1,8 +1,8 @@
 # HeartOS Progress Report
 
-**Reviewed:** 2026-12-08
+**Reviewed:** 2026-12-13
 
-**Current work:** Compact roadmap review through Phase 7; Phase 17 work is preserved while earlier phases are closed out.
+**Current work:** Phase 17 bounded Win64 compatibility continues. The MODULETEST launcher fixture and FAT32/VFS root-listing self-test are QEMU-verified; broad Windows runtime support remains incomplete.
 
 **Latest prior GUI QEMU result:** A fresh UEFI build booted with zero errors and zero
 warnings. QEMU interaction confirmed visible-window focus cycling, focused
@@ -513,14 +513,42 @@ kernel flags. QEMU boot verification remains pending. This provides
 module-name compatibility only, not DLL loading or broad Windows application
 support.
 
-The matching 4096-byte `MODULETEST.EXE` fixture is now generated as part of
-the launcher disk and reproducibility check. Its Unicorn run checks NULL and
-named module lookup, success last-error preservation, supported-export
-resolution, and unknown-module/name/ordinal failures. The FAT32/PE host test
-checks that the fixture is listed, loaded, inspected, and bound to the
-existing stubs. These host checks pass; launching it in QEMU remains pending.
+The matching 4096-byte `MODULETEST.EXE` fixture is generated as part of the
+launcher disk and reproducibility check. Its Unicorn run checks NULL and named
+module lookup, success last-error preservation, supported-export resolution,
+and unknown-module/name/ordinal failures. The FAT32/PE host test checks that
+the fixture is listed, loaded, inspected, and bound to existing stubs. QEMU
+confirmed `FAT32/VFS root listing self-test passed`, zero boot errors and
+warnings, and `hrun moduletest.exe` printed its success line and exited with
+code zero. The root-listing diagnostic had rejected the newly added filename
+ because its accepted-name table stopped at WIDETEST; the table now includes
+ MODULETEST. This closes that specific filesystem diagnostic, not general
+ write-enabled FAT32 or broad Windows application support.
 
-## Progress estimate
+## VirtualQuery (host verified; QEMU pending)
+- Bounded KERNEL32 `VirtualQuery` is syscall 78; syscall 76
+  `GET_BUILTIN_MODULE_HANDLE` and 77 `GET_BUILTIN_PROC_ADDRESS` are preserved.
+- Tracks current-process regions from actual page-table permissions: PE image
+  pages split where protection differs, the command-line page, WinAPI stub page,
+  and process stack. Regions are attached before the process can run and cleared
+  on teardown; there is no global region table or guessed fixed address.
+- `MEMORY_BASIC_INFORMATION` uses the 48-byte x86-64 layout, with size and field
+  offsets asserted in `kernel/process/virtual_query.hpp`.
+- Reports only regions HeartOS can establish accurately. Unknown addresses fail
+  with `ERROR_INVALID_PARAMETER` (87); invalid output buffers fail safely.
+  Success preserves last-error and returns 48.
+- `VirtualQuery` resolves only from `KERNEL32.dll`. Syscall 78 marshals Win64
+  arguments, validates the output range, and copies through `copy_to_user`.
+- Host region and layout tests pass. The full Unicorn fixture suite
+  (`python tests/test_memtest_fixture.py -v`) passes 82 tests, including the
+  generated `VIRTUALQUERY.EXE` and real stub ABI. That fixture initially failed
+  in QEMU due to incorrect fixture arguments/layout; those fixture defects are
+  corrected, but the rebuilt image still needs a QEMU rerun.
+- `VIRTUALQUERY.EXE` is included in the reproducible launcher disk. QEMU
+  acceptance remains pending: run `hrun VIRTUALQUERY.EXE` and confirm its
+  success line and exit code 0.
+
+ ## Progress estimate
 
 - **Full HeartOS vision: about 28%.** This is a scope-weighted estimate, not a
   count of completed checklist lines. Core boot/kernel foundations, bounded

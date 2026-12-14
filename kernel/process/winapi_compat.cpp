@@ -503,6 +503,19 @@ namespace WinAPI
             }
             offset = GET_PROC_ADDRESS_OFFSET;
         }
+        else if (equal_ascii_case_insensitive(import.name, "VirtualQuery"))
+        {
+            /* Bounded KERNEL32 VirtualQuery is resolved only from KERNEL32.dll;
+               modern Windows may route it through KernelBase or API-sets, which
+               this shim deliberately does not implement. */
+            if (!equal_ascii_case_insensitive(module.name, "KERNEL32.dll"))
+            {
+                if (error)
+                    *error = Error::UnsupportedImport;
+                return false;
+            }
+            offset = VIRTUALQUERY_OFFSET;
+        }
         else if (equal_ascii_case_insensitive(import.name, "GetModuleFileNameA"))
             offset = GET_MODULE_FILE_NAME_A_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetModuleFileNameW"))
@@ -1901,6 +1914,23 @@ namespace WinAPI
         };
         constexpr uint32_t GET_FILE_SIZE_ERRNO_JMP_OFFSET = 23;
 
+        /* Bounded VirtualQuery stub.
+           Marshals the Win64 calling convention (RCX=lpAddress,
+           RDX=lpBuffer, R8=dwLength) into the HeartOS int 0x80 ABI
+           (RCX=address, RDX=flags=0, R8=output buffer, R9=dwLength), then
+           raises syscall 78. RCX (lpAddress) is preserved; RAX, RDX, R8, R9
+           are all Win64-volatile, so nonvolatile registers (RDI, RSI, RBX,
+           RBP, R12-R15) are untouched. The kernel sets Win32 last-error on
+           failure and preserves it on success. */
+        static const uint8_t virtualquery_stub[] = {
+            0x4D, 0x89, 0xC1,                     // mov r9, r8   (dwLength)
+            0x49, 0x89, 0xD0,                     // mov r8, rdx  (lpBuffer)
+            0x31, 0xD2,                           // xor edx, edx (flags = 0)
+            0xB8, 0x4E, 0, 0, 0,                  // mov eax, VIRTUALQUERY (78)
+            0xCD, 0x80,                           // int 0x80
+            0xC3                                  // ret
+        };
+
         /* Convert syscall errno values in RAX and store the Win32 error in the
            current thread's last-error slot. Handles ENOENT (-2), EBADF (-9),
            EACCES (-13), EFAULT (-14), EINVAL (-22), and EMFILE (-24); any
@@ -2036,6 +2066,13 @@ namespace WinAPI
                       WRITE_FILE_OFFSET - GET_LAST_ERROR_OFFSET, "stub overlap");
         static_assert(GET_LAST_ERROR_OFFSET + sizeof(get_last_error) <=
                       MULTIBYTE_TO_WIDECHAR_OFFSET, "stub overlap");
+        static_assert(WRITE_FILE_OFFSET + sizeof(write_console) <=
+                      VIRTUALQUERY_OFFSET,
+                      "write_console overlaps virtualquery");
+        static_assert(VIRTUALQUERY_OFFSET + sizeof(virtualquery_stub) <=
+                      VIRTUAL_ALLOC_OFFSET,
+                      "virtualquery overlaps virtual_alloc");
+        static_assert(sizeof(virtualquery_stub) <= 256, "stub too large for inline encoding");
         static_assert(sizeof(multi_byte_to_wide_char) <=
                       WRITE_FILE_OFFSET - MULTIBYTE_TO_WIDECHAR_OFFSET,
                       "stub overlap");
@@ -2340,6 +2377,8 @@ namespace WinAPI
                   sizeof(write_console));
         copy_code(page, GET_LAST_ERROR_OFFSET, get_last_error,
                   sizeof(get_last_error));
+        copy_code(page, VIRTUALQUERY_OFFSET, virtualquery_stub,
+                  sizeof(virtualquery_stub));
         copy_code(page, MULTIBYTE_TO_WIDECHAR_OFFSET, multi_byte_to_wide_char,
                   sizeof(multi_byte_to_wide_char));
         copy_code(page, VIRTUAL_ALLOC_OFFSET, virtual_alloc,

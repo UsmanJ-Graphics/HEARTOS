@@ -76,6 +76,7 @@ SYS_MULTIBYTE_TO_WIDECHAR = 74
 SYS_WIDECHAR_TO_MULTIBYTE = 75
 SYS_GET_BUILTIN_MODULE_HANDLE = 76
 SYS_GET_BUILTIN_PROC_ADDRESS = 77
+SYS_VIRTUALQUERY = 78
 ERROR_MOD_NOT_FOUND, ERROR_PROC_NOT_FOUND, ERROR_NOACCESS = 126, 127, 998
 BUILTIN_MODULES = {
     "kernel32.dll": 1, "kernelbase.dll": 2,
@@ -549,6 +550,30 @@ class GuestKernel:
         elif rax == SYS_SET_LAST_ERROR:
             self.last_error = a1 & 0xFFFFFFFF
             ret = 0
+        elif rax == SYS_VIRTUALQUERY:
+            address, flags, output, length = rcx, a3, a5, r9
+            if flags != 0 or not output or length < 48:
+                self.last_error = 87
+                ret = 0
+            elif not self._writable(output, 48):
+                self.last_error = ERROR_NOACCESS
+                ret = 0
+            else:
+                if IMAGE_BASE + 0x1000 <= address < IMAGE_BASE + 0x2000:
+                    base, allocation, size = IMAGE_BASE + 0x1000, IMAGE_BASE, 0x1000
+                    protect, region_type = 0x20, 0x1000000
+                elif STACK_LOW <= address < STACK_TOP:
+                    base, allocation, size = STACK_LOW, STACK_LOW, STACK_TOP - STACK_LOW
+                    protect, region_type = 0x04, 0x20000
+                else:
+                    self.last_error = 87
+                    ret = 0
+                    base = None
+                if base is not None:
+                    self.uc.mem_write(output, struct.pack(
+                        "<QQIHHQIIII", base, allocation, protect, 0, 0,
+                        size, 0x1000, protect, region_type, 0))
+                    ret = 48
         elif rax == SYS_GET_BUILTIN_MODULE_HANDLE:
             name, error = self._wstr_ascii_bounded(a1, 63)
             if error:
@@ -1089,6 +1114,15 @@ def _build_module_fixture(workdir, name="MODULETEST.EXE"):
     return bytearray(out.read_bytes())
 
 
+def _build_virtualquery_fixture(workdir, name="VIRTUALQUERY.EXE"):
+    out = workdir / name
+    subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "build_virtualquery_pe64.py"),
+         str(out), "--virtualquery-suite"],
+        check=True, stdout=subprocess.DEVNULL)
+    return bytearray(out.read_bytes())
+
+
 def _expected_command_line(module_path, arguments):
     text = module_path
     if text.startswith("/"):
@@ -1182,6 +1216,7 @@ class Env:
         by_name["GetModuleHandleA"] = "GetModuleHandleA"
         by_name["GetModuleHandleW"] = "GetModuleHandleW"
         by_name["GetProcAddress"] = "GetProcAddress"
+        by_name["VirtualQuery"] = "VirtualQuery"
         by_name["GetModuleFileNameA"] = "GetModuleFileNameA"
         by_name["GetModuleFileNameW"] = "GetModuleFileNameW"
         by_name["AddAtomA"] = "AddAtomA"
@@ -2409,6 +2444,20 @@ class MemtestAndStubTests(unittest.TestCase):
         self.assertEqual(self._last_error(e), critical_last_error)
         covered.update(SYS_CRITICAL_SECTION)
 
+        vq_buffer = 0x40007100
+        virtualquery_last_error = self._seed(e, 0xA55A1234)
+        self.assertEqual(e.call_stub(
+            "VirtualQuery", rcx=IMAGE_BASE + 0x1000, rdx=vq_buffer,
+            r8=48)[0], 48)
+        vq = bytes(e.uc.mem_read(vq_buffer, 48))
+        self.assertEqual(struct.unpack_from("<Q", vq, 0)[0], IMAGE_BASE + 0x1000)
+        self.assertEqual(struct.unpack_from("<Q", vq, 8)[0], IMAGE_BASE)
+        self.assertEqual(struct.unpack_from("<I", vq, 32)[0], 0x1000)
+        self.assertEqual(struct.unpack_from("<I", vq, 36)[0], 0x20)
+        self.assertEqual(struct.unpack_from("<I", vq, 40)[0], 0x1000000)
+        self.assertEqual(self._last_error(e), virtualquery_last_error)
+        covered.add("VirtualQuery")
+
         # Verify ExitProcess forwards 32-bit exit code even with dirty upper RAX.
         e_exit = Env(self.pe, self.stubs, self.off, command_line_page=self.command_line_page)
         e_exit.call_stub("ExitProcess", rcx=0xDEAD00000000004D)
@@ -2815,6 +2864,23 @@ class MemtestAndStubTests(unittest.TestCase):
         numbers = [number for number, _ in e.k.syscalls]
         self.assertIn(76, numbers)  # GET_BUILTIN_MODULE_HANDLE
         self.assertIn(77, numbers)  # GET_BUILTIN_PROC_ADDRESS
+
+    def test_virtualquery_suite_pe_fixture_exercises_real_stub_abi(self):
+        pe = _build_virtualquery_fixture(self.tmp)
+        self.assertEqual(len(pe), 4096)
+        imports = [name for _, name in _imports(pe)]
+        self.assertEqual(set(imports), {
+            "ExitProcess", "GetStdHandle", "WriteFile", "GetLastError",
+            "SetLastError", "VirtualQuery",
+        })
+        e = self.env(pe)
+        self.assertEqual(e.run_program(), ("exit", 0), e.k.syscalls)
+        self.assertEqual(bytes(e.k.out),
+                         b"Win64 VirtualQuery region query passed.\r\n")
+        calls = [args for number, args in e.k.syscalls
+                 if number == SYS_VIRTUALQUERY]
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(e.k.last_error, 87)
 
     def test_is_dbcs_lead_byte_ex_ranges_and_error_policy(self):
         e = self.env(_build_crt_string_fixture(self.tmp))

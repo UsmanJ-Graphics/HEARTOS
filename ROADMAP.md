@@ -164,6 +164,8 @@ checked only by the boot self-tests (`make run-uefi`).
 - [x] Bounded synchronous Win64 memory, read-only file, seek, size, attribute, timing, CRT-primitive, and per-thread last-error APIs (host and Unicorn verified; supplied QEMU log shows clean boot and default MEMTEST exit 0)
 - [x] Command-line arguments (`GetCommandLineA/W` from `hrun`, printable ASCII bounded to 256 arg bytes / 320 chars) and deterministic host/Unicorn PE fixture suite (QEMU default MEMTEST path verified)
 - [x] Win64 ABI audit of supported stubs: nonvolatile registers, stack restoration, internal-call alignment/shadow space, DWORD handling, and return trampoline (55 Unicorn tests; supplied QEMU default fixture exits 0)
+- [x] Bounded `GetModuleHandleW` / `GetProcAddress` lookup for built-in shim modules and existing exports; `MODULETEST.EXE` passed Unicorn, PE/VFS host, reproducibility, and QEMU checks (QEMU boot errors/warnings 0)
+- [x] Bounded KERNEL32 `VirtualQuery` at syscall 78; region tracking from actual page-table permissions, `MEMORY_BASIC_INFORMATION` x86-64 layout, safe user-copy, host tests pass; `VIRTUALQUERY.EXE` is included in the generated launcher disk; QEMU verification pending
 - [ ] Broader user-space Windows runtime (file writes, async I/O, threads, and additional Win32 APIs)
 - GUI subsystem and window/message APIs
 - Dynamic linking and broader Win32 compatibility

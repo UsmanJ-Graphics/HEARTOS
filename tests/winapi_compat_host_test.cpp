@@ -1525,6 +1525,30 @@ int main()
         !check_rel32_target(
             page, Process::WinAPI::RETURN_TO_EXIT_OFFSET + 2, 5, 0xE9,
             Process::WinAPI::EXIT_PROCESS_OFFSET) ||
+        page[Process::WinAPI::VIRTUALQUERY_OFFSET] != 0x4D ||
+        page[Process::WinAPI::VIRTUALQUERY_OFFSET + 1] != 0x89 ||
+        page[Process::WinAPI::VIRTUALQUERY_OFFSET + 2] != 0xC1 ||
+        page[Process::WinAPI::VIRTUALQUERY_OFFSET + 3] != 0x49 ||
+        page[Process::WinAPI::VIRTUALQUERY_OFFSET + 4] != 0x89 ||
+        page[Process::WinAPI::VIRTUALQUERY_OFFSET + 5] != 0xD0 ||
+        page[Process::WinAPI::VIRTUALQUERY_OFFSET + 6] != 0x31 ||
+        page[Process::WinAPI::VIRTUALQUERY_OFFSET + 7] != 0xD2 ||
+        page[Process::WinAPI::VIRTUALQUERY_OFFSET] != 0x4D ||
+        page[Process::WinAPI::VIRTUALQUERY_OFFSET + 1] != 0x89 ||
+        page[Process::WinAPI::VIRTUALQUERY_OFFSET + 2] != 0xC1 ||
+        page[Process::WinAPI::VIRTUALQUERY_OFFSET + 3] != 0x49 ||
+        page[Process::WinAPI::VIRTUALQUERY_OFFSET + 4] != 0x89 ||
+        page[Process::WinAPI::VIRTUALQUERY_OFFSET + 5] != 0xD0 ||
+        page[Process::WinAPI::VIRTUALQUERY_OFFSET + 6] != 0x31 ||
+        page[Process::WinAPI::VIRTUALQUERY_OFFSET + 7] != 0xD2 ||
+        page[Process::WinAPI::VIRTUALQUERY_OFFSET + 8] != 0xB8 ||
+        page[Process::WinAPI::VIRTUALQUERY_OFFSET + 9] != 0x4E ||
+        page[Process::WinAPI::VIRTUALQUERY_OFFSET + 10] != 0x00 ||
+        page[Process::WinAPI::VIRTUALQUERY_OFFSET + 11] != 0x00 ||
+        page[Process::WinAPI::VIRTUALQUERY_OFFSET + 12] != 0x00 ||
+        page[Process::WinAPI::VIRTUALQUERY_OFFSET + 13] != 0xCD ||
+        page[Process::WinAPI::VIRTUALQUERY_OFFSET + 14] != 0x80 ||
+        page[Process::WinAPI::VIRTUALQUERY_OFFSET + 15] != 0xC3 ||
         Process::WinAPI::build_stub_page(page, 32))
     {
         std::fputs("FAIL: build bounded Win64 compatibility stub page\n", stderr);

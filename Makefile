@@ -37,7 +37,7 @@ UEFI_USB_IMAGE:=$(BUILD)/heartos-uefi-usb.img
 AHCI_TEST_DISK:=$(BUILD)/heartos-ahci-test.img
 AHCI_LAUNCHER_DISK:=$(BUILD)/heartos-launcher-test.img
 
-.PHONY: all bios uefi usb-image run run-vga run-uefi run-uefi-existing-test-disk require-existing-test-disk clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-pe64 test-pe-loader test-winapi-compat test-user-realloc test-vfs-seek test-memory test-nx-permissions test-user-process-policy test-virtual-memory test-shell-path test-shell-hai check-shell-hai-production test-shell-config test-shell-config-persist test-elf64-disk test-valve-manager test-valve-authorization test-heart-state-machine test-heart-instincts test-heart-protection-flow test-heart-ai test-heart-ai-model-bounds test-heart-ai-bridge heart-ai-bridge-freestanding test-heart-ai-training train-heart-ai test-cpu-accounting test-telemetry-sample test-gui-transition test-reproducible-fixtures test-capability-probe test-overwrite-pointer-probe test-syscall-buffer-probe test-heart-self-test-history test-ring3-selftest-code
+.PHONY: all bios uefi usb-image run run-vga run-uefi run-uefi-existing-test-disk require-existing-test-disk clean check test prepare-ahci-test-disk prepare-ahci-launcher-disk test-filesystem test-fat32-copy test-elf64 test-pe64 test-pe-loader test-winapi-compat test-virtual-query-layout test-virtual-query test-user-realloc test-vfs-seek test-memory test-nx-permissions test-user-process-policy test-virtual-memory test-shell-path test-shell-hai check-shell-hai-production test-shell-config test-shell-config-persist test-elf64-disk test-valve-manager test-valve-authorization test-heart-state-machine test-heart-instincts test-heart-protection-flow test-heart-ai test-heart-ai-model-bounds test-heart-ai-bridge heart-ai-bridge-freestanding test-heart-ai-training train-heart-ai test-cpu-accounting test-telemetry-sample test-gui-transition test-reproducible-fixtures test-capability-probe test-overwrite-pointer-probe test-syscall-buffer-probe test-heart-self-test-history test-ring3-selftest-code
 
 all: bios uefi
 
@@ -384,8 +384,11 @@ $(BUILD)/WIDETEST.EXE: scripts/build_memory_api_pe64.py | $(BUILD)
 $(BUILD)/MODULETEST.EXE: scripts/build_memory_api_pe64.py | $(BUILD)
 	$(PYTHON) $< $@ --module-test
 
-prepare-ahci-launcher-disk: $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF $(BUILD)/BADPTR.ELF $(BUILD)/LOWBASE.EXE $(BUILD)/REALLOC.EXE $(BUILD)/ATOMTEST.EXE $(BUILD)/TLSTEST.EXE $(BUILD)/CRITSECT.EXE $(BUILD)/STRTEST.EXE $(BUILD)/DBCSTEST.EXE $(BUILD)/WIDETEST.EXE $(BUILD)/MODULETEST.EXE | $(BUILD)
-	$(PYTHON) scripts/create_ahci_test_disk.py $(AHCI_LAUNCHER_DISK) $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF $(BUILD)/BADPTR.ELF $(BUILD)/LOWBASE.EXE $(BUILD)/REALLOC.EXE $(BUILD)/ATOMTEST.EXE $(BUILD)/TLSTEST.EXE $(BUILD)/CRITSECT.EXE $(BUILD)/STRTEST.EXE $(BUILD)/DBCSTEST.EXE $(BUILD)/WIDETEST.EXE $(BUILD)/MODULETEST.EXE
+$(BUILD)/VIRTUALQUERY.EXE: scripts/build_virtualquery_pe64.py | $(BUILD)
+	$(PYTHON) $< $@ --virtualquery-suite
+
+prepare-ahci-launcher-disk: $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF $(BUILD)/BADPTR.ELF $(BUILD)/LOWBASE.EXE $(BUILD)/REALLOC.EXE $(BUILD)/ATOMTEST.EXE $(BUILD)/TLSTEST.EXE $(BUILD)/CRITSECT.EXE $(BUILD)/STRTEST.EXE $(BUILD)/DBCSTEST.EXE $(BUILD)/WIDETEST.EXE $(BUILD)/MODULETEST.EXE $(BUILD)/VIRTUALQUERY.EXE | $(BUILD)
+	$(PYTHON) scripts/create_ahci_test_disk.py $(AHCI_LAUNCHER_DISK) $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF $(BUILD)/BADPTR.ELF $(BUILD)/LOWBASE.EXE $(BUILD)/REALLOC.EXE $(BUILD)/ATOMTEST.EXE $(BUILD)/TLSTEST.EXE $(BUILD)/CRITSECT.EXE $(BUILD)/STRTEST.EXE $(BUILD)/DBCSTEST.EXE $(BUILD)/WIDETEST.EXE $(BUILD)/MODULETEST.EXE $(BUILD)/VIRTUALQUERY.EXE
 
 $(BUILD)/fat32_path_host_test: tests/fat32_path_host_test.cpp kernel/filesystem/fat32.cpp kernel/filesystem/vfs.cpp kernel/filesystem/fat32.hpp kernel/filesystem/vfs.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \
@@ -428,6 +431,21 @@ $(BUILD)/winapi_compat_host_test: tests/winapi_compat_host_test.cpp kernel/proce
 
 test-winapi-compat: $(BUILD)/winapi_compat_host_test
 	$(BUILD)/winapi_compat_host_test
+
+$(BUILD)/virtual_query_layout_host_test: tests/virtual_query_layout_host_test.cpp kernel/process/virtual_query.hpp | $(BUILD)
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. $< -o $@
+
+test-virtual-query-layout: $(BUILD)/virtual_query_layout_host_test
+	$(BUILD)/virtual_query_layout_host_test
+
+$(BUILD)/virtual_query_host_test: tests/virtual_query_host_test.cpp kernel/process/process.cpp kernel/process/process.hpp kernel/ipc/message_queue.cpp kernel/filesystem/vfs.cpp kernel/memory/virtual.cpp kernel/memory/virtual.hpp kernel/memory/physical.cpp kernel/memory/physical.hpp | $(BUILD)
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -DHEARTOS_SCHEDULER_HOST_TEST -I. \
+		tests/virtual_query_host_test.cpp kernel/process/process.cpp \
+		kernel/ipc/message_queue.cpp kernel/filesystem/vfs.cpp \
+		kernel/memory/virtual.cpp kernel/memory/physical.cpp -o $@
+
+test-virtual-query: $(BUILD)/virtual_query_host_test
+	$(BUILD)/virtual_query_host_test
 
 $(BUILD)/user_realloc_host_test: tests/user_realloc_host_test.cpp kernel/process/process.cpp kernel/process/process.hpp kernel/ipc/message_queue.cpp kernel/filesystem/vfs.cpp kernel/memory/virtual.cpp kernel/memory/virtual.hpp kernel/memory/physical.cpp kernel/memory/physical.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -DHEARTOS_SCHEDULER_HOST_TEST -I. \
@@ -590,6 +608,8 @@ test:
 	$(MAKE) test-pe64
 	$(MAKE) test-pe-loader
 	$(MAKE) test-winapi-compat
+	$(MAKE) test-virtual-query-layout
+	$(MAKE) test-virtual-query
 	$(MAKE) test-user-realloc
 	$(MAKE) test-local-atom
 	$(MAKE) test-vfs-seek

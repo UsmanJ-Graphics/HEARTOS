@@ -2,6 +2,7 @@
 
 #include "pe64.hpp"
 #include "process.hpp"
+#include "virtual_query.hpp"
 #include "winapi_compat.hpp"
 #include "../core/logger.hpp"
 #include "../filesystem/vfs.hpp"
@@ -821,6 +822,103 @@ namespace PE64
         uint64_t process_id = 0;
         const uint64_t user_entry = image_base +
             (pe_plan.entry - pe_plan.preferred_base);
+
+        /* Build the region list from the actual page-table permissions while
+           the loader still owns the address space (create_user_process
+           transfers ownership and resets the process control block). Regions
+           describe real mappings: PE image pages split where permissions
+           differ, the command-line page, the WinAPI stub page, and the stack. */
+        Process::WinAPI::TrackedRegion pending[
+            Process::WinAPI::MAX_TRACKED_REGIONS];
+        size_t pending_count = 0;
+        bool regions_prepared = false;
+        {
+            constexpr uint64_t PAGE = Memory::Virtual::PAGE_SIZE;
+            const uint64_t image_end = image_base + pe_plan.image_size;
+            uint64_t run_base = 0;
+            Memory::Virtual::UserPagePermissions run_perms = 0;
+            bool run_active = false;
+            auto protect_for = [](Memory::Virtual::UserPagePermissions perms)
+                -> uint32_t
+            {
+                using P = Memory::Virtual::UserPagePermission;
+                if (perms ==
+                    (static_cast<uint8_t>(P::UserPageRead) |
+                     static_cast<uint8_t>(P::UserPageExecute)))
+                    return Process::WinAPI::PAGE_EXECUTE_READ;
+                if (perms ==
+                    (static_cast<uint8_t>(P::UserPageRead) |
+                     static_cast<uint8_t>(P::UserPageWrite)))
+                    return Process::WinAPI::PAGE_READWRITE;
+                if (perms == static_cast<uint8_t>(P::UserPageRead))
+                    return Process::WinAPI::PAGE_READONLY;
+                return Process::WinAPI::PAGE_NOACCESS;
+            };
+            auto add_run = [&](uint64_t run_base, uint64_t run_end,
+                               uint32_t protect, uint32_t type) -> bool
+            {
+                if (protect == Process::WinAPI::PAGE_NOACCESS ||
+                    pending_count >= Process::WinAPI::MAX_TRACKED_REGIONS)
+                    return false;
+                pending[pending_count++] = {run_base, image_base,
+                    run_end - run_base, protect, type};
+                return true;
+            };
+            bool loop_ok = true;
+            for (uint64_t page_rva = 0; page_rva < pe_plan.image_size;
+                 page_rva += PAGE)
+            {
+                Memory::Virtual::UserPagePermissions perms = 0;
+                if (!Memory::Virtual::user_page_permissions_in_address_space(
+                        &address_space, image_base + page_rva, &perms) ||
+                    !Memory::Virtual::valid_user_page_permissions(perms))
+                {
+                    loop_ok = false;
+                    break;
+                }
+                if (!run_active)
+                {
+                    run_base = image_base + page_rva;
+                    run_perms = perms;
+                    run_active = true;
+                }
+                else if (perms != run_perms)
+                {
+                    if (!add_run(run_base, image_base + page_rva,
+                                 protect_for(run_perms),
+                                 Process::WinAPI::MEM_IMAGE))
+                    {
+                        loop_ok = false;
+                        break;
+                    }
+                    run_base = image_base + page_rva;
+                    run_perms = perms;
+                }
+            }
+            regions_prepared = loop_ok &&
+                add_run(run_base, image_end, protect_for(run_perms),
+                        Process::WinAPI::MEM_IMAGE);
+            if (regions_prepared)
+                regions_prepared =
+                    add_run(stub_base, stub_base + Memory::Virtual::PAGE_SIZE,
+                            Process::WinAPI::PAGE_EXECUTE_READ,
+                            Process::WinAPI::MEM_PRIVATE) &&
+                    add_run(command_line_page_base,
+                            command_line_page_base + Memory::Virtual::PAGE_SIZE,
+                            Process::WinAPI::PAGE_READONLY,
+                            Process::WinAPI::MEM_PRIVATE) &&
+                    add_run(stack_base,
+                            stack_base +
+                                PE_STACK_PAGES * Memory::Virtual::PAGE_SIZE,
+                            Process::WinAPI::PAGE_READWRITE,
+                            Process::WinAPI::MEM_PRIVATE);
+        }
+        if (!regions_prepared)
+        {
+            release_image(&address_space, owned_count);
+            return launch_error("PE launcher could not prepare tracked regions.");
+        }
+
         if (!Process::create_user_process(&address_space, user_entry,
                                           initial_stack, &process_id,
                                           Process::UserProcessKind::Application))
@@ -828,6 +926,20 @@ namespace PE64
             release_image(&address_space, owned_count);
             return launch_error("PE launcher could not create the user process.");
         }
+
+        /* Attach the regions before the process can run; teardown clears
+           them via clear_process. */
+        for (size_t index = 0; index < pending_count; ++index)
+        {
+            const Process::WinAPI::TrackedRegion& region = pending[index];
+            if (!Process::WinAPI::track_memory_region(
+                    process_id, region.base, region.allocation_base,
+                    region.size, region.protect, region.type))
+            {
+                return launch_error("PE launcher could not track a memory region.");
+            }
+        }
+
         int32_t child_status = 0;
         if (!Process::wait_for_process(process_id, &child_status))
         {

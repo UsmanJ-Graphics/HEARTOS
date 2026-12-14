@@ -21,6 +21,7 @@
 #include "../process/winapi_codepage.hpp"
 #include "../process/elf_loader.hpp"
 #include "../process/pe_loader.hpp"
+#include "../process/virtual_query.hpp"
 #include "../security/authorization.hpp"
 #include "../ipc/message_queue.hpp"
 #include "../filesystem/fat32.hpp"
@@ -374,6 +375,24 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         number = Interrupts::timer_ticks();
         user_test_tick_value = number;
         user_test_saw_ticks = true;
+        return 0;
+    }
+
+    if (number == Syscall::VIRTUALQUERY)
+    {
+        /* Bounded VirtualQuery – the Win64 calling convention places
+           lpAddress in RCX, lpBuffer in RDX, dwLength in R8; this kernel's
+           int 0x80 ABI expects RCX=address, RDX=flags (must be 0),
+           R8=output buffer, R9=output length, so the KERNEL32 stub shuffles
+           the arguments before the interrupt. Only regions tracked for the
+           current process are described; anything else fails closed. */
+        const uint64_t lp_address = interrupt_frame[-3]; /* RCX */
+        const uint32_t  flags     = (uint32_t)interrupt_frame[-4]; /* RDX */
+        const uint64_t lp_buffer  = interrupt_frame[-8]; /* R8 */
+        const uint64_t dw_length  = interrupt_frame[-9]; /* R9 */
+
+        number = Process::WinAPI::virtual_query(lp_address, flags,
+                                                lp_buffer, dw_length);
         return 0;
     }
 

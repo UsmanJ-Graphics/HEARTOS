@@ -31,7 +31,7 @@ int main(int argc, char** argv)
     std::fwrite(command_line_page.data(), 1, command_line_page.size(), f);
     std::fclose(f);
     f = std::fopen(argv[2], "w"); if (!f) return 1;
-    std::fprintf(f, "{\"ExitProcess\":%u,\"GetStdHandle\":%u,\"WriteFile\":%u,\"GetLastError\":%u,"
+    std::fprintf(f, "{\"ExitProcess\":%u,\"GetStdHandle\":%u,\"WriteFile\":%u,\"VirtualQuery\":%u,\"GetLastError\":%u,"
         "\"VirtualAlloc\":%u,\"VirtualFree\":%u,\"GetProcessHeap\":%u,\"HeapAlloc\":%u,\"HeapFree\":%u,"
         "\"CreateFileA\":%u,\"ReadFile\":%u,\"CloseHandle\":%u,\"SetFilePointer\":%u,\"SetFilePointerEx\":%u,"
         "\"GetFileSizeEx\":%u,\"GetFileAttributesA\":%u,\"GetFileAttributesW\":%u,\"GetTickCount64\":%u,\"GetStartupInfoA\":%u,\"GetFileType\":%u,"
@@ -55,6 +55,7 @@ int main(int argc, char** argv)
         "\"MultiByteToWideChar\":%u,\"WideCharToMultiByte\":%u,"
         "\"ReturnToExit\":%u,\"StubPageSize\":%u}\n",
         (unsigned)EXIT_PROCESS_OFFSET, (unsigned)GET_STD_HANDLE_OFFSET, (unsigned)WRITE_FILE_OFFSET,
+        (unsigned)VIRTUALQUERY_OFFSET,
         (unsigned)GET_LAST_ERROR_OFFSET, (unsigned)VIRTUAL_ALLOC_OFFSET, (unsigned)VIRTUAL_FREE_OFFSET,
         (unsigned)GET_PROCESS_HEAP_OFFSET, (unsigned)HEAP_ALLOC_OFFSET, (unsigned)HEAP_FREE_OFFSET,
         (unsigned)CREATE_FILE_A_OFFSET, (unsigned)READ_FILE_OFFSET, (unsigned)CLOSE_HANDLE_OFFSET,

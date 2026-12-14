@@ -198,8 +198,8 @@ an unknown module, export name, and ordinal. It is exactly 4096 bytes and is
 included in the reproducible AHCI launcher image. `tests/test_memtest_fixture.py`
 executes it with the real generated stubs under Unicorn; the disk host test
 checks VFS loading, PE inspection, and import binding. These host checks do
-not establish boot-level execution; run `hrun moduletest.exe` in QEMU and
-confirm its success message and zero exit code.
+not establish boot-level execution by themselves. A QEMU run confirmed the
+fixture's success message and zero exit code, with no boot errors or warnings.
 The bounded CRT `calloc(count, size)` stub rejects zero count/size and
 unsigned multiplication overflow before calling the existing per-process
 user-memory allocator; `malloc` and `calloc` record exact requested byte sizes
@@ -556,6 +556,29 @@ a mapped Win32 error code on failure within the limits of HeartOS's syscall ABI:
   failures (`rax == 0`) to `ERROR_NOT_ENOUGH_MEMORY` (8); `VirtualFree` and
   `HeapFree` map `USER_MEMORY_FREE` failures (`rax == 0`) to
   `ERROR_INVALID_PARAMETER` (87).
+- `VirtualQuery(lpAddress, lpBuffer, dwLength)` is syscall `78` and is resolved
+  only as a `KERNEL32.dll` export. It reports only regions HeartOS tracks for
+  the current process from actual page-table permissions: PE image pages split
+  where permissions differ, the command-line page, the WinAPI stub page, and
+  the process stack. It reports `MEM_COMMIT` state, the observed `PAGE_*`
+  protection, and `MEM_IMAGE` or `MEM_PRIVATE` type; address classes HeartOS
+  cannot establish (demand-zero heap pages not yet faulted in, shared kernel
+  mappings, alias regions) are not described and return
+  `ERROR_INVALID_PARAMETER` (87) with zero bytes written. Non-zero flags, a
+  null output buffer, a `dwLength` below `sizeof(MEMORY_BASIC_INFORMATION)`
+  (48 bytes on x86-64), or an unwritable output buffer fail closed and set an
+  appropriate Win32 error; successful queries preserve the prior last-error and
+  return the structure size. `MEMORY_BASIC_INFORMATION` uses the documented
+  x86-64 layout (BaseAddress 0, AllocationBase 8, AllocationProtect 16,
+  PartitionId 20, RegionSize 24, State 32, Protect 36, Type 40) and its size
+  and field offsets are static-asserted.
+- `VIRTUALQUERY.EXE` is a deterministic 4096-byte fixture on the generated
+  launcher disk. Its Unicorn test runs the real generated WinAPI stub and checks
+  executable-image and stack queries, success last-error preservation, and the
+  unknown-address error. The initial QEMU attempt returned exit code 1 because
+  the fixture passed incorrect arguments and checked incorrect structure offsets;
+  those fixture issues were corrected. A QEMU run of the rebuilt image is still
+  required to verify kernel integration.
 - Known syscall ABI ambiguities: `USER_MEMORY_ALLOCATE` collapses the 16 MiB
   size cap, 64-allocation table limit, and address-space exhaustion into `0`;
   `USER_MEMORY_FREE` collapses null, unowned, and double-free failures into
