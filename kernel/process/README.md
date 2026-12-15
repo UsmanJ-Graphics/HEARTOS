@@ -796,3 +796,72 @@ dynamic TLS and CRT fixtures still exit zero. This does not initialize TLS or
 run the target. Future work must validate inner TLS metadata, implement
 process-private TLS template/zero-fill and index/vector, install per-thread
 Win64 TLS context, and call validated callbacks in order under ring-3 isolation.
+
+
+### Phase 17 — consolidated CRT and static TLS metadata increment
+
+The preceding TLSREJ checkpoint is now guest-verified by the supplied serial
+log: the explicit unsupported-static-TLS diagnostic was followed by shell
+recovery. TLSTEST, STRTEST, TERMTEST, VPROTECT and VIRTUALQUERY exited zero;
+boot recorded zero errors/warnings. The following changes are a new increment
+with host evidence only.
+
+Named imports and built-in export lookup support these additional functions
+only from `MSVCRT.dll` (not UCRTBASE, Kernel32, KernelBase or API sets):
+
+| Export / Win64 signature | Supported semantics | Stub offset |
+| --- | --- | --- |
+| `int strcoll(const char*, const char*)` | Fixed C locale, unsigned byte lexical comparison (same existing strcmp stub) | `0x940` |
+| `int wcscoll(const uint16_t*, const uint16_t*)` | Fixed C locale, unsigned 16-bit code-unit lexical comparison | `0x894` |
+| `size_t strxfrm(char*, const char*, size_t)` | Return source length excluding NUL; copy including NUL only if count > length | `0x298` |
+| `size_t wcsxfrm(uint16_t*, const uint16_t*, size_t)` | Same in 16-bit code units | `0xA12` |
+| `uint16_t towlower(uint16_t)` | ASCII A–Z only; other units including WEOF unchanged | `0x0C0` |
+| `uint16_t towupper(uint16_t)` | ASCII a–z only; other units including WEOF unchanged | `0x728` |
+| `void _initterm(void (**first)(), void (**last)())` | Invoke nonnull entries in order over half-open pointer range; empty/reversed range no-op | `0xBDD` |
+
+Collation returns negative/zero/positive. Transform capacity zero permits a
+null destination; insufficient capacity leaves destination untouched (bounded
+choice for otherwise unspecified output). Valid terminated source strings and
+nonoverlapping valid destination buffers are required. No locale switching,
+Unicode linguistic collation, locale data exports, `errno` or invalid-parameter
+handler support. These are ring-3 routines, not privileged user-copy syscalls;
+invalid memory access follows existing guest fault termination/isolation, not
+kernel dereference. The fixed-C-locale routines never modify last-error.
+`_initterm` itself does not change last-error but called guest routines may.
+It requires a valid pointer array and Win64-ABI callbacks; it uses 32-byte
+shadow space and correct nested-call alignment, preserves nonvolatile RSI/RDI,
+skips null entries and provides no exception unwinding. It does not implement
+`__getmainargs`, onexit lists, CRT data imports, or loader-managed TLS callbacks.
+Existing stub bytes outside the six newly occupied slots remain unchanged.
+
+Static TLS preflight now also reads the 40-byte directory from the bounded
+file view. Preferred-image VAs are converted to RVAs without dereferencing guest
+addresses. Nonempty template must be in a readable, file-backed section;
+zero-fill plus template is bounded to 32 MiB. The 4-byte aligned TLS index must
+be in a writable mapped section (including BSS). The optional 8-byte aligned
+callback vector must be file-backed, terminate with NUL within 64 callbacks,
+and reference executable file-backed bytes inside the image. Reserved TLS
+characteristics bits and reserved alignment value are rejected. This is a
+bounded policy, not support for arbitrary PE TLS layouts. Invalid or out-of-
+subset metadata is rejected as InvalidStaticTlsDirectory. Valid metadata still
+returns UnsupportedStaticTls before creating a child process; no template
+allocation, GS base, TEB, index write or callback invocation is enabled.
+The supplied target still returns UnsupportedStaticTls on read-only inspection.
+
+LOCTEST.EXE is a deterministic 4096-byte synthetic fixture. Its guest code tests
+C-locale case mapping, collation, transform capacity and termination, last-error
+preservation, and `_initterm` order, null entries, callback alignment and shadow
+space. It is appended to the existing FAT32 launcher disk; older positional
+fixture arguments remain accepted. The expected QEMU success line is
+`Win64 CRT C-locale and _initterm subset passed.` followed by exit code zero.
+Host native synthetic stubs (not PE files) pass 65,536 code-unit case checks,
+collation/transform checks and initializer callback-order tests. Host PE parser,
+loader, import binding, VFS/disk checks and freestanding object compilation
+pass. The supplied Ubuntu log confirms full fixture reproducibility, native
+CRT behavior, and QEMU LOCTEST acceptance (exit zero, boot errors/warnings
+zero), with successful dynamic TLS, STRTEST, TERMTEST, VIRTUALQUERY and
+VPROTECT regression runs and intentional TLSREJ rejection. A host-only
+wrong-DLL test copied a 32-character name plus NUL into a 32-byte import
+field; the corrected test passes with fortified libc checks, with Ubuntu
+repeat pending. Optional Unicorn execution remains pending. Target resolver
+matches 67/145 entries (78 unresolved); the target executable was never run.

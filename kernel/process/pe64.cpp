@@ -9,6 +9,7 @@ namespace
     constexpr size_t SECTION_HEADER_SIZE = 40;
     constexpr size_t TLS_DIRECTORY_INDEX = 9;
     constexpr uint32_t TLS64_DIRECTORY_SIZE = 40;
+    constexpr uint64_t MAX_STATIC_TLS_CALLBACKS = 64;
     constexpr uint16_t IMAGE_FILE_MACHINE_AMD64 = 0x8664;
     constexpr uint16_t IMAGE_FILE_EXECUTABLE_IMAGE = 0x0002;
     constexpr uint16_t IMAGE_FILE_DLL = 0x2000;
@@ -134,6 +135,92 @@ namespace
                 continue;
             *offset = static_cast<size_t>(section.raw_offset) + delta;
             return true;
+        }
+        return false;
+    }
+
+    // Convert untrusted preferred-image VAs to bounded RVAs; never dereference
+    // guest addresses. The entire requested range must be in one mapped section.
+    bool tls_range(const Process::PE64::ImagePlan& plan, uint64_t va,
+                   uint64_t length, uint32_t flags, uint32_t* rva)
+    {
+        if (va < plan.preferred_base || length == 0)
+            return false;
+        const uint64_t relative = va - plan.preferred_base;
+        if (relative >= plan.image_size || length > plan.image_size - relative)
+            return false;
+        for (size_t i = 0; i < plan.section_count; ++i)
+        {
+            const auto& section = plan.sections[i];
+            const uint64_t size = section.virtual_size > section.raw_size
+                ? section.virtual_size : section.raw_size;
+            if (relative >= section.virtual_address &&
+                relative - section.virtual_address < size &&
+                length <= size - (relative - section.virtual_address) &&
+                (section.characteristics & flags) == flags)
+            {
+                *rva = static_cast<uint32_t>(relative);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Validate only the bounded static TLS subset we could eventually launch.
+    // Index may be in BSS; nonempty template and callback vector must be
+    // file-backed. The callback vector is limited to 64 entries plus NUL.
+    bool validate_static_tls(const Process::PE64::FileView& view,
+                             const Process::PE64::ImagePlan& plan,
+                             size_t directory_offset)
+    {
+        uint8_t directory[TLS64_DIRECTORY_SIZE];
+        if (!Process::PE64::copy_from_file_view(view, directory_offset,
+                                               directory, sizeof(directory)))
+            return false;
+        const uint64_t start = read_u64(directory);
+        const uint64_t end = read_u64(directory + 8);
+        const uint64_t index = read_u64(directory + 16);
+        const uint64_t callbacks = read_u64(directory + 24);
+        const uint32_t zero_fill = read_u32(directory + 32);
+        const uint32_t characteristics = read_u32(directory + 36);
+        if (end < start || end - start > Process::PE64::MAX_IMAGE_SIZE ||
+            zero_fill > Process::PE64::MAX_IMAGE_SIZE - (end - start) ||
+            (characteristics & ~uint32_t(0x00F00000)) != 0 ||
+            (characteristics & 0x00F00000) == 0x00F00000)
+            return false;
+        uint32_t rva = 0;
+        size_t file_offset = 0;
+        if (end != start)
+        {
+            if (!tls_range(plan, start, end - start, IMAGE_SCN_MEM_READ, &rva) ||
+                !rva_to_file_offset(view.total_size, plan, rva,
+                                    static_cast<size_t>(end - start), &file_offset))
+                return false;
+        }
+        else if (start != 0 && (start < plan.preferred_base ||
+                 start - plan.preferred_base > plan.image_size))
+            return false;
+        if ((index & 3) || !tls_range(plan, index, 4, IMAGE_SCN_MEM_WRITE, &rva))
+            return false;
+        if (callbacks == 0)
+            return true;
+        if (callbacks & 7)
+            return false;
+        for (uint64_t n = 0; n <= MAX_STATIC_TLS_CALLBACKS; ++n)
+        {
+            if (callbacks > UINT64_MAX - n * 8 ||
+                !tls_range(plan, callbacks + n * 8, 8, IMAGE_SCN_MEM_READ, &rva) ||
+                !rva_to_file_offset(view.total_size, plan, rva, 8, &file_offset))
+                return false;
+            uint64_t callback = 0;
+            if (!read_view_u64(view, file_offset, &callback))
+                return false;
+            if (callback == 0)
+                return true;
+            if (n == MAX_STATIC_TLS_CALLBACKS || !tls_range(plan, callback, 1,
+                                       IMAGE_SCN_MEM_EXECUTE, &rva) ||
+                !rva_to_file_offset(view.total_size, plan, rva, 1, &file_offset))
+                return false;
         }
         return false;
     }
@@ -583,8 +670,8 @@ namespace PE64
             return fail(Error::InvalidEntryPoint, error);
         /* Dynamic TLS APIs do not initialize an image's static TLS template,
            index/vector or callbacks. Reject declared TLS before import preflight
-           and child address-space creation. Validate only the directory envelope;
-           do not follow its embedded virtual addresses in this increment. */
+           and child address-space creation. Validate the directory envelope
+           and bounded inner metadata as file data, never as live pointers. */
         if (directory_count > TLS_DIRECTORY_INDEX)
         {
             const size_t entry = optional_offset + PE32_PLUS_FIXED_SIZE +
@@ -600,7 +687,8 @@ namespace PE64
                     tls_rva >= image_size_field ||
                     tls_size > image_size_field - tls_rva ||
                     !rva_to_file_offset(image_size, *plan, tls_rva,
-                                        tls_size, &file_offset))
+                                        tls_size, &file_offset) ||
+                    !validate_static_tls(view, *plan, file_offset))
                     return fail(Error::InvalidStaticTlsDirectory, error);
                 return fail(Error::UnsupportedStaticTls, error);
             }

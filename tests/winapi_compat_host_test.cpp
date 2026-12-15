@@ -508,6 +508,45 @@ int main()
             CRT_ISSPACE_OFFSET + sizeof(expected) > CRT_MALLOC_OFFSET)
             return std::fputs("FAIL: isspace stub layout\n", stderr), 1;
         std::puts("PASS: bounded MSVCRT isspace import and Win64 stub layout");
+        const struct { const char* name; uint32_t offset; } locale[] = {
+            {"strcoll", CRT_STRCMP_OFFSET}, {"wcscoll", CRT_WCSCOLL_OFFSET},
+            {"strxfrm", CRT_STRXFRM_OFFSET}, {"wcsxfrm", CRT_WCSXFRM_OFFSET},
+            {"towlower", CRT_TOWLOWER_OFFSET}, {"towupper", CRT_TOWUPPER_OFFSET},
+            {"_initterm", CRT_INITTERM_OFFSET},
+        };
+        for (const auto& item : locale)
+        {
+            std::strcpy(crt.name, "MSVCRT.dll");
+            std::strcpy(symbol.name, item.name);
+            symbol.by_ordinal = false;
+            if (!resolve_import(crt, symbol, 0x50000000, &address, &error) ||
+                address != 0x50000000 + item.offset ||
+                !resolve_export("MSVCRT.dll", item.name, 0x50000000, &address, &error) ||
+                address != 0x50000000 + item.offset)
+                return std::fputs("FAIL: C-locale resolution\n", stderr), 1;
+            // The fixed import-module field holds at most 31 characters plus NUL.
+            // Exercise a representable API-set name through both paths, and
+            // the full overlong name only through the bounded string resolver.
+            for (const char* name : {"KERNEL32.dll", "UCRTBASE.dll", "api-ms-win-crt-string-l1-1-0"})
+            {
+                const size_t length = std::strlen(name);
+                if (length >= sizeof(crt.name))
+                    return std::fputs("FAIL: C-locale test module name too long\n", stderr), 1;
+                std::memcpy(crt.name, name, length + 1);
+                if (resolve_import(crt, symbol, 0x50000000, &address, &error) ||
+                    error != Error::UnsupportedImport ||
+                    resolve_export(name, item.name, 0x50000000, &address, &error) ||
+                    error != Error::UnsupportedImport)
+                    return std::fputs("FAIL: C-locale wrong DLL\n", stderr), 1;
+            }
+            constexpr char overlong_module[] = "api-ms-win-crt-string-l1-1-0.dll";
+            static_assert(sizeof(overlong_module) == sizeof(crt.name) + 1,
+                          "test must cover the first unrepresentable name length");
+            if (resolve_export(overlong_module, item.name, 0x50000000, &address, &error) ||
+                error != Error::UnsupportedModule)
+                return std::fputs("FAIL: C-locale overlong DLL\n", stderr), 1;
+        }
+        std::puts("PASS: six C-locale imports and MSVCRT _initterm dynamic resolution");
     }
     Process::PE64::ImportModule module{};
     Process::PE64::Import import{};

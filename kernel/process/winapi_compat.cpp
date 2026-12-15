@@ -293,7 +293,14 @@ namespace WinAPI
             equal_ascii_case_insensitive(import.name, "strncmp") ||
             equal_ascii_case_insensitive(import.name, "_strnicmp") ||
             equal_ascii_case_insensitive(import.name, "wcslen") ||
-            equal_ascii_case_insensitive(import.name, "isspace");
+            equal_ascii_case_insensitive(import.name, "isspace") ||
+            equal_ascii_case_insensitive(import.name, "strcoll") ||
+            equal_ascii_case_insensitive(import.name, "wcscoll") ||
+            equal_ascii_case_insensitive(import.name, "strxfrm") ||
+            equal_ascii_case_insensitive(import.name, "wcsxfrm") ||
+            equal_ascii_case_insensitive(import.name, "towlower") ||
+            equal_ascii_case_insensitive(import.name, "towupper") ||
+            equal_ascii_case_insensitive(import.name, "_initterm");
         if (crt_module != crt_export)
         {
             if (error)
@@ -508,6 +515,42 @@ namespace WinAPI
             }
             offset = CRT_ISSPACE_OFFSET;
         }
+        else if (equal_ascii_case_insensitive(import.name, "strcoll") ||
+                 equal_ascii_case_insensitive(import.name, "wcscoll") ||
+                 equal_ascii_case_insensitive(import.name, "strxfrm") ||
+                 equal_ascii_case_insensitive(import.name, "wcsxfrm") ||
+                 equal_ascii_case_insensitive(import.name, "towlower") ||
+                 equal_ascii_case_insensitive(import.name, "towupper"))
+        {
+            if (!equal_ascii_case_insensitive(module.name, "MSVCRT.dll"))
+            {
+                if (error)
+                    *error = Error::UnsupportedImport;
+                return false;
+            }
+            if (equal_ascii_case_insensitive(import.name, "strcoll"))
+                offset = CRT_STRCMP_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "wcscoll"))
+                offset = CRT_WCSCOLL_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "strxfrm"))
+                offset = CRT_STRXFRM_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "wcsxfrm"))
+                offset = CRT_WCSXFRM_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "towlower"))
+                offset = CRT_TOWLOWER_OFFSET;
+            else
+                offset = CRT_TOWUPPER_OFFSET;
+        }
+        else if (equal_ascii_case_insensitive(import.name, "_initterm"))
+        {
+            if (!equal_ascii_case_insensitive(module.name, "MSVCRT.dll"))
+            {
+                if (error)
+                    *error = Error::UnsupportedImport;
+                return false;
+            }
+            offset = CRT_INITTERM_OFFSET;
+        }
         else if (equal_ascii_case_insensitive(import.name, "wcslen"))
             offset = CRT_WCSLEN_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetModuleHandleA"))
@@ -648,7 +691,13 @@ namespace WinAPI
             offset == CRT_MEMCHR_OFFSET ||
             offset == CRT_STRNCMP_OFFSET ||
             offset == CRT_STRNICMP_OFFSET ||
-            offset == CRT_WCSLEN_OFFSET;
+            offset == CRT_WCSLEN_OFFSET ||
+            offset == CRT_WCSCOLL_OFFSET ||
+            offset == CRT_TOWLOWER_OFFSET ||
+            offset == CRT_TOWUPPER_OFFSET ||
+            offset == CRT_STRXFRM_OFFSET ||
+            offset == CRT_WCSXFRM_OFFSET ||
+            offset == CRT_INITTERM_OFFSET;
         if (crt_module != crt_export)
         {
             if (error)
@@ -1597,6 +1646,44 @@ namespace WinAPI
             0x4C, 0x89, 0xC0,                         // rax = destination
             0xC3
         };
+        /* _initterm(first,last): iterate [first,last) of guest function
+           pointers, skip NULL, and call each using Win64 shadow space and
+           alignment. RSI/RDI are preserved; callbacks must obey Win64 ABI. */
+        static const uint8_t crt_initterm[] = {
+            0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x51, 0x5E, 0x52, 0x5F,
+            0x48, 0x39, 0xFE, 0x73, 0x0C, 0xFC, 0x48, 0xAD, 0x48, 0x85,
+            0xC0, 0x74, 0xF3, 0xFF, 0xD0, 0xEB, 0xEF, 0x48, 0x83, 0xC4,
+            0x28, 0x5F, 0x5E, 0xC3,
+        };
+        /* MSVCRT C-locale subset. Windows wint_t/WCHAR are 16-bit.
+           All operations execute in ring 3, use volatile registers only,
+           and never touch last-error. Transform returns source length and
+           copies including NUL only when capacity exceeds that length. */
+        static const uint8_t crt_towlower[] = {
+            0x0F, 0xB7, 0xC1, 0x8D, 0x50, 0xBF, 0x83, 0xFA, 0x19, 0x77, 0x03, 0x83,
+            0xC0, 0x20, 0xC3,
+        };
+        static const uint8_t crt_towupper[] = {
+            0x0F, 0xB7, 0xC1, 0x8D, 0x50, 0x9F, 0x83, 0xFA, 0x19, 0x77, 0x03, 0x83,
+            0xE8, 0x20, 0xC3,
+        };
+        static const uint8_t crt_wcscoll[] = {
+            0x0F, 0xB7, 0x01, 0x44, 0x0F, 0xB7, 0x0A, 0x44, 0x29, 0xC8, 0x75, 0x0F,
+            0x45, 0x85, 0xC9, 0x74, 0x0A, 0x48, 0x83, 0xC1, 0x02, 0x48, 0x83, 0xC2,
+            0x02, 0xEB, 0xE5, 0xC3,
+        };
+        static const uint8_t crt_strxfrm[] = {
+            0x31, 0xC0, 0x80, 0x3C, 0x02, 0x00, 0x74, 0x05, 0x48, 0xFF, 0xC0, 0xEB,
+            0xF5, 0x4C, 0x39, 0xC0, 0x73, 0x13, 0x45, 0x31, 0xC9, 0x46, 0x8A, 0x14,
+            0x0A, 0x46, 0x88, 0x14, 0x09, 0x49, 0xFF, 0xC1, 0x49, 0x39, 0xC1, 0x76,
+            0xF0, 0xC3,
+        };
+        static const uint8_t crt_wcsxfrm[] = {
+            0x31, 0xC0, 0x66, 0x83, 0x3C, 0x42, 0x00, 0x74, 0x05, 0x48, 0xFF, 0xC0,
+            0xEB, 0xF4, 0x4C, 0x39, 0xC0, 0x73, 0x15, 0x45, 0x31, 0xC9, 0x66, 0x46,
+            0x8B, 0x14, 0x4A, 0x66, 0x46, 0x89, 0x14, 0x49, 0x49, 0xFF, 0xC1, 0x49,
+            0x39, 0xC1, 0x76, 0xEE, 0xC3,
+        };
         /* MSVCRT isspace(int): fixed C locale; only HT through CR and SP.
            Use the low DWORD argument, return _SPACE (8) or zero, and touch
            no memory or last-error state. Out-of-domain integers return zero. */
@@ -2363,6 +2450,21 @@ namespace WinAPI
         static_assert(sizeof(crt_strcmp) <= CRT_STRCPY_OFFSET - CRT_STRCMP_OFFSET, "stub overlap");
         static_assert(sizeof(crt_strcpy) <= CRT_ISSPACE_OFFSET - CRT_STRCPY_OFFSET,
                       "strcpy/isspace stub overlap");
+        static_assert(SET_CRITICAL_SECTION_SPIN_COUNT_OFFSET + sizeof(set_critical_section_spin_count) <= CRT_TOWLOWER_OFFSET &&
+                      CRT_TOWLOWER_OFFSET + sizeof(crt_towlower) <= CRITICAL_SECTION_FAILFAST_OFFSET,
+                      "towlower stub overlap");
+        static_assert(RESET_EVENT_OFFSET + sizeof(reset_event) <= CRT_TOWUPPER_OFFSET &&
+                      CRT_TOWUPPER_OFFSET + sizeof(crt_towupper) <= QUERY_PERFORMANCE_COUNTER_OFFSET,
+                      "towupper stub overlap");
+        static_assert(CRT_MEMSET_OFFSET + sizeof(crt_memset) <= CRT_WCSCOLL_OFFSET &&
+                      CRT_WCSCOLL_OFFSET + sizeof(crt_wcscoll) <= CRT_MEMCMP_OFFSET,
+                      "wcscoll stub overlap");
+        static_assert(HEAP_ALLOC_OFFSET + sizeof(heap_alloc) <= CRT_STRXFRM_OFFSET &&
+                      CRT_STRXFRM_OFFSET + sizeof(crt_strxfrm) <= HEAP_FREE_OFFSET,
+                      "strxfrm stub overlap");
+        static_assert(CRT_FREE_OFFSET + sizeof(crt_free) <= CRT_WCSXFRM_OFFSET &&
+                      CRT_WCSXFRM_OFFSET + sizeof(crt_wcsxfrm) <= GET_MODULE_HANDLE_A_OFFSET,
+                      "wcsxfrm stub overlap");
         static_assert(sizeof(crt_isspace) <= CRT_MALLOC_OFFSET - CRT_ISSPACE_OFFSET,
                       "isspace/malloc stub overlap");
         static_assert(sizeof(crt_malloc) <= CRT_FREE_OFFSET - CRT_MALLOC_OFFSET, "stub overlap");
@@ -2411,7 +2513,9 @@ namespace WinAPI
         static_assert(sizeof(get_module_file_name_w) <= ADD_ATOM_A_OFFSET - GET_MODULE_FILE_NAME_W_OFFSET, "stub overlap");
         static_assert(sizeof(add_atom_a) <= FIND_ATOM_A_OFFSET - ADD_ATOM_A_OFFSET, "stub overlap");
         static_assert(sizeof(find_atom_a) <= GET_ATOM_NAME_A_OFFSET - FIND_ATOM_A_OFFSET, "stub overlap");
-        static_assert(sizeof(get_atom_name_a) <= GET_COMMAND_LINE_A_OFFSET - GET_ATOM_NAME_A_OFFSET, "stub overlap");
+        static_assert(GET_ATOM_NAME_A_OFFSET + sizeof(get_atom_name_a) <= CRT_INITTERM_OFFSET &&
+                      CRT_INITTERM_OFFSET + sizeof(crt_initterm) <= GET_COMMAND_LINE_A_OFFSET,
+                      "_initterm stub overlap");
         static_assert(sizeof(get_command_line_a) <= GET_COMMAND_LINE_W_OFFSET - GET_COMMAND_LINE_A_OFFSET, "stub overlap");
         static_assert(sizeof(get_command_line_w) <= MODULE_PATH_DATA_OFFSET - GET_COMMAND_LINE_W_OFFSET, "stub overlap");
         static_assert(MODULE_PATH_DATA_OFFSET < MODULE_PATH_WIDE_OFFSET &&
@@ -2604,6 +2708,12 @@ namespace WinAPI
                   crt_strnicmp_ascii_fold_helper,
                   sizeof(crt_strnicmp_ascii_fold_helper));
         copy_code(page, CRT_STRCPY_OFFSET, crt_strcpy, sizeof(crt_strcpy));
+        copy_code(page, CRT_INITTERM_OFFSET, crt_initterm, sizeof(crt_initterm));
+        copy_code(page, CRT_TOWLOWER_OFFSET, crt_towlower, sizeof(crt_towlower));
+        copy_code(page, CRT_TOWUPPER_OFFSET, crt_towupper, sizeof(crt_towupper));
+        copy_code(page, CRT_WCSCOLL_OFFSET, crt_wcscoll, sizeof(crt_wcscoll));
+        copy_code(page, CRT_STRXFRM_OFFSET, crt_strxfrm, sizeof(crt_strxfrm));
+        copy_code(page, CRT_WCSXFRM_OFFSET, crt_wcsxfrm, sizeof(crt_wcsxfrm));
         copy_code(page, CRT_ISSPACE_OFFSET, crt_isspace, sizeof(crt_isspace));
         copy_code(page, CRT_MALLOC_OFFSET, crt_malloc, sizeof(crt_malloc));
         copy_code(page, DUPLICATE_HANDLE_OFFSET, duplicate_handle,

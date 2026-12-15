@@ -980,3 +980,45 @@ pe_loader.o and kernel_main_uefi.o compiled with repository freestanding flags
 (existing kernel_main extern warning only). QEMU negative acceptance and
 real static TLS initialization remain pending. Target was not executed;
 static resolver matches remain 60/145, with 85 unresolved.
+
+
+## Phase 17 — consolidated CRT leaves, initializer dispatch and TLS validation
+
+The supplied QEMU log confirms TLSREJ was intentionally rejected with
+`PE static TLS initialization is unsupported.` and the shell recovered;
+TERMTEST, VPROTECT, VIRTUALQUERY, TLSTEST and STRTEST exited zero after Valve
+approval. Boot errors/warnings were zero. This is evidence for the preceding
+checkpoint, not for the new changes below.
+
+Added seven MSVCRT-only exports (six fixed-C-locale operations and `_initterm`)
+without new syscalls or moving old stub offsets. The existing strcmp code is
+reused by strcoll; six new code blocks occupy previously unused bytes. Added
+bounded validation of static TLS template, zero-fill, index and callback
+metadata from file data; valid static TLS images still reject before process
+creation. New LOCTEST.EXE stays within 4096 bytes and is part of the generated
+launcher disk. Host resolver, native synthetic CRT leaf/initializer tests,
+PE64/PE-loader, VirtualQuery/VirtualProtect, VFS seek, disk integration, Python
+PE inspection and changed freestanding objects pass. The full fixture
+reproducibility repeat was interrupted by the execution limit; LOCTEST-only
+reproducibility passes. QEMU and Unicorn execution of new fixture pending.
+Real target parser still rejects static TLS; resolver name matches now
+67/145 (78 unresolved). The target was never executed; Phase 17 remains open.
+
+
+## Phase 17 — consolidated increment acceptance and host test correction
+
+The supplied Ubuntu/QEMU log confirms LOCTEST.EXE printed
+`Win64 CRT C-locale and _initterm subset passed.` and exited zero after Valve
+approval. Boot errors/warnings were zero; TLSREJ rejected safely on repeated
+launches, and VPROTECT, TERMTEST, VIRTUALQUERY, TLSTEST and STRTEST exited zero.
+Full fixture/GPT/FAT32 reproducibility, disk integration, PE64, PE loader,
+VirtualQuery layout/behavior, VirtualProtect, VFS seek and native CRT tests
+passed on Ubuntu. The standalone WinAPI host test aborted under fortified
+libc checks: its new wrong-DLL case copied 32 characters plus NUL into the
+32-byte ImportModule::name field. Corrected the host-only test to use a
+representable API-set name and separately verify rejection of the overlong
+name through resolve_export. The entire WinAPI test passes locally with
+-O2 -D_FORTIFY_SOURCE=2; Ubuntu repeat of this correction remains pending.
+No production code, syscall ABI or fixture changed. Optional Unicorn checks
+remain pending. Static TLS execution, UTC clock, broader CRT and target
+acceptance remain open. Target import coverage is unchanged (67/145).

@@ -32,6 +32,7 @@ FIXTURE_SCRIPTS = (
     ("build_vprotect_pe64.py", "VPROTECT.EXE", ("--vprotect-suite",)),
     ("build_terminate_process_pe64.py", "TERMTEST.EXE", ()),
     ("build_static_tls_reject_pe64.py", "TLSREJ.EXE", ()),
+    ("build_crt_locale_pe64.py", "LOCTEST.EXE", ()),
 )
 
 
@@ -66,6 +67,7 @@ def build_fixture_set(directory):
         "VPROTECT.EXE": directory / "VPROTECT.EXE",
         "TERMTEST.EXE": directory / "TERMTEST.EXE",
         "TLSREJ.EXE": directory / "TLSREJ.EXE",
+        "LOCTEST.EXE": directory / "LOCTEST.EXE",
     }
     for script, name, extra_args in FIXTURE_SCRIPTS:
         subprocess.run(
@@ -102,6 +104,7 @@ def build_fixture_set(directory):
             str(outputs["VPROTECT.EXE"]),
             str(outputs["TERMTEST.EXE"]),
             str(outputs["TLSREJ.EXE"]),
+            str(outputs["LOCTEST.EXE"]),
         ],
         cwd=ROOT,
         check=True,
@@ -411,6 +414,10 @@ def main() -> int:
             print("FAIL: TLSREJ.EXE static TLS fixture contract")
             return 1
 
+        locale = first["LOCTEST.EXE"].read_bytes()
+        if len(locale) != 4096 or b"Win64 CRT C-locale and _initterm subset passed.\r\n" not in locale:
+            print("FAIL: LOCTEST.EXE fixture size/message")
+            return 1
         for name in first:
             if digest(first[name]) != digest(second[name]):
                 print(f"FAIL: generated {name} differs between identical builds")

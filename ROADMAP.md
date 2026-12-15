@@ -165,8 +165,8 @@ checked only by the boot self-tests (`make run-uefi`).
 - [x] Command-line arguments (`GetCommandLineA/W` from `hrun`, printable ASCII bounded to 256 arg bytes / 320 chars) and deterministic host/Unicorn PE fixture suite (QEMU default MEMTEST path verified)
 - [x] Win64 ABI audit of supported stubs: nonvolatile registers, stack restoration, internal-call alignment/shadow space, DWORD handling, and return trampoline (55 Unicorn tests; supplied QEMU default fixture exits 0)
 - [x] Bounded `GetModuleHandleW` / `GetProcAddress` lookup for built-in shim modules and existing exports; `MODULETEST.EXE` passed Unicorn, PE/VFS host, reproducibility, and QEMU checks (QEMU boot errors/warnings 0)
-- [x] Bounded KERNEL32 `VirtualQuery` at syscall 78; region tracking from actual page-table permissions, `MEMORY_BASIC_INFORMATION` x86-64 layout, safe user-copy, host tests pass; `VIRTUALQUERY.EXE` is included in the generated launcher disk; QEMU verification pending
-- [x] Bounded KERNEL32 `VirtualProtect` at syscall 79; page-aligned range, tracked-page validation, W^X and unsupported-protection rejection, whole-page region split/merge with capacity pre-check, rollback on output/metadata failure, and host tests pass; QEMU verification pending
+- [x] Bounded KERNEL32 `VirtualQuery` at syscall 78; region tracking from actual page-table permissions, `MEMORY_BASIC_INFORMATION` x86-64 layout, safe user-copy, host tests pass; `VIRTUALQUERY.EXE` is included in the generated launcher disk; supplied QEMU exit 0
+- [x] Bounded KERNEL32 `VirtualProtect` at syscall 79; page-aligned range, tracked-page validation, W^X and unsupported-protection rejection, whole-page region split/merge with capacity pre-check, rollback on output/metadata failure, and host tests pass; supplied QEMU VPROTECT exit 0
 - [x] Bounded KERNEL32 `TerminateProcess` for the current-process pseudo-handle only; `TERMTEST.EXE` passed the supplied QEMU run with exit code 0. Other process handles and cross-process termination remain unsupported.
 - [x] Opt-in read-only target runtime metadata inventory (nine focused Python host tests passed; no new guest API)
 - [x] Repair PE loader host harness for tracked regions; focused host tests and freestanding process/syscall object compilation pass against full source handoff
@@ -174,7 +174,12 @@ checked only by the boot self-tests (`make run-uefi`).
 - [x] Updated STRTEST full fixture reproducibility and QEMU acceptance (supplied Ubuntu log, exit 0)
 - [ ] Optional Unicorn repeat for updated STRTEST
 - [x] Fail-closed PE32+ static TLS directory preflight, with malformed envelope rejection, no child launch or leaked file pages (host tests, freestanding objects and full fixture reproducibility pass)
-- [ ] TLSREJ.EXE negative QEMU acceptance; existing dynamic TLS/CRT regression in QEMU
+- [x] TLSREJ.EXE negative QEMU acceptance; existing dynamic TLS/CRT regression in QEMU (supplied serial log, intended rejection and shell recovery)
+- [x] Bounded inner static TLS metadata validation (template, zero-fill, writable index, executable file-backed callbacks and bounded termination; host verified; no static TLS execution)
+- [x] Six bounded MSVCRT C-locale exports and `_initterm` callback dispatch (host binding/native synthetic tests, PE/VFS integration, freestanding compilation)
+- [x] LOCTEST.EXE QEMU acceptance and full fixture reproducibility repeat (supplied Ubuntu log; exit 0, boot errors/warnings 0)
+- [x] Correct consolidated WinAPI host-test DLL-name buffer overflow (fortified host rerun passes; Ubuntu repeat pending)
+- [ ] Optional Unicorn execution of LOCTEST.EXE
 - [ ] UTC wall-clock source and bounded `GetSystemTimeAsFileTime` (monotonic PIT ticks are not UTC)
 - [ ] Static PE TLS/template/callback initialization, AMD64 SEH/unwind, CRT startup and target-specific acceptance in QEMU
 - [ ] Broader user-space Windows runtime (file writes, async I/O, threads, and additional Win32 APIs)

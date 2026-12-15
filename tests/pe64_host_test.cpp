@@ -159,8 +159,8 @@ int main()
         return 1;
     }
 
-    // Both absent forms are allowed; declared TLS is rejected even if the
-    // internal directory bytes are zero (not initialized or interpreted).
+    // Both absent forms are allowed; validate bounded inner TLS metadata
+    // while keeping actual static TLS launch unsupported.
     constexpr size_t tls_entry = OPTIONAL_OFFSET + 112 + 9 * 8;
     valid_image();
     put32(OPTIONAL_OFFSET + 108, 9);
@@ -184,6 +184,11 @@ int main()
         valid_image();
         put32(tls_entry, c.rva);
         put32(tls_entry + 4, c.size);
+        put64(0x400, 0x140002040ULL);
+        put64(0x408, 0x140002048ULL);
+        put64(0x410, 0x140002050ULL);
+        put64(0x418, 0x140002058ULL);
+        put64(0x458, 0x140001000ULL);
         if (!rejected("static TLS preflight", c.expected))
             return 1;
         // Split the directory DWORD across noncontiguous view pages.
@@ -202,6 +207,75 @@ int main()
                 &plan, &error) || error != c.expected)
             return std::fputs("FAIL: paged static TLS preflight\n", stderr), 1;
     }
+    struct InnerCase { size_t offset; uint64_t value; bool dword; };
+    const InnerCase inner_cases[] = {
+        {0x400, 0x140002049ULL, false}, // reversed template
+        {0x408, 0x140002201ULL, false}, // beyond file-backed data
+        {0x410, 0x140001000ULL, false}, // index in RX text
+        {0x410, 0x140002051ULL, false}, // unaligned index
+        {0x418, 0x140002059ULL, false}, // unaligned callback table
+        {0x418, UINT64_MAX, false},
+        {0x458, 0x140002000ULL, false}, // callback in NX data
+        {0x458, 0x140001200ULL, false}, // callback in text zero-fill
+        {0x420, UINT32_MAX, true},     // excessive allocation
+        {0x424, 0x00F00000, true},     // reserved alignment
+    };
+    for (const auto& c : inner_cases)
+    {
+        valid_image();
+        put32(tls_entry, 0x2000); put32(tls_entry + 4, 40);
+        put64(0x400, 0x140002040ULL); put64(0x408, 0x140002048ULL);
+        put64(0x410, 0x140002050ULL); put64(0x418, 0x140002058ULL);
+        put64(0x458, 0x140001000ULL);
+        if (c.dword) put32(c.offset, static_cast<uint32_t>(c.value));
+        else put64(c.offset, c.value);
+        if (!rejected("invalid inner static TLS field", Error::InvalidStaticTlsDirectory))
+            return 1;
+    }
+    // File-backed callback array without a terminator before raw end.
+    valid_image(); put32(tls_entry, 0x2000); put32(tls_entry + 4, 40);
+    put64(0x410, 0x140002050ULL); put64(0x418, 0x1400021F8ULL);
+    put64(0x5F8, 0x140001000ULL);
+    if (!rejected("unterminated static TLS callbacks", Error::InvalidStaticTlsDirectory))
+        return 1;
+    // BSS index is legal; zero-length template and absent callbacks are legal.
+    valid_image(); put32(tls_entry, 0x2000); put32(tls_entry + 4, 40);
+    put64(0x410, 0x140002300ULL); put32(0x420, 8);
+    if (!rejected("valid zero-fill static TLS", Error::UnsupportedStaticTls))
+        return 1;
+    // Enforce the explicit callback-count bound independently of raw EOF.
+    for (size_t count : {size_t(64), size_t(65)})
+    {
+        valid_image(); put32(tls_entry, 0x2000); put32(tls_entry + 4, 40);
+        put32(SECTION_TABLE + 40 + 16, 0x400);
+        put64(0x410, 0x140002050ULL); put64(0x418, 0x140002058ULL);
+        for (size_t i = 0; i < count; ++i) put64(0x458 + i * 8, 0x140001000ULL);
+        put64(0x458 + count * 8, 0);
+        if (!rejected("static TLS callback count", count == 64 ?
+                      Error::UnsupportedStaticTls : Error::InvalidStaticTlsDirectory))
+            return 1;
+    }
+    // Split inside a TLS directory VA and inside a callback VA.
+    for (size_t split : {size_t(0x403), size_t(0x45b)})
+    {
+        valid_image(); put32(tls_entry, 0x2000); put32(tls_entry + 4, 40);
+        put64(0x400, 0x140002040ULL); put64(0x408, 0x140002048ULL);
+        put64(0x410, 0x140002050ULL); put64(0x418, 0x140002058ULL);
+        put64(0x458, 0x140001000ULL);
+        std::vector<std::vector<uint8_t>> chunks;
+        std::vector<const uint8_t*> pointers;
+        for (size_t off = 0; off < sizeof(image); off += split)
+        {
+            const size_t n = sizeof(image) - off < split ? sizeof(image) - off : split;
+            chunks.emplace_back(image + off, image + off + n);
+        }
+        for (const auto& chunk : chunks) pointers.push_back(chunk.data());
+        if (Process::PE64::inspect(Process::PE64::make_paged_file_view(
+                pointers.data(), pointers.size(), split, sizeof(image)),
+                &plan, &error) || error != Error::UnsupportedStaticTls)
+            return std::fputs("FAIL: split inner static TLS data\n", stderr), 1;
+    }
+    std::puts("PASS: PE32+ static TLS inner metadata (template, index, callbacks, alignment and allocation bounds)");
     std::puts("PASS: PE32+ static TLS directory preflight (contiguous/paged, malformed bounds)");
 
     make_relocated_image();

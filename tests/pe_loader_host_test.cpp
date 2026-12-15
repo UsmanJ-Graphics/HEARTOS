@@ -1073,6 +1073,11 @@ int main()
             g_diag_pe = build_small_pe(0x140000000ULL, false);
             g_diag_pe[tls_entry + 1] = 0x20; // directory RVA 0x2000
             g_diag_pe[tls_entry + 4] = malformed ? 39 : 40;
+            // Valid empty template, no callbacks, writable 32-bit index.
+            const uint64_t index_va = 0x140002050ULL;
+            std::memset(g_diag_pe.data() + 0x400, 0, 40);
+            for (size_t i = 0; i < 8; ++i)
+                g_diag_pe[0x410 + i] = static_cast<uint8_t>(index_va >> (i * 8));
             g_last_launch_error.clear();
             g_launch_error_count = 0;
             exit_code = 99;

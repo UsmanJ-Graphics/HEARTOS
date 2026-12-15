@@ -54,7 +54,7 @@ int main(int argc, char** argv)
 
     char root_names[512]{};
     constexpr char expected_root_names[] =
-        "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0REALLOC.EXE\0ATOMTEST.EXE\0TLSTEST.EXE\0CRITSECT.EXE\0STRTEST.EXE\0DBCSTEST.EXE\0WIDETEST.EXE\0MODULETEST.EXE\0VIRTUALQUERY.EXE\0VPROTECT.EXE\0TERMTEST.EXE\0TLSREJ.EXE\0";
+        "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0REALLOC.EXE\0ATOMTEST.EXE\0TLSTEST.EXE\0CRITSECT.EXE\0STRTEST.EXE\0DBCSTEST.EXE\0WIDETEST.EXE\0MODULETEST.EXE\0VIRTUALQUERY.EXE\0VPROTECT.EXE\0TERMTEST.EXE\0TLSREJ.EXE\0LOCTEST.EXE\0";
     const int64_t root_bytes = VFS::list_root(root_names, sizeof(root_names));
     if (root_bytes != static_cast<int64_t>(sizeof(expected_root_names) - 1))
     {
@@ -727,6 +727,33 @@ int main(int argc, char** argv)
         return 1;
     }
     std::cout << "PASS: TLSREJ.EXE FAT32/VFS load and static TLS preflight rejection\n";
+    image_size = 0;
+    Process::PE64::ImagePlan locale_plan{};
+    const char* locale_imports[] = {"ExitProcess", "GetStdHandle", "WriteFile",
+        "SetLastError", "GetLastError", "strcoll", "wcscoll", "strxfrm",
+        "wcsxfrm", "towlower", "towupper", "_initterm"};
+    if (VFS::load_file("/LOCTEST.EXE", image, sizeof(image), &image_size) !=
+            VFS::FileLoadResult::Loaded || image_size != 4096 ||
+        !Process::PE64::inspect(image, image_size, &locale_plan) ||
+        locale_plan.import_count != sizeof(locale_imports) / sizeof(locale_imports[0]) ||
+        locale_plan.import_module_count != 2 ||
+        strcmp(locale_plan.import_modules[0].name, "KERNEL32.dll") ||
+        strcmp(locale_plan.import_modules[1].name, "MSVCRT.dll") ||
+        !Process::PE64::materialize(image, image_size, &locale_plan, mapped_image, sizeof(mapped_image)) ||
+        !Process::PE64::bind_imports(mapped_image, sizeof(mapped_image), &locale_plan, 0x140003000ULL))
+        return std::cerr << "FAIL: LOCTEST.EXE import binding\n", 1;
+    for (size_t i = 0; i < locale_plan.import_count; ++i)
+    {
+        const auto& symbol = locale_plan.imports[i];
+        uint64_t expected = 0, bound = 0;
+        memcpy(&bound, mapped_image + symbol.iat_rva, sizeof(bound));
+        if (strcmp(symbol.name, locale_imports[i]) || symbol.module_index != (i < 5 ? 0u : 1u) ||
+            !Process::WinAPI::resolve_import(locale_plan.import_modules[symbol.module_index], symbol,
+                0x140003000ULL, &expected) || expected != bound)
+            return std::cerr << "FAIL: LOCTEST.EXE ordered import\n", 1;
+    }
+    std::cout << "PASS: LOCTEST.EXE FAT32/VFS, C-locale and _initterm imports\n";
+
 
     image_size = 0;
     if (VFS::load_file("/MEMTEST.EXE", image, sizeof(image), &image_size) !=

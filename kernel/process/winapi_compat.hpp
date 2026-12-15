@@ -78,6 +78,13 @@ constexpr uint32_t SET_LAST_ERROR_OFFSET = 0x680;
     constexpr uint32_t CRT_STRCMP_OFFSET = 0x940;
     constexpr uint32_t CRT_STRCPY_OFFSET = 0x980;
     constexpr uint32_t CRT_ISSPACE_OFFSET = 0x9A0;
+    // C-locale exports in previously unused slots; existing offsets unchanged.
+    constexpr uint32_t CRT_TOWLOWER_OFFSET = 0x0C0;
+    constexpr uint32_t CRT_TOWUPPER_OFFSET = 0x728;
+    constexpr uint32_t CRT_WCSCOLL_OFFSET = 0x894;
+    constexpr uint32_t CRT_STRXFRM_OFFSET = 0x298;
+    constexpr uint32_t CRT_WCSXFRM_OFFSET = 0xA12;
+    constexpr uint32_t CRT_INITTERM_OFFSET = 0xBDD;
     constexpr uint32_t CRT_MALLOC_OFFSET = 0x9C0;
     constexpr uint32_t DUPLICATE_HANDLE_OFFSET = 0x9D5;
     constexpr uint32_t CRT_FREE_OFFSET = 0xA00;
