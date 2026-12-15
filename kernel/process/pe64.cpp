@@ -7,6 +7,8 @@ namespace
     constexpr size_t COFF_HEADER_SIZE = 20;
     constexpr size_t PE32_PLUS_FIXED_SIZE = 112;
     constexpr size_t SECTION_HEADER_SIZE = 40;
+    constexpr size_t TLS_DIRECTORY_INDEX = 9;
+    constexpr uint32_t TLS64_DIRECTORY_SIZE = 40;
     constexpr uint16_t IMAGE_FILE_MACHINE_AMD64 = 0x8664;
     constexpr uint16_t IMAGE_FILE_EXECUTABLE_IMAGE = 0x0002;
     constexpr uint16_t IMAGE_FILE_DLL = 0x2000;
@@ -579,6 +581,30 @@ namespace PE64
         if (entry_rva == 0 || entry_rva >= image_size_field ||
             !entry_is_executable)
             return fail(Error::InvalidEntryPoint, error);
+        /* Dynamic TLS APIs do not initialize an image's static TLS template,
+           index/vector or callbacks. Reject declared TLS before import preflight
+           and child address-space creation. Validate only the directory envelope;
+           do not follow its embedded virtual addresses in this increment. */
+        if (directory_count > TLS_DIRECTORY_INDEX)
+        {
+            const size_t entry = optional_offset + PE32_PLUS_FIXED_SIZE +
+                                 TLS_DIRECTORY_INDEX * 8;
+            uint32_t tls_rva = 0, tls_size = 0;
+            if (!read_view_u32(view, entry, &tls_rva) ||
+                !read_view_u32(view, entry + 4, &tls_size))
+                return fail(Error::TruncatedPEHeader, error);
+            if (tls_rva != 0 || tls_size != 0)
+            {
+                size_t file_offset = 0;
+                if (tls_rva == 0 || tls_size < TLS64_DIRECTORY_SIZE ||
+                    tls_rva >= image_size_field ||
+                    tls_size > image_size_field - tls_rva ||
+                    !rva_to_file_offset(image_size, *plan, tls_rva,
+                                        tls_size, &file_offset))
+                    return fail(Error::InvalidStaticTlsDirectory, error);
+                return fail(Error::UnsupportedStaticTls, error);
+            }
+        }
         if (!parse_imports(view, plan, error))
             return false;
         if (!parse_relocations(view, plan, error))

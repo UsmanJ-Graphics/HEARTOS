@@ -469,6 +469,46 @@ int main()
 {
     if (!run_codepage_tests())
         return 1;
+    {
+        using namespace Process::WinAPI;
+        Process::PE64::ImportModule crt{};
+        Process::PE64::Import symbol{};
+        std::strcpy(symbol.name, "isspace");
+        uint64_t address = 0;
+        Error error{};
+        std::strcpy(crt.name, "msvcrt.dll");
+        if (!resolve_import(crt, symbol, 0x50000000, &address, &error) ||
+            address != 0x50000000 + CRT_ISSPACE_OFFSET || error != Error::None ||
+            !resolve_export("MSVCRT.dll", "isspace",
+                                    0x50000000, &address, &error) ||
+            address != 0x50000000 + CRT_ISSPACE_OFFSET)
+            return std::fputs("FAIL: MSVCRT isspace resolver\n", stderr), 1;
+        for (const char* name : {"KERNEL32.dll", "KERNELBASE.dll", "UCRTBASE.dll",
+                                 "api-ms-win-crt-string-l1-1-0"})
+        {
+            std::strcpy(crt.name, name);
+            if (resolve_import(crt, symbol, 0x50000000, &address, &error) ||
+                error != Error::UnsupportedImport ||
+                resolve_export(name, "isspace", 0x50000000, &address, &error) ||
+                error != Error::UnsupportedImport)
+                return std::fputs("FAIL: isspace wrong DLL\n", stderr), 1;
+        }
+        std::strcpy(crt.name, "MSVCRT.dll");
+        symbol.by_ordinal = true;
+        if (resolve_import(crt, symbol, 0x50000000, &address, &error) ||
+            error != Error::UnsupportedOrdinal)
+            return std::fputs("FAIL: isspace ordinal\n", stderr), 1;
+        uint8_t page[STUB_PAGE_SIZE]{};
+        const uint8_t expected[] = {0x31,0xC0,0x8D,0x51,0xF7,0x83,0xFA,0x04,
+            0x0F,0x96,0xC0,0x83,0xF9,0x20,0x0F,0x94,0xC2,0x08,0xD0,
+            0xC1,0xE0,0x03,0xC3};
+        if (CRT_ISSPACE_OFFSET != 0x9A0 ||
+            !build_stub_page(page, sizeof(page)) ||
+            std::memcmp(page + CRT_ISSPACE_OFFSET, expected, sizeof(expected)) ||
+            CRT_ISSPACE_OFFSET + sizeof(expected) > CRT_MALLOC_OFFSET)
+            return std::fputs("FAIL: isspace stub layout\n", stderr), 1;
+        std::puts("PASS: bounded MSVCRT isspace import and Win64 stub layout");
+    }
     Process::PE64::ImportModule module{};
     Process::PE64::Import import{};
     std::memcpy(module.name, "KERNEL32.DLL", 13);

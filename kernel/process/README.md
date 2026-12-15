@@ -286,12 +286,14 @@ wired into the launcher's final root slot. It exercises these generated PE
 stubs, including zero-count, first/last/no-match, unsigned-byte ordering,
 equal/differing strings, count-limited comparison, UTF-16 code-unit length,
 and `_strnicmp` case folding, NUL termination, unsigned-byte ordering, and
-bound handling.
-Fixture generation, import binding, root listing, and reproducibility are
-host-tested and do not establish QEMU execution. On Linux, run
+bound handling. The updated fixture also checks fixed-C-locale `isspace`
+classification and last-error preservation.
+Updated fixture generation, import binding, root listing and STRTEST-only
+reproducibility are host-tested; the full image reproducibility repeat and
+QEMU execution of the updated fixture remain pending. On Linux, run
 `make BUILD=/tmp/heartos-sync-check run-uefi`, then at the HeartOS shell run
 `hrun STRTEST.EXE` and approve the Valve prompt. Confirm
-`Win64 CRT/query/_strnicmp/affinity and duplicated-handle APIs passed.` and exit code
+`Win64 CRT/query/_strnicmp/isspace/affinity and duplicated-handle APIs passed.` and exit code
 zero; QEMU execution
 remains pending until both are observed.
 `GetStartupInfoA` is supported only as a KERNEL32 import. Its Win64
@@ -309,7 +311,7 @@ arbitrary Win32 file writes (the supported `WriteFile` path is console-only),
 and the target application's remaining requirements remain unsupported.
 For Linux/QEMU verification, run `make BUILD=/tmp/heartos-sync-check run-uefi`,
 then `hrun STRTEST.EXE` at the HeartOS shell and approve the Valve prompt.
-Confirm `Win64 CRT/query/_strnicmp/affinity and duplicated-handle APIs passed.` and exit
+Confirm `Win64 CRT/query/_strnicmp/isspace/affinity and duplicated-handle APIs passed.` and exit
 code zero; QEMU
 execution remains pending until observed.
 `SetFilePointer` supports
@@ -510,7 +512,7 @@ their generated Win64 stubs. It checks zero handle flags for supported console,
 file, and synchronization handles, invalid handles and output pointers,
 same-object state and lifetime across duplicates, close behavior, handle-table
 exhaustion/reuse, and last-error results; it prints
-`Win64 CRT/query/_strnicmp/affinity and duplicated-handle APIs passed.` Host and optional Unicorn
+`Win64 CRT/query/_strnicmp/isspace/affinity and duplicated-handle APIs passed.` Host and optional Unicorn
 tests do not establish QEMU execution. On Linux, run
 `make BUILD=/tmp/heartos-sync-check run-uefi`, then `hrun STRTEST.EXE` at the
 HeartOS shell and approve the Valve prompt. Confirm that line and exit code
@@ -694,3 +696,103 @@ module rejection, stub branches, fixture bytes, FAT32 binding and reproducible
 generation. QEMU execution remains pending. This narrow API increment does not
 make `baap programming.exe` runnable; its other unresolved CRT, stdio, SEH,
 thread, locale and file-writing imports remain unsupported.
+
+### Phase 17 target runtime inventory (host inspection only)
+
+`python3 scripts/pe_import_report.py --runtime --json "baap programming.exe"`
+adds an opt-in, read-only inventory of PE headers, section flags, data
+directories, TLS template/index/callback addresses, and AMD64 runtime-function
+and unwind-header counts. It does not execute callbacks, validate unwind
+opcodes or handler data, resolve imports, or establish runtime compatibility.
+The original import-only output is unchanged without `--runtime`.
+`python3 tests/test_pe_runtime_report.py` covers bounded parsing and malformed
+metadata using in-memory variants of the existing TERMTEST builder; no new
+launcher-disk fixture is introduced.
+
+The supplied target has 145 import entries (59 KERNEL32, 86 MSVCRT), including
+59 entries matching the bounded baseline resolver and 86 unresolved entries.
+It has a 96-byte static TLS template, three TLS callback VAs, and 2,479 AMD64
+runtime-function records. No base relocation directory is present. It fits the
+4 MiB disk-backed PE stream cap, but must use its preferred base. Static TLS,
+SEH/unwind, CRT startup/stdio/locale, and Windows user-thread support are still
+pending; an import name match is not proof that the target's call patterns
+fit the bounded implementation. The partial handoff lacks kernel headers and
+fixture builders needed to rerun kernel/PE/VFS tests or QEMU. No kernel ABI or
+stub behavior changed in this audit increment.
+
+
+### Phase 17 — bounded MSVCRT character classification
+
+`MSVCRT.dll!isspace(int c)` is a Win64 leaf stub at offset `0x9A0`, resolved
+by name (and built-in export lookup) only for MSVCRT, not UCRTBASE, KERNEL32,
+KERNELBASE or CRT API-sets. It uses the low 32 bits of RCX, returns `_SPACE`
+(8) for ASCII 9–13 and 32 and zero for every other byte and EOF (-1). Other
+out-of-domain integers also return zero as a defensive HeartOS extension;
+non-C locales, `setlocale`, wide classification and locale-dependent data
+exports remain unsupported. It takes no pointers, touches no guest data,
+performs no syscall, and leaves Win32 last-error unchanged. No old stub offset
+or kernel syscall ABI changes. The target now has 60 matching import entries
+and 85 unresolved entries (static name coverage only); `GetSystemTimeAsFileTime`
+still needs a verified UTC clock source, not the monotonic PIT counter.
+
+`STRTEST.EXE` remains exactly 4096 bytes; its failure paths share a common
+exit call while preserving exit codes. Its existing disk/root integration is
+unchanged. Host layout, PE binding and disk checks passed, as did two identical
+STRTEST builds and the complete STRTEST import/call contract. On Linux x86-64,
+optional native execution of the generated pointer-free leaf (not any PE
+file) passed for all 256 bytes, dirty upper DWORDs, EOF and invalid integers:
+
+```
+g++ -std=c++17 -O2 -Wall -Wextra -I. tests/isspace_native_host_test.cpp \
+    kernel/process/winapi_compat.cpp -o /tmp/isspace_native_host_test
+/tmp/isspace_native_host_test
+```
+
+The supplied Ubuntu log subsequently confirms full fixture reproducibility,
+native synthetic `isspace` execution, QEMU boot with zero recorded boot
+errors/warnings and `hrun STRTEST.EXE` with Valve approval, the exact success
+line `Win64 CRT/query/_strnicmp/isspace/affinity and duplicated-handle APIs passed.`
+and exit code zero. Optional Unicorn execution remains unverified. This is
+fixture acceptance, not target application acceptance.
+
+
+### Phase 17 — fail-closed static TLS preflight
+
+The kernel PE32+ subset now explicitly rejects any declared nonempty data
+directory 9 (IMAGE_DIRECTORY_ENTRY_TLS), before import preflight or child
+address-space creation. This prevents images requiring loader-managed static
+TLS from entering ring 3 with uninitialized TLS. A missing directory or zero
+RVA and zero size remains accepted subject to all other loader checks. A
+nonempty directory must have nonzero RVA, size at least 40 bytes, an
+in-image range without overflow, and the entire range file-backed in a
+single section or the headers. Invalid envelopes produce
+`PE image has an invalid static TLS directory.`; envelopes passing these
+checks produce `PE static TLS initialization is unsupported.`. The latter
+is NOT full validation of the directory contents: no embedded VA, template,
+index or callback is dereferenced. All declared static TLS remains unsupported.
+Existing dynamic TLS APIs are unchanged; they are not static TLS initialization.
+No new syscall, process state, WinAPI export or stub offset was introduced.
+
+`TLSREJ.EXE` is a deterministic 1536-byte negative fixture (8-byte TLS
+initialization template, 8-byte zero fill, writable index, one harmless
+callback and a terminator). It is added after TERMTEST in the launcher disk;
+old positional arguments and boot root-listing alternatives are preserved.
+Host parser tests cover contiguous/paged input, both absent forms, malformed
+RVA/size and range overflow, file-backed range bounds, and rejection without
+process creation, region registration or leaked transient pages. FAT32/VFS
+loading and rejection of TLSREJ pass, along with PE64, PE-loader and WinAPI
+host regression tests. The complete fixture and GPT/FAT32 image
+reproducibility suite passed. The real target was inspected as bytes only with the
+kernel parser and rejected as `UnsupportedStaticTls` before import binding.
+Its static name coverage is unchanged (60/145 matches, 85 unresolved).
+
+QEMU negative acceptance is pending. Build a fresh UEFI image and run
+`hrun tlsrej.exe` with Valve approval. Expected serial diagnostic:
+`[ERROR] PE static TLS initialization is unsupported.` Expected shell message:
+`Hrun failed: file is missing, invalid, or could not be launched.` No guest
+exit code or CPU fault is expected. The error is intentional after the boot
+summary. Next run `hrun tlstest.exe` and `hrun strtest.exe` to confirm existing
+dynamic TLS and CRT fixtures still exit zero. This does not initialize TLS or
+run the target. Future work must validate inner TLS metadata, implement
+process-private TLS template/zero-fill and index/vector, install per-thread
+Win64 TLS context, and call validated callbacks in order under ring-3 isolation.

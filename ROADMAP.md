@@ -168,6 +168,15 @@ checked only by the boot self-tests (`make run-uefi`).
 - [x] Bounded KERNEL32 `VirtualQuery` at syscall 78; region tracking from actual page-table permissions, `MEMORY_BASIC_INFORMATION` x86-64 layout, safe user-copy, host tests pass; `VIRTUALQUERY.EXE` is included in the generated launcher disk; QEMU verification pending
 - [x] Bounded KERNEL32 `VirtualProtect` at syscall 79; page-aligned range, tracked-page validation, W^X and unsupported-protection rejection, whole-page region split/merge with capacity pre-check, rollback on output/metadata failure, and host tests pass; QEMU verification pending
 - [x] Bounded KERNEL32 `TerminateProcess` for the current-process pseudo-handle only; `TERMTEST.EXE` passed the supplied QEMU run with exit code 0. Other process handles and cross-process termination remain unsupported.
+- [x] Opt-in read-only target runtime metadata inventory (nine focused Python host tests passed; no new guest API)
+- [x] Repair PE loader host harness for tracked regions; focused host tests and freestanding process/syscall object compilation pass against full source handoff
+- [x] Bounded fixed-C-locale `MSVCRT.dll!isspace` leaf (host layout/binding, synthetic native behavior, STRTEST-only determinism and disk integration pass)
+- [x] Updated STRTEST full fixture reproducibility and QEMU acceptance (supplied Ubuntu log, exit 0)
+- [ ] Optional Unicorn repeat for updated STRTEST
+- [x] Fail-closed PE32+ static TLS directory preflight, with malformed envelope rejection, no child launch or leaked file pages (host tests, freestanding objects and full fixture reproducibility pass)
+- [ ] TLSREJ.EXE negative QEMU acceptance; existing dynamic TLS/CRT regression in QEMU
+- [ ] UTC wall-clock source and bounded `GetSystemTimeAsFileTime` (monotonic PIT ticks are not UTC)
+- [ ] Static PE TLS/template/callback initialization, AMD64 SEH/unwind, CRT startup and target-specific acceptance in QEMU
 - [ ] Broader user-space Windows runtime (file writes, async I/O, threads, and additional Win32 APIs)
 - GUI subsystem and window/message APIs
 - Dynamic linking and broader Win32 compatibility

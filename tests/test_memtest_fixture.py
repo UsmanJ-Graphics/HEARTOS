@@ -85,13 +85,13 @@ BUILTIN_MODULES = {
 BUILTIN_EXPORTS = {
     "kernel32.dll": {"gettickcount64": "GetTickCount64"},
     "kernelbase.dll": {"gettickcount64": "GetTickCount64"},
-    "msvcrt.dll": {"memcpy": "memcpy"},
+    "msvcrt.dll": {"memcpy": "memcpy", "isspace": "isspace"},
     "ucrtbase.dll": {"memcpy": "memcpy"},
 }
 CRT_EXPORT_NAMES = {
     "memcpy", "memmove", "memset", "memcmp", "strlen", "strcmp",
     "strcpy", "malloc", "calloc", "realloc", "free", "memchr",
-    "strncmp", "_strnicmp", "wcslen",
+    "strncmp", "_strnicmp", "wcslen", "isspace",
 }
 SYS_CRITICAL_SECTION = {
     "InitializeCriticalSection": 66,
@@ -1210,7 +1210,7 @@ class Env:
         by_name["QueryPerformanceFrequency"] = "QueryPerformanceFrequency"
         for name in ("memcpy", "memmove", "memset", "memcmp", "strlen",
                      "strcmp", "strcpy", "memchr", "strncmp", "_strnicmp",
-                     "wcslen",
+                     "wcslen", "isspace",
                      "malloc", "calloc", "realloc", "free"):
             by_name[name] = name
         by_name["GetModuleHandleA"] = "GetModuleHandleA"
@@ -2265,7 +2265,16 @@ class MemtestAndStubTests(unittest.TestCase):
         e.uc.mem_write(tmp_buf2, b"aBc\0")
         self.assertEqual(e.call_stub(
             "_strnicmp", rcx=tmp_buf, rdx=tmp_buf2, r8=3)[0], 0)
-        covered.update(("memchr", "strncmp", "_strnicmp", "wcslen"))
+        before = len(e.k.syscalls)
+        e.k.last_error = 0x12345678
+        for value in range(256):
+            expected = 8 if value in (9, 10, 11, 12, 13, 32) else 0
+            self.assertEqual(e.call_stub("isspace", rcx=0xDEAD000000000000 | value)[0], expected)
+        for value in (0xFFFFFFFF, 256, 0x80000000, 0x80000009):
+            self.assertEqual(e.call_stub("isspace", rcx=value)[0], 0)
+        self.assertEqual(e.k.syscalls[before:], [])
+        self.assertEqual(e.k.last_error, 0x12345678)
+        covered.update(("memchr", "strncmp", "_strnicmp", "wcslen", "isspace"))
 
         self.assertEqual(e.call_stub("GetTickCount")[0], (e.k.ticks * 10) & 0xFFFFFFFF)
         self.assertEqual(e.call_stub("GetTickCount64")[0], e.k.ticks * 10)
@@ -2794,13 +2803,13 @@ class MemtestAndStubTests(unittest.TestCase):
             "SetProcessAffinityMask", "GetLastError", "SetLastError",
             "CreateEventA", "SetEvent", "WaitForSingleObject", "CloseHandle",
             "GetHandleInformation", "DuplicateHandle",
-            "memchr", "strncmp", "_strnicmp", "wcslen",
+            "memchr", "strncmp", "_strnicmp", "wcslen", "isspace",
         })
         e = self.env(pe)
         self.assertEqual(e.run_program(), ("exit", 0))
         self.assertEqual(
             bytes(e.k.out),
-            b"Win64 CRT/query/_strnicmp/affinity and duplicated-handle APIs passed.\r\n")
+            b"Win64 CRT/query/_strnicmp/isspace/affinity and duplicated-handle APIs passed.\r\n")
 
         marker = b"\xA5" * 104
         raw_offset = pe.find(marker, 0xA00)

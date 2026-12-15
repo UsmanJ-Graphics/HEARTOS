@@ -673,6 +673,10 @@ namespace PE64
             if (inspect_error == Process::PE64::Error::TooManyImports)
                 return launch_error(
                     "PE image exceeds the 256-import or 8-DLL loader limit.");
+            if (inspect_error == Process::PE64::Error::InvalidStaticTlsDirectory)
+                return launch_error("PE image has an invalid static TLS directory.");
+            if (inspect_error == Process::PE64::Error::UnsupportedStaticTls)
+                return launch_error("PE static TLS initialization is unsupported.");
             return launch_error("PE launcher rejected the PE32+ image.");
         }
 

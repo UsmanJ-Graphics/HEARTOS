@@ -42,7 +42,7 @@ int main(int argc, char** argv)
         "\"GetModuleHandleA\":%u,\"GetModuleHandleW\":%u,\"GetProcAddress\":%u,"
         "\"GetModuleFileNameA\":%u,\"GetModuleFileNameW\":%u,"
         "\"GetCommandLineA\":%u,\"GetCommandLineW\":%u,"
-        "\"memchr\":%u,\"strncmp\":%u,\"_strnicmp\":%u,\"wcslen\":%u,"
+        "\"memchr\":%u,\"strncmp\":%u,\"_strnicmp\":%u,\"wcslen\":%u,\"isspace\":%u,"
         "\"AddAtomA\":%u,\"FindAtomA\":%u,\"GetAtomNameA\":%u,"
         "\"CreateEventA\":%u,\"SetEvent\":%u,\"ResetEvent\":%u,\"WaitForSingleObject\":%u,"
         "\"WaitForMultipleObjects\":%u,"
@@ -98,6 +98,7 @@ int main(int argc, char** argv)
         (unsigned)CRT_STRNCMP_OFFSET,
         (unsigned)CRT_STRNICMP_OFFSET,
         (unsigned)CRT_WCSLEN_OFFSET,
+        (unsigned)CRT_ISSPACE_OFFSET,
         (unsigned)ADD_ATOM_A_OFFSET,
         (unsigned)FIND_ATOM_A_OFFSET,
         (unsigned)GET_ATOM_NAME_A_OFFSET,

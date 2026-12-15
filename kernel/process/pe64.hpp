@@ -42,7 +42,9 @@ namespace PE64
         InvalidRelocations,
         UnsupportedRelocation,
         TooManyRelocations,
-        TooManyImports
+        TooManyImports,
+        InvalidStaticTlsDirectory,
+        UnsupportedStaticTls
     };
 
     struct Section
@@ -122,7 +124,8 @@ namespace PE64
     bool copy_from_file_view(const FileView& view, size_t offset,
                              void* destination, size_t length);
 
-    /* Safely inspects PE32+ x86-64 layout, imports, and DIR64 relocations. */
+    /* Safely inspects the supported PE32+ x86-64 loader subset. Declared
+       static TLS is rejected until its startup/runtime support exists. */
     bool inspect(const FileView& view, ImagePlan* plan,
                  Error* error = nullptr);
     bool inspect(const uint8_t* image, size_t image_size, ImagePlan* plan,

@@ -77,6 +77,7 @@ constexpr uint32_t SET_LAST_ERROR_OFFSET = 0x680;
     constexpr uint32_t CRT_STRLEN_OFFSET = 0x900;
     constexpr uint32_t CRT_STRCMP_OFFSET = 0x940;
     constexpr uint32_t CRT_STRCPY_OFFSET = 0x980;
+    constexpr uint32_t CRT_ISSPACE_OFFSET = 0x9A0;
     constexpr uint32_t CRT_MALLOC_OFFSET = 0x9C0;
     constexpr uint32_t DUPLICATE_HANDLE_OFFSET = 0x9D5;
     constexpr uint32_t CRT_FREE_OFFSET = 0xA00;

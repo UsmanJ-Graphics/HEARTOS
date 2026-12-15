@@ -393,8 +393,11 @@ $(BUILD)/VPROTECT.EXE: scripts/build_vprotect_pe64.py | $(BUILD)
 $(BUILD)/TERMTEST.EXE: scripts/build_terminate_process_pe64.py | $(BUILD)
 	$(PYTHON) $< $@
 
-prepare-ahci-launcher-disk: $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF $(BUILD)/BADPTR.ELF $(BUILD)/LOWBASE.EXE $(BUILD)/REALLOC.EXE $(BUILD)/ATOMTEST.EXE $(BUILD)/TLSTEST.EXE $(BUILD)/CRITSECT.EXE $(BUILD)/STRTEST.EXE $(BUILD)/DBCSTEST.EXE $(BUILD)/WIDETEST.EXE $(BUILD)/MODULETEST.EXE $(BUILD)/VIRTUALQUERY.EXE $(BUILD)/VPROTECT.EXE $(BUILD)/TERMTEST.EXE | $(BUILD)
-	$(PYTHON) scripts/create_ahci_test_disk.py $(AHCI_LAUNCHER_DISK) $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF $(BUILD)/BADPTR.ELF $(BUILD)/LOWBASE.EXE $(BUILD)/REALLOC.EXE $(BUILD)/ATOMTEST.EXE $(BUILD)/TLSTEST.EXE $(BUILD)/CRITSECT.EXE $(BUILD)/STRTEST.EXE $(BUILD)/DBCSTEST.EXE $(BUILD)/WIDETEST.EXE $(BUILD)/MODULETEST.EXE $(BUILD)/VIRTUALQUERY.EXE $(BUILD)/VPROTECT.EXE $(BUILD)/TERMTEST.EXE
+$(BUILD)/TLSREJ.EXE: scripts/build_static_tls_reject_pe64.py | $(BUILD)
+	$(PYTHON) $< $@
+
+prepare-ahci-launcher-disk: $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF $(BUILD)/BADPTR.ELF $(BUILD)/LOWBASE.EXE $(BUILD)/REALLOC.EXE $(BUILD)/ATOMTEST.EXE $(BUILD)/TLSTEST.EXE $(BUILD)/CRITSECT.EXE $(BUILD)/STRTEST.EXE $(BUILD)/DBCSTEST.EXE $(BUILD)/WIDETEST.EXE $(BUILD)/MODULETEST.EXE $(BUILD)/VIRTUALQUERY.EXE $(BUILD)/VPROTECT.EXE $(BUILD)/TERMTEST.EXE $(BUILD)/TLSREJ.EXE | $(BUILD)
+	$(PYTHON) scripts/create_ahci_test_disk.py $(AHCI_LAUNCHER_DISK) $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF $(BUILD)/BADPTR.ELF $(BUILD)/LOWBASE.EXE $(BUILD)/REALLOC.EXE $(BUILD)/ATOMTEST.EXE $(BUILD)/TLSTEST.EXE $(BUILD)/CRITSECT.EXE $(BUILD)/STRTEST.EXE $(BUILD)/DBCSTEST.EXE $(BUILD)/WIDETEST.EXE $(BUILD)/MODULETEST.EXE $(BUILD)/VIRTUALQUERY.EXE $(BUILD)/VPROTECT.EXE $(BUILD)/TERMTEST.EXE $(BUILD)/TLSREJ.EXE
 
 $(BUILD)/fat32_path_host_test: tests/fat32_path_host_test.cpp kernel/filesystem/fat32.cpp kernel/filesystem/vfs.cpp kernel/filesystem/fat32.hpp kernel/filesystem/vfs.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \
@@ -422,7 +425,7 @@ $(BUILD)/pe64_host_test: tests/pe64_host_test.cpp kernel/process/pe64.cpp kernel
 test-pe64: $(BUILD)/pe64_host_test
 	$(BUILD)/pe64_host_test
 
-$(BUILD)/pe_loader_host_test: tests/pe_loader_host_test.cpp kernel/process/pe_loader.cpp kernel/process/pe_loader.hpp kernel/process/pe64.cpp kernel/process/pe64.hpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/filesystem/vfs.cpp kernel/filesystem/vfs.hpp kernel/memory/virtual.cpp kernel/memory/virtual.hpp kernel/memory/physical.cpp kernel/memory/physical.hpp kernel/memory/phys_access.hpp kernel/memory/critical_section.hpp kernel/memory/nx.hpp kernel/memory/user_permissions.hpp | $(BUILD)
+$(BUILD)/pe_loader_host_test: tests/pe_loader_host_test.cpp kernel/process/pe_loader.cpp kernel/process/pe_loader.hpp kernel/process/pe64.cpp kernel/process/pe64.hpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/virtual_query.hpp kernel/filesystem/vfs.cpp kernel/filesystem/vfs.hpp kernel/memory/virtual.cpp kernel/memory/virtual.hpp kernel/memory/physical.cpp kernel/memory/physical.hpp kernel/memory/phys_access.hpp kernel/memory/critical_section.hpp kernel/memory/nx.hpp kernel/memory/user_permissions.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \
 		tests/pe_loader_host_test.cpp kernel/process/pe_loader.cpp \
 		kernel/process/pe64.cpp kernel/process/winapi_compat.cpp \
@@ -515,7 +518,7 @@ $(BUILD)/virtual_memory_host_test: tests/virtual_memory_host_test.cpp kernel/mem
 test-virtual-memory: $(BUILD)/virtual_memory_host_test
 	$(BUILD)/virtual_memory_host_test
 
-$(BUILD)/elf64_disk_host_test: tests/elf64_disk_host_test.cpp kernel/process/elf64.cpp kernel/process/pe64.cpp kernel/process/winapi_compat.cpp kernel/filesystem/fat32.cpp kernel/filesystem/vfs.cpp | $(BUILD)
+$(BUILD)/elf64_disk_host_test: tests/elf64_disk_host_test.cpp kernel/process/elf64.cpp kernel/process/pe64.cpp kernel/process/pe64.hpp kernel/process/winapi_compat.cpp kernel/filesystem/fat32.cpp kernel/filesystem/vfs.cpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \
 		tests/elf64_disk_host_test.cpp kernel/process/elf64.cpp \
 		kernel/process/pe64.cpp kernel/process/winapi_compat.cpp \

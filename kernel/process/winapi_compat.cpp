@@ -292,7 +292,8 @@ namespace WinAPI
             equal_ascii_case_insensitive(import.name, "memchr") ||
             equal_ascii_case_insensitive(import.name, "strncmp") ||
             equal_ascii_case_insensitive(import.name, "_strnicmp") ||
-            equal_ascii_case_insensitive(import.name, "wcslen");
+            equal_ascii_case_insensitive(import.name, "wcslen") ||
+            equal_ascii_case_insensitive(import.name, "isspace");
         if (crt_module != crt_export)
         {
             if (error)
@@ -497,6 +498,16 @@ namespace WinAPI
             offset = CRT_STRNCMP_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "_strnicmp"))
             offset = CRT_STRNICMP_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "isspace"))
+        {
+            if (!equal_ascii_case_insensitive(module.name, "MSVCRT.dll"))
+            {
+                if (error)
+                    *error = Error::UnsupportedImport;
+                return false;
+            }
+            offset = CRT_ISSPACE_OFFSET;
+        }
         else if (equal_ascii_case_insensitive(import.name, "wcslen"))
             offset = CRT_WCSLEN_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetModuleHandleA"))
@@ -1586,6 +1597,20 @@ namespace WinAPI
             0x4C, 0x89, 0xC0,                         // rax = destination
             0xC3
         };
+        /* MSVCRT isspace(int): fixed C locale; only HT through CR and SP.
+           Use the low DWORD argument, return _SPACE (8) or zero, and touch
+           no memory or last-error state. Out-of-domain integers return zero. */
+        static const uint8_t crt_isspace[] = {
+            0x31, 0xC0,                               // xor eax,eax
+            0x8D, 0x51, 0xF7,                         // lea edx,[rcx-9]
+            0x83, 0xFA, 0x04,                         // cmp edx,4 (unsigned)
+            0x0F, 0x96, 0xC0,                         // setbe al
+            0x83, 0xF9, 0x20,                         // cmp ecx,32
+            0x0F, 0x94, 0xC2,                         // sete dl
+            0x08, 0xD0,                               // or al,dl
+            0xC1, 0xE0, 0x03,                         // shl eax,3
+            0xC3                                      // ret
+        };
         static const uint8_t crt_malloc[] = {
             0x48, 0x85, 0xC9,                         // size zero -> null
             0x74, 0x0D,
@@ -2336,7 +2361,10 @@ namespace WinAPI
                       CRT_STRCMP_OFFSET - CRT_STRNICMP_OFFSET,
                       "_strnicmp/strcmp stub overlap");
         static_assert(sizeof(crt_strcmp) <= CRT_STRCPY_OFFSET - CRT_STRCMP_OFFSET, "stub overlap");
-        static_assert(sizeof(crt_strcpy) <= CRT_MALLOC_OFFSET - CRT_STRCPY_OFFSET, "stub overlap");
+        static_assert(sizeof(crt_strcpy) <= CRT_ISSPACE_OFFSET - CRT_STRCPY_OFFSET,
+                      "strcpy/isspace stub overlap");
+        static_assert(sizeof(crt_isspace) <= CRT_MALLOC_OFFSET - CRT_ISSPACE_OFFSET,
+                      "isspace/malloc stub overlap");
         static_assert(sizeof(crt_malloc) <= CRT_FREE_OFFSET - CRT_MALLOC_OFFSET, "stub overlap");
         static_assert(sizeof(crt_malloc) <=
                       DUPLICATE_HANDLE_OFFSET - CRT_MALLOC_OFFSET,
@@ -2576,6 +2604,7 @@ namespace WinAPI
                   crt_strnicmp_ascii_fold_helper,
                   sizeof(crt_strnicmp_ascii_fold_helper));
         copy_code(page, CRT_STRCPY_OFFSET, crt_strcpy, sizeof(crt_strcpy));
+        copy_code(page, CRT_ISSPACE_OFFSET, crt_isspace, sizeof(crt_isspace));
         copy_code(page, CRT_MALLOC_OFFSET, crt_malloc, sizeof(crt_malloc));
         copy_code(page, DUPLICATE_HANDLE_OFFSET, duplicate_handle,
                   sizeof(duplicate_handle));

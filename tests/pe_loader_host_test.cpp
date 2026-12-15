@@ -3,8 +3,8 @@
 // Links the unmodified pe_loader.cpp, pe64.cpp, winapi_compat.cpp, vfs.cpp,
 // virtual.cpp, and physical.cpp against a simulated 16 MiB RAM buffer via
 // Memory::phys_to_ptr and Memory::Virtual::HostTest (CR3/INVLPG/CPUID/EFER).
-// Process::create_user_process, Process::wait_for_process, Log::error, and the
-// VFS read-only stream source are host test doubles. This verifies transient-page
+// Process creation/wait, WinAPI memory-region registration, Log::error, and
+// the VFS read-only stream source are host test doubles. This verifies transient-page
 // file loading, <4 GiB non-relocatable 0x400000 mapping, kernel/firmware collision
 // checks, large-page splitting, and error rollback paths, without claiming
 // QEMU/OVMF/AHCI hardware execution.
@@ -20,6 +20,7 @@
 #include "kernel/process/pe_loader.hpp"
 #include "kernel/process/process.hpp"
 #include "kernel/process/winapi_compat.hpp"
+#include "kernel/process/virtual_query.hpp"
 
 #include <cstdint>
 #include <cstdio>
@@ -178,6 +179,8 @@ namespace
         uint32_t extra_iat_rva = 0;
         uint32_t extra_stub_offset = 0;
         bool verified_child = false;
+        uint64_t tracked_end = 0;
+        size_t tracked_count = 0;
     } g_child;
 
     std::vector<uint8_t> g_large_pe;
@@ -562,6 +565,8 @@ namespace Process
         g_child.avail_at_launch = avail();
         g_child.active = true;
         *process_id = 42;
+        g_child.tracked_end = user_entry - PAGE;
+        g_child.tracked_count = 0;
 
         // Verify transient file buffer pages are freed BEFORE ring-3 spawn.
         const uint64_t used_by_child = g_child.pre_launch_free - g_child.avail_at_launch;
@@ -610,10 +615,57 @@ namespace Process
         return true;
     }
 
+    namespace WinAPI
+    {
+        // Host-only process boundary: validate registrations against the real
+        // simulated page tables before the child can be reaped.
+        bool track_memory_region(uint64_t process_id, uint64_t base,
+                                 uint64_t allocation_base, uint64_t size,
+                                 uint32_t protect, uint32_t type)
+        {
+            const uint64_t image_base = g_child.entry - PAGE;
+            const uint64_t image_end = image_base + g_child.image_pages * PAGE;
+            const uint64_t end = g_child.stack_top + 40;
+            const bool range_ok = g_child.active && process_id == 42 &&
+                allocation_base == image_base && base == g_child.tracked_end &&
+                size != 0 && (base % PAGE) == 0 && (size % PAGE) == 0 &&
+                base <= end && size <= end - base &&
+                g_child.tracked_count < MAX_TRACKED_REGIONS;
+            CHECK(range_ok);
+            if (!range_ok)
+                return false;
+            V::UserPagePermissions expected = 0;
+            switch (protect)
+            {
+                case PAGE_READONLY: expected = V::USER_PAGE_READ; break;
+                case PAGE_READWRITE: expected = V::USER_PAGE_READ_WRITE; break;
+                case PAGE_EXECUTE_READ: expected = V::USER_PAGE_READ_EXECUTE; break;
+                default: CHECK(false); return false;
+            }
+            for (uint64_t offset = 0; offset < size; offset += PAGE)
+            {
+                const uint64_t address = base + offset;
+                V::UserPagePermissions actual = 0;
+                const bool mapped = V::user_page_permissions_in_address_space(
+                    &g_child.space, address, &actual);
+                const bool type_ok = address < image_end ? type == MEM_IMAGE :
+                    type == MEM_PRIVATE;
+                CHECK(mapped && actual == expected && type_ok);
+                if (!mapped || actual != expected || !type_ok)
+                    return false;
+            }
+            g_child.tracked_end = base + size;
+            ++g_child.tracked_count;
+            return true;
+        }
+    }
+
     bool wait_for_process(uint64_t process_id, int32_t* exit_code)
     {
         if (!g_child.active || process_id != 42)
             return false;
+        CHECK(g_child.tracked_count > 0);
+        CHECK(g_child.tracked_end == g_child.stack_top + 40);
         if (exit_code)
             *exit_code = 77;
         const bool destroyed = V::destroy_address_space(&g_child.space);
@@ -1011,6 +1063,30 @@ int main()
         };
 
         const uint64_t free_diag = avail();
+
+        // Declared static TLS must reject even a PE with otherwise supported
+        // imports, before any user process is created or region registered.
+        constexpr size_t tls_entry = 0x80 + 24 + 112 + 9 * 8;
+        for (const bool malformed : {false, true})
+        {
+            g_child = {};
+            g_diag_pe = build_small_pe(0x140000000ULL, false);
+            g_diag_pe[tls_entry + 1] = 0x20; // directory RVA 0x2000
+            g_diag_pe[tls_entry + 4] = malformed ? 39 : 40;
+            g_last_launch_error.clear();
+            g_launch_error_count = 0;
+            exit_code = 99;
+            CHECK(!Process::PE64::launch("/DIAG.EXE", "", &exit_code));
+            CHECK(exit_code == 0); // no guest exit occurred
+            CHECK(!g_child.active && g_child.entry == 0 &&
+                  g_child.tracked_count == 0);
+            CHECK(g_launch_error_count == 1);
+            CHECK(g_last_launch_error == (malformed
+                ? "PE image has an invalid static TLS directory."
+                : "PE static TLS initialization is unsupported."));
+            CHECK(avail() == free_diag);
+        }
+        std::puts("PASS: static TLS launch rejected before process creation; transient pages released");
 
         // Missing named import in supported DLL (after a valid ExitProcess).
         g_child = {};

@@ -31,6 +31,7 @@ FIXTURE_SCRIPTS = (
     ("build_virtualquery_pe64.py", "VIRTUALQUERY.EXE", ("--virtualquery-suite",)),
     ("build_vprotect_pe64.py", "VPROTECT.EXE", ("--vprotect-suite",)),
     ("build_terminate_process_pe64.py", "TERMTEST.EXE", ()),
+    ("build_static_tls_reject_pe64.py", "TLSREJ.EXE", ()),
 )
 
 
@@ -64,6 +65,7 @@ def build_fixture_set(directory):
         "VIRTUALQUERY.EXE": directory / "VIRTUALQUERY.EXE",
         "VPROTECT.EXE": directory / "VPROTECT.EXE",
         "TERMTEST.EXE": directory / "TERMTEST.EXE",
+        "TLSREJ.EXE": directory / "TLSREJ.EXE",
     }
     for script, name, extra_args in FIXTURE_SCRIPTS:
         subprocess.run(
@@ -99,6 +101,7 @@ def build_fixture_set(directory):
             str(outputs["VIRTUALQUERY.EXE"]),
             str(outputs["VPROTECT.EXE"]),
             str(outputs["TERMTEST.EXE"]),
+            str(outputs["TLSREJ.EXE"]),
         ],
         cwd=ROOT,
         check=True,
@@ -230,7 +233,7 @@ def critical_section_fixture_import_contract(path: pathlib.Path):
 def crt_string_fixture_import_contract(path: pathlib.Path):
     image = path.read_bytes()
     if (len(image) != 4096 or
-            b"Win64 CRT/query/_strnicmp/affinity and duplicated-handle APIs passed.\r\n"
+            b"Win64 CRT/query/_strnicmp/isspace/affinity and duplicated-handle APIs passed.\r\n"
             not in image):
         return False
     pe_off = struct.unpack_from("<I", image, 0x3C)[0]
@@ -273,7 +276,7 @@ def crt_string_fixture_import_contract(path: pathlib.Path):
         "SetLastError", "CreateEventA", "SetEvent", "WaitForSingleObject",
         "CloseHandle",
         "GetHandleInformation", "DuplicateHandle",
-        "memchr", "strncmp", "_strnicmp", "wcslen",
+        "memchr", "strncmp", "_strnicmp", "wcslen", "isspace",
     } and call_targets == expected_targets)
 
 
@@ -394,6 +397,18 @@ def main() -> int:
             return 1
         if not wide_char_fixture_import_contract(first["WIDETEST.EXE"]):
             print("FAIL: WIDETEST.EXE imports or calls are incomplete")
+            return 1
+
+        # Verify static TLS structure; never execute the fixture on the host.
+        tls = first["TLSREJ.EXE"].read_bytes()
+        if (len(tls) != 0x600 or
+                struct.unpack_from("<II", tls, 0x80 + 24 + 112 + 9 * 8) != (0x2000, 40) or
+                struct.unpack_from("<QQQQII", tls, 0x400) != (
+                    0x140002040, 0x140002048, 0x140002050, 0x140002058, 8, 0) or
+                tls[0x440:0x448] != b"TLSprobe" or
+                struct.unpack_from("<QQ", tls, 0x458) != (0x140001010, 0) or
+                tls[0x200:0x203] != b"\x31\xc0\xc3" or tls[0x210] != 0xC3):
+            print("FAIL: TLSREJ.EXE static TLS fixture contract")
             return 1
 
         for name in first:

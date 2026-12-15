@@ -914,3 +914,69 @@ passed. The supplied QEMU log confirms `hrun termtest.exe` printed
 `TerminateProcess invalid-handle check passed.` and exited with code zero. This does not resolve the target
 application's other CRT, stdio/file-writing, SEH/unwind, thread or locale
 imports and does not claim that `baap programming.exe` runs.
+
+## Phase 17 — target runtime inventory (host-only increment)
+
+Added optional `--runtime` inspection to the existing read-only PE report.
+Nine independent Python tests passed, the original import report was unchanged,
+and the existing TERMTEST fixture size/import/determinism test passed. Static
+inspection found 145 imports, 59 matching the current bounded resolver and 86
+unresolved; three static TLS callbacks and 2,479 AMD64 runtime-function records
+remain unsupported runtime dependencies. No guest or kernel API changed.
+The subsequent full source handoff restored the missing source dependencies.
+The supplied Ubuntu log records a fresh Linux UEFI build and boot with zero
+recorded boot errors/warnings, and TERMTEST exited zero. The host regression
+suite passed except for a missing PE-loader test double; the corrected harness
+now validates memory-region registrations against simulated page tables. The
+corrected PE-loader test, WinAPI, PE64, VirtualQuery layout/behavior,
+VirtualProtect, ELF/PE disk integration, VFS seek and all 29 Python report tests
+passed against the full source archive. The supplied Ubuntu log also records
+fixture reproducibility PASS; a repeat in the sandbox was interrupted by the
+execution limit. The five process/syscall objects compiled using the repository
+freestanding flags. No production kernel code or fixture was changed by this
+repair. No new QEMU or Unicorn execution was performed in the sandbox. Phase 17
+remains open; the supplied Windows application has not been executed.
+
+
+## Phase 17 — bounded MSVCRT isspace
+
+The supplied Ubuntu log confirms V2 applied cleanly, the PE loader host test
+passed and `git diff --check` was clean. A subsecond shared-folder clock-skew
+warning was reported; no guest clock is implied. Added only the fixed C-locale
+`MSVCRT.dll!isspace(int)` leaf at stub offset 0x9A0 (no syscall, pointer access,
+last-error change or production kernel-global state). Existing stub bytes and
+offsets were compared unchanged outside the new 23-byte leaf. The target's
+static resolver coverage increases from 59 to 60 of 145 entries; 85 remain
+unresolved. UTC time, static TLS, CRT startup and exception/thread support
+remain pending. STRTEST stays at 4096 bytes and keeps its original disk slot.
+Freestanding winapi_compat.o, WinAPI/PE64/PE-loader/disk host tests, all 29
+Python PE report tests, TERMTEST static checks, STRTEST import/call contract
+and two byte-identical STRTEST builds passed. Optional native synthetic stub
+execution passed for all bytes, dirty upper DWORDs, EOF and invalid integers.
+Full reproducibility repeat timed out, Unicorn is unavailable and updated
+STRTEST QEMU acceptance is pending; no target executable was run.
+
+
+## Phase 17 — STRTEST acceptance and static TLS preflight
+
+The supplied Ubuntu log confirms all isspace focused tests, full fixture
+reproducibility, synthetic native execution and QEMU STRTEST acceptance:
+`Win64 CRT/query/_strnicmp/isspace/affinity and duplicated-handle APIs passed.`
+with exit code zero; boot errors/warnings were zero. Optional Unicorn checks
+remain pending.
+
+Added fail-closed static TLS directory-envelope checking to PE64::inspect,
+with a specific launch diagnostic before child address-space creation. All
+nonempty declared static TLS directories are rejected (malformed envelopes
+are separately diagnosed); inner pointers are not interpreted. No new API,
+syscall or stub change. TLSREJ.EXE is a separate 1536-byte deterministic
+negative fixture integrated into the FAT32 launcher disk and root listing.
+Host PE64 contiguous/paged tests, PE-loader process/region/page-cleanup
+checks, WinAPI compatibility, FAT32/PE disk integration, all 29 Python PE
+report tests, TERMTEST static checks, two byte-identical TLSREJ builds, full
+fixture/GPT/FAT32 reproducibility and read-only kernel-parser inspection of
+the target passed. Changed pe64.o,
+pe_loader.o and kernel_main_uefi.o compiled with repository freestanding flags
+(existing kernel_main extern warning only). QEMU negative acceptance and
+real static TLS initialization remain pending. Target was not executed;
+static resolver matches remain 60/145, with 85 unresolved.

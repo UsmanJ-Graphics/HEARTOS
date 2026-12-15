@@ -1654,6 +1654,15 @@ def build_crt_string_suite(output_path: pathlib.Path) -> None:
     fail_jne(12)
     emit(b"\xB9\x78\x56\x34\x12")
     call_import("SetLastError")
+    # C-locale classification: six whitespace bytes, ordinary byte, EOF,
+    # and high byte. Success must leave the per-thread last-error untouched.
+    for value, expected in ((9, 8), (10, 8), (11, 8), (12, 8), (13, 8),
+                            (32, 8), (33, 0), (255, 0), (-1, 0)):
+        emit(b"\xB9" + struct.pack("<I", value & 0xFFFFFFFF))
+        call_import("isspace")
+        compare_eax(expected, 49)
+    call_import("GetLastError")
+    compare_eax(0x12345678, 49)
     call_import("GetCurrentThread")
     emit(b"\x48\x89\xC1")
     call_import("GetThreadPriority")
@@ -1779,7 +1788,7 @@ def build_crt_string_suite(output_path: pathlib.Path) -> None:
     emit(b"\x48\x89\xC1")
     at = emit(b"\x48\x8D\x15\x00\x00\x00\x00")
     rip_references.append((at, "message", 0))
-    message = b"Win64 CRT/query/_strnicmp/affinity and duplicated-handle APIs passed.\r\n"
+    message = b"Win64 CRT/query/_strnicmp/isspace/affinity and duplicated-handle APIs passed.\r\n"
     emit(b"\x41\xB8" + struct.pack("<I", len(message)))
     emit(b"\x45\x31\xC9")
     emit(b"\x48\xC7\x44\x24\x20\x00\x00\x00\x00")
@@ -1791,13 +1800,21 @@ def build_crt_string_suite(output_path: pathlib.Path) -> None:
     emit(b"\x0F\x0B")
 
     failure_targets = {}
+    failure_jumps = []
     for branch_at, code_value in failures:
         if code_value not in failure_targets:
             failure_at = len(code)
             failure_targets[code_value] = failure_at
-            emit(b"\xB9" + struct.pack("<I", code_value))
-            call_import("ExitProcess")
-            emit(b"\x0F\x0B")
+            # Each positive failure code fits a signed byte. Share the exit
+            # call so the extra test cases stay within the 4 KiB fixture cap.
+            assert 0 < code_value < 128
+            emit(bytes((0x6A, code_value, 0x59)))  # push imm8; pop rcx
+            failure_jumps.append(emit(b"\xE9\x00\x00\x00\x00"))
+    common_exit = len(code)
+    call_import("ExitProcess")
+    emit(b"\x0F\x0B")
+    for jump in failure_jumps:
+        struct.pack_into("<i", code, jump + 1, common_exit - (jump + 5))
     for branch_at, code_value in failures:
         failure_at = failure_targets[code_value]
         struct.pack_into("<i", code, branch_at + 2,
@@ -1808,20 +1825,20 @@ def build_crt_string_suite(output_path: pathlib.Path) -> None:
 
     modules = (
         ("KERNELBASE.dll",
-         ("ExitProcess", "GetStdHandle", "WriteFile"), 0x2060, 0x2120,
-         0x21E0),
+         ("ExitProcess", "GetStdHandle", "WriteFile"), 0x2060, 0x2128,
+         0x21F0),
         ("KERNEL32.dll",
          ("GetStartupInfoA", "GetCurrentProcess", "GetCurrentThread",
           "GetThreadPriority", "GetProcessAffinityMask",
           "SetProcessAffinityMask", "GetLastError", "SetLastError",
           "CreateEventA", "SetEvent", "WaitForSingleObject", "CloseHandle",
           "GetHandleInformation", "DuplicateHandle"),
-         0x2080, 0x2140, 0x21F0),
+         0x2080, 0x2148, 0x2200),
         ("MSVCRT.dll",
-         ("memchr", "strncmp", "_strnicmp", "wcslen"),
-         0x20F8, 0x21B8, 0x2200),
+         ("memchr", "strncmp", "_strnicmp", "wcslen", "isspace"),
+         0x20F8, 0x21C0, 0x2210),
     )
-    name_cursor = 0x2210
+    name_cursor = 0x2220
     name_rvas = {}
     for _, names, _, _, _ in modules:
         for name in names:

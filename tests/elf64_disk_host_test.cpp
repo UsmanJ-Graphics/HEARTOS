@@ -54,7 +54,7 @@ int main(int argc, char** argv)
 
     char root_names[512]{};
     constexpr char expected_root_names[] =
-        "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0REALLOC.EXE\0ATOMTEST.EXE\0TLSTEST.EXE\0CRITSECT.EXE\0STRTEST.EXE\0DBCSTEST.EXE\0WIDETEST.EXE\0MODULETEST.EXE\0VIRTUALQUERY.EXE\0VPROTECT.EXE\0TERMTEST.EXE\0";
+        "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0REALLOC.EXE\0ATOMTEST.EXE\0TLSTEST.EXE\0CRITSECT.EXE\0STRTEST.EXE\0DBCSTEST.EXE\0WIDETEST.EXE\0MODULETEST.EXE\0VIRTUALQUERY.EXE\0VPROTECT.EXE\0TERMTEST.EXE\0TLSREJ.EXE\0";
     const int64_t root_bytes = VFS::list_root(root_names, sizeof(root_names));
     if (root_bytes != static_cast<int64_t>(sizeof(expected_root_names) - 1))
     {
@@ -437,7 +437,7 @@ int main(int argc, char** argv)
         "SetLastError", "CreateEventA", "SetEvent", "WaitForSingleObject",
         "CloseHandle",
         "GetHandleInformation", "DuplicateHandle",
-        "memchr", "strncmp", "_strnicmp", "wcslen"
+        "memchr", "strncmp", "_strnicmp", "wcslen", "isspace"
     };
     const char* crt_string_modules[] = {
         "KERNELBASE.dll", "KERNEL32.dll", "MSVCRT.dll"
@@ -713,6 +713,20 @@ int main(int argc, char** argv)
             return 1;
         }
     }
+
+    image_size = 0;
+    Process::PE64::ImagePlan tls_reject_plan{};
+    Process::PE64::Error tls_reject_error{};
+    if (VFS::load_file("/TLSREJ.EXE", image, sizeof(image), &image_size) !=
+            VFS::FileLoadResult::Loaded || image_size != 0x600 ||
+        Process::PE64::inspect(image, image_size, &tls_reject_plan,
+                               &tls_reject_error) ||
+        tls_reject_error != Process::PE64::Error::UnsupportedStaticTls)
+    {
+        std::cerr << "TLSREJ.EXE was not rejected for unsupported static TLS\n";
+        return 1;
+    }
+    std::cout << "PASS: TLSREJ.EXE FAT32/VFS load and static TLS preflight rejection\n";
 
     image_size = 0;
     if (VFS::load_file("/MEMTEST.EXE", image, sizeof(image), &image_size) !=

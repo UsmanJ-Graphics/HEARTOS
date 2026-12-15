@@ -159,6 +159,51 @@ int main()
         return 1;
     }
 
+    // Both absent forms are allowed; declared TLS is rejected even if the
+    // internal directory bytes are zero (not initialized or interpreted).
+    constexpr size_t tls_entry = OPTIONAL_OFFSET + 112 + 9 * 8;
+    valid_image();
+    put32(OPTIONAL_OFFSET + 108, 9);
+    if (!Process::PE64::inspect(image, sizeof(image), &plan, &error))
+        return std::fputs("FAIL: absent TLS directory\n", stderr), 1;
+    struct TlsCase { uint32_t rva, size; Error expected; };
+    const TlsCase tls_cases[] = {
+        {0x2000, 40, Error::UnsupportedStaticTls},
+        {0x2000, 41, Error::UnsupportedStaticTls},
+        {0, 40, Error::InvalidStaticTlsDirectory},
+        {0x2000, 0, Error::InvalidStaticTlsDirectory},
+        {0x2000, 39, Error::InvalidStaticTlsDirectory},
+        {0x3000, 40, Error::InvalidStaticTlsDirectory},
+        {0xfffffff0, 40, Error::InvalidStaticTlsDirectory},
+        {0x2000, 0xffffffff, Error::InvalidStaticTlsDirectory},
+        {0x21f0, 40, Error::InvalidStaticTlsDirectory}, // crosses raw end
+        {0x2200, 40, Error::InvalidStaticTlsDirectory}, // virtual zero-fill
+    };
+    for (const auto& c : tls_cases)
+    {
+        valid_image();
+        put32(tls_entry, c.rva);
+        put32(tls_entry + 4, c.size);
+        if (!rejected("static TLS preflight", c.expected))
+            return 1;
+        // Split the directory DWORD across noncontiguous view pages.
+        constexpr size_t split = tls_entry + 2;
+        std::vector<std::vector<uint8_t>> chunks;
+        for (size_t off = 0; off < sizeof(image); off += split)
+        {
+            const size_t n = sizeof(image) - off < split ? sizeof(image) - off : split;
+            chunks.emplace_back(image + off, image + off + n);
+        }
+        std::vector<const uint8_t*> pointers;
+        for (const auto& chunk : chunks)
+            pointers.push_back(chunk.data());
+        if (Process::PE64::inspect(Process::PE64::make_paged_file_view(
+                pointers.data(), pointers.size(), split, sizeof(image)),
+                &plan, &error) || error != c.expected)
+            return std::fputs("FAIL: paged static TLS preflight\n", stderr), 1;
+    }
+    std::puts("PASS: PE32+ static TLS directory preflight (contiguous/paged, malformed bounds)");
+
     make_relocated_image();
     if (!Process::PE64::inspect(image, sizeof(image), &plan, &error) ||
         plan.relocation_count != 1 ||

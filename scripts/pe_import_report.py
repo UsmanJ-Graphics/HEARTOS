@@ -6,7 +6,8 @@ Example::
     python3 scripts/pe_import_report.py path/to/program.exe
     python3 scripts/pe_import_report.py --json path/to/program.exe
 
-The report describes imports only. It does not indicate that HeartOS supports
+By default the report describes imports only. Use --runtime for static PE
+metadata. It does not indicate that HeartOS supports
 any listed API. RVA-based delay-load imports are parsed; legacy VA-based
 delay-load tables are explicitly reported as unsupported.
 """
@@ -32,6 +33,7 @@ MAX_THUNKS_PER_DLL = 65536
 MAX_TOTAL_IMPORTS = 65536
 MAX_STRING_BYTES = 4096
 MAX_DIRECTORY_SIZE = 1024 * 1024
+MAX_TLS_CALLBACKS = 256
 IMAGE_FILE_MACHINE_AMD64 = 0x8664
 IMAGE_FILE_MACHINE_I386 = 0x014C
 IMAGE_FILE_MACHINE_ARM = 0x01C0
@@ -116,6 +118,9 @@ class PEImage:
         if optional_size < 112:
             raise PEFormatError("PE32+ optional header is shorter than its fixed fields")
 
+        self.optional_offset = optional
+        self.coff_offset = coff
+        self.section_table_offset = optional + optional_size
         self.image_base = struct.unpack_from("<Q", self.data, optional + 24)[0]
         self.size_of_headers = self._u32(optional + 60, "SizeOfHeaders")
         directory_count = self._u32(optional + 108, "NumberOfRvaAndSizes")
@@ -227,7 +232,104 @@ def machine_description(machine: int) -> str:
     return known.get(machine, f"machine 0x{machine:04X}")
 
 
-def parse_bytes(data: bytes | bytearray | mmap.mmap) -> dict[str, Any]:
+def runtime_report(image: PEImage) -> dict[str, Any]:
+    """Bounded metadata inventory, not a loader or unwind validator."""
+    o = image.optional_offset
+    image_size = image._u32(o + 56, "SizeOfImage")
+    entry_rva = image._u32(o + 16, "entry point")
+    def image_va(va: int, length: int, what: str) -> int:
+        rva = va - image.image_base
+        if rva < 0 or rva > 0xFFFFFFFF or rva > image_size or length > image_size - rva:
+            raise PEFormatError(f"{what} is outside SizeOfImage")
+        return rva
+
+    tls = None
+    directory = image.directory(9, "TLS")
+    if directory:
+        rva, size = directory
+        if size < 40:
+            raise PEFormatError("TLS directory is shorter than IMAGE_TLS_DIRECTORY64")
+        start, end, index, callbacks, zero_fill, flags = struct.unpack(
+            "<QQQQII", image.rva_slice(rva, 40, "TLS directory"))
+        if end < start or bool(start) != bool(end):
+            raise PEFormatError("invalid TLS template VA range")
+        if start:
+            image_va(start, end - start, "TLS template")
+        if not index:
+            raise PEFormatError("missing TLS index address")
+        # The index can legitimately reside in virtual-only .bss.
+        image_va(index, 4, "TLS index")
+        callback_vas = []
+        if callbacks:
+            table = image_va(callbacks, 8, "TLS callback table")
+            for i in range(MAX_TLS_CALLBACKS + 1):
+                image_va(callbacks + i * 8, 8, "TLS callback entry")
+                callback = struct.unpack("<Q", image.rva_slice(
+                    table + i * 8, 8, "TLS callback entry"))[0]
+                if not callback:
+                    break
+                if i == MAX_TLS_CALLBACKS:
+                    raise PEFormatError("TLS callback list exceeds safety limit")
+                image_va(callback, 1, "TLS callback target")
+                callback_vas.append(callback)
+        tls = {"directory_rva": rva, "directory_size": size,
+               "template_start_va": start, "template_end_va": end,
+               "template_size": end - start, "index_va": index,
+               "callback_table_va": callbacks, "callback_vas": callback_vas,
+               "zero_fill_size": zero_fill, "characteristics": flags}
+
+    exception = None
+    directory = image.directory(3, "exception")
+    if directory:
+        rva, size = directory
+        if size % 12:
+            raise PEFormatError("AMD64 exception directory size is not a multiple of 12")
+        records = image.rva_slice(rva, size, "exception directory")
+        versions: dict[int, int] = {}
+        flag_counts: dict[int, int] = {}
+        unwind_rvas = set()
+        for begin, end, unwind in struct.iter_unpack("<III", records):
+            if not begin < end <= image_size or unwind >= image_size or not unwind:
+                raise PEFormatError("invalid AMD64 runtime function range or unwind RVA")
+            header = image.rva_slice(unwind, 4, "unwind header")
+            version, flags = header[0] & 7, header[0] >> 3
+            versions[version] = versions.get(version, 0) + 1
+            flag_counts[flags] = flag_counts.get(flags, 0) + 1
+            unwind_rvas.add(unwind)
+            # Only count header fields; do not interpret version-specific opcodes,
+            # handler data, or chained unwind records as executable semantics.
+        exception = {"directory_rva": rva, "directory_size": size,
+                     "runtime_function_count": size // 12,
+                     "unique_unwind_rvas": len(unwind_rvas),
+                     "unwind_versions": versions, "unwind_flags": flag_counts}
+
+    sections = [{"name": sec.name, "rva": sec.virtual_address,
+                 "virtual_size": sec.virtual_size, "raw_offset": sec.raw_offset,
+                 "raw_size": sec.raw_size,
+                 "characteristics": image._u32(image.section_table_offset + i * 40 + 36,
+                                                 "section characteristics")}
+                for i, sec in enumerate(image.sections)]
+    stack_reserve, stack_commit, heap_reserve, heap_commit = struct.unpack_from(
+        "<QQQQ", image.data, o + 72)
+    return {"file_size": len(image.data), "entry_rva": entry_rva,
+            "entry_va": image.image_base + entry_rva, "image_size": image_size,
+            "coff_characteristics": image._u16(image.coff_offset + 18, "COFF characteristics"),
+            "dll_characteristics": image._u16(o + 70, "DLL characteristics"),
+            "subsystem": image._u16(o + 68, "subsystem"),
+            "section_alignment": image._u32(o + 32, "SectionAlignment"),
+            "file_alignment": image._u32(o + 36, "FileAlignment"),
+            "stack_reserve": stack_reserve, "stack_commit": stack_commit,
+            "heap_reserve": heap_reserve, "heap_commit": heap_commit,
+            "sections": sections,
+            "directories": [{"index": i, "address": rva, "size": size,
+                             "address_kind": "file_offset" if i == 4 else "rva"}
+                            for i, (rva, size) in enumerate(image.directories)],
+            "tls": tls, "exception": exception,
+            "note": "Static metadata only; no validation of runtime behavior, unwind opcodes or callbacks."}
+
+
+def parse_bytes(data: bytes | bytearray | mmap.mmap, *,
+                runtime: bool = False) -> dict[str, Any]:
     """Parse a PE file into a JSON-ready import report."""
     if len(data) > MAX_FILE_SIZE:
         raise PEFormatError(f"file exceeds {MAX_FILE_SIZE}-byte safety limit")
@@ -291,7 +393,7 @@ def parse_bytes(data: bytes | bytearray | mmap.mmap) -> dict[str, Any]:
     delay_directory = image.directory(IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT,
                                       "delay-load import")
     delay_status = parse_delay_imports(image, delay_directory)
-    return {
+    report = {
         "status": "ok",
         "format": "PE32+",
         "architecture": machine_description(image.machine),
@@ -301,6 +403,10 @@ def parse_bytes(data: bytes | bytearray | mmap.mmap) -> dict[str, Any]:
         "delay_load_imports": delay_status,
         "support_note": "This report lists imports; it does not imply HeartOS supports them.",
     }
+
+    if runtime:
+        report["runtime"] = runtime_report(image)
+    return report
 
 
 def parse_delay_imports(
@@ -389,7 +495,7 @@ def parse_delay_imports(
     }
 
 
-def parse_file(path: Path) -> dict[str, Any]:
+def parse_file(path: Path, *, runtime: bool = False) -> dict[str, Any]:
     try:
         size = path.stat().st_size
     except OSError:
@@ -397,7 +503,7 @@ def parse_file(path: Path) -> dict[str, Any]:
     if size > MAX_FILE_SIZE:
         raise PEFormatError(f"file exceeds {MAX_FILE_SIZE}-byte safety limit")
     if size == 0:
-        return parse_bytes(b"")
+        return parse_bytes(b"", runtime=runtime)
     with path.open("rb") as stream:
         # ACCESS_READ keeps the input untouched. mmap reserves virtual address
         # space for the file but faults in only the header/import ranges that
@@ -406,7 +512,7 @@ def parse_file(path: Path) -> dict[str, Any]:
             if len(data) > MAX_FILE_SIZE:
                 raise PEFormatError(
                     f"file exceeds {MAX_FILE_SIZE}-byte safety limit")
-            return parse_bytes(data)
+            return parse_bytes(data, runtime=runtime)
 
 
 def unsupported_report(error: UnsupportedPE) -> dict[str, Any]:
@@ -453,6 +559,9 @@ def text_report(report: dict[str, Any]) -> str:
                     lines.append(f"    ordinal #{function['ordinal']}")
                 else:
                     lines.append(f"    {function['name']} (hint {function['hint']})")
+    if "runtime" in report:
+        lines.append("Runtime metadata (JSON):")
+        lines.append(json.dumps(report["runtime"], indent=2))
     lines.append("Note: listed imports are not a statement of HeartOS API support.")
     return "\n".join(lines) + "\n"
 
@@ -461,10 +570,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Read-only import report for PE32+ x86-64 files. Does not execute the input.")
     parser.add_argument("--json", action="store_true", help="write JSON for automation")
+    parser.add_argument("--runtime", action="store_true",
+                        help="also inspect bounded PE runtime metadata")
     parser.add_argument("pe_file", type=Path, help="PE file to inspect (never executed)")
     args = parser.parse_args(argv)
     try:
-        report = parse_file(args.pe_file)
+        report = parse_file(args.pe_file, runtime=args.runtime)
     except UnsupportedPE as exc:
         report = unsupported_report(exc)
     except (PEFormatError, OSError) as exc:
