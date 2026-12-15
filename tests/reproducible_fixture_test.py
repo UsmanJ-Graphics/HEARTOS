@@ -29,6 +29,7 @@ FIXTURE_SCRIPTS = (
     ("build_memory_api_pe64.py", "WIDETEST.EXE", ("--wide-char-suite",)),
     ("build_memory_api_pe64.py", "MODULETEST.EXE", ("--module-test",)),
     ("build_virtualquery_pe64.py", "VIRTUALQUERY.EXE", ("--virtualquery-suite",)),
+    ("build_vprotect_pe64.py", "VPROTECT.EXE", ("--vprotect-suite",)),
 )
 
 
@@ -60,6 +61,7 @@ def build_fixture_set(directory):
         "WIDETEST.EXE": directory / "WIDETEST.EXE",
         "MODULETEST.EXE": directory / "MODULETEST.EXE",
         "VIRTUALQUERY.EXE": directory / "VIRTUALQUERY.EXE",
+        "VPROTECT.EXE": directory / "VPROTECT.EXE",
     }
     for script, name, extra_args in FIXTURE_SCRIPTS:
         subprocess.run(
@@ -93,6 +95,7 @@ def build_fixture_set(directory):
             str(outputs["WIDETEST.EXE"]),
             str(outputs["MODULETEST.EXE"]),
             str(outputs["VIRTUALQUERY.EXE"]),
+            str(outputs["VPROTECT.EXE"]),
         ],
         cwd=ROOT,
         check=True,

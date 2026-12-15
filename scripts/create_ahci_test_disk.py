@@ -98,9 +98,9 @@ def make_long_name_entries(name: str, short_name: bytes):
 
 
 def main() -> None:
-    if len(sys.argv) not in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19):
+    if len(sys.argv) not in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20):
         raise SystemExit(
-            f"usage: {sys.argv[0]} OUTPUT.img [HELLO.ELF [PROBE.ELF [CAPABILITY.ELF [HELLO.EXE [MEMTEST.EXE [BADWRITE.ELF [BADPTR.ELF [LOWBASE.EXE [REALLOC.EXE [ATOMTEST.EXE [TLSTEST.EXE [CRITSECT.EXE [STRTEST.EXE [DBCSTEST.EXE [WIDETEST.EXE [MODULETEST.EXE [VIRTUALQUERY.EXE]]]]]]]]]]]]]]]]]]]]"
+            f"usage: {sys.argv[0]} OUTPUT.img [HELLO.ELF [PROBE.ELF [CAPABILITY.ELF [HELLO.EXE [MEMTEST.EXE [BADWRITE.ELF [BADPTR.ELF [LOWBASE.EXE [REALLOC.EXE [ATOMTEST.EXE [TLSTEST.EXE [CRITSECT.EXE [STRTEST.EXE [DBCSTEST.EXE [WIDETEST.EXE [MODULETEST.EXE [VIRTUALQUERY.EXE [VPROTECT.EXE]]]]]]]]]]]]]]]]]]]]]"
         )
 
     image_path = pathlib.Path(sys.argv[1])
@@ -120,7 +120,8 @@ def main() -> None:
     dbcs_pe = pathlib.Path(sys.argv[15]).read_bytes() if len(sys.argv) >= 16 else None
     wide_pe = pathlib.Path(sys.argv[16]).read_bytes() if len(sys.argv) >= 17 else None
     module_pe = pathlib.Path(sys.argv[17]).read_bytes() if len(sys.argv) >= 18 else None
-    virtualquery_pe = pathlib.Path(sys.argv[18]).read_bytes() if len(sys.argv) == 19 else None
+    virtualquery_pe = pathlib.Path(sys.argv[18]).read_bytes() if len(sys.argv) >= 19 else None
+    vprotect_pe = pathlib.Path(sys.argv[19]).read_bytes() if len(sys.argv) >= 20 else None
     for name, elf in (("HELLO.ELF", hello_elf), ("PROBE.ELF", probe_elf),
                       ("CAPABILITY.ELF", capability_elf),
                       ("BADWRITE.ELF", badwrite_elf),
@@ -154,6 +155,9 @@ def main() -> None:
     if virtualquery_pe is not None and (
             not virtualquery_pe or len(virtualquery_pe) > 4096):
         raise SystemExit("VIRTUALQUERY.EXE must fit within the 4096-byte VFS file limit")
+    if vprotect_pe is not None and (
+            not vprotect_pe or len(vprotect_pe) > 4096):
+        raise SystemExit("VPROTECT.EXE must fit within the 4096-byte VFS file limit")
     hello_pe_cluster_count = (
         (len(hello_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE
         if hello_pe is not None else 0
@@ -225,8 +229,15 @@ def main() -> None:
         (len(virtualquery_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE
         if virtualquery_pe is not None else 0
     )
-    root_extra_cluster = (
+    vprotect_pe_first_cluster = (
         virtualquery_pe_first_cluster + virtualquery_pe_cluster_count
+    )
+    vprotect_pe_cluster_count = (
+        (len(vprotect_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE
+        if vprotect_pe is not None else 0
+    )
+    root_extra_cluster = (
+        vprotect_pe_first_cluster + vprotect_pe_cluster_count
     )
     image_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -297,7 +308,7 @@ def main() -> None:
     struct.pack_into("<I", fat, 1 * 4, 0x0FFFFFFF)
     struct.pack_into("<I", fat, 2 * 4,
                      root_extra_cluster
-                     if dbcs_pe is not None or wide_pe is not None or module_pe is not None or virtualquery_pe is not None
+                     if dbcs_pe is not None or wide_pe is not None or module_pe is not None or virtualquery_pe is not None or vprotect_pe is not None
                      else 0x0FFFFFFF)
     struct.pack_into("<I", fat, 3 * 4, 4)
     struct.pack_into("<I", fat, 4 * 4, 0x0FFFFFFF)
@@ -397,8 +408,17 @@ def main() -> None:
             struct.pack_into("<I", fat,
                              (virtualquery_pe_first_cluster + index) * 4,
                              next_cluster)
+    if vprotect_pe is not None:
+        for index in range(vprotect_pe_cluster_count):
+            next_cluster = (
+                vprotect_pe_first_cluster + index + 1
+                if index + 1 < vprotect_pe_cluster_count else 0x0FFFFFFF
+            )
+            struct.pack_into("<I", fat,
+                             (vprotect_pe_first_cluster + index) * 4,
+                             next_cluster)
     if (dbcs_pe is not None or wide_pe is not None or module_pe is not None
-            or virtualquery_pe is not None):
+            or virtualquery_pe is not None or vprotect_pe is not None):
         struct.pack_into("<I", fat, root_extra_cluster * 4, 0x0FFFFFFF)
 
     root_directory = bytearray(SECTOR_SIZE)
@@ -465,7 +485,7 @@ def main() -> None:
         )
     root_extra_directory = None
     if (dbcs_pe is not None or wide_pe is not None or module_pe is not None
-            or virtualquery_pe is not None):
+            or virtualquery_pe is not None or vprotect_pe is not None):
         root_extra_directory = bytearray(SECTOR_SIZE)
         directory_slot = 0
         if dbcs_pe is not None:
@@ -502,6 +522,17 @@ def main() -> None:
                 alias, 0x20, virtualquery_pe_first_cluster,
                 len(virtualquery_pe)
             )
+            directory_slot += 1
+        if vprotect_pe is not None:
+            # VPROTECT.EXE is a valid 8.3 name, so no long-name entries.
+            start = directory_slot * 32
+            root_extra_directory[start:start + 32] = make_directory_entry(
+                b"VPROTECTEXE", 0x20, vprotect_pe_first_cluster,
+                len(vprotect_pe)
+            )
+            directory_slot += 1
+        if directory_slot * 32 > SECTOR_SIZE:
+            raise SystemExit("extra root directory entries exceed one cluster")
 
     docs_directory = bytearray(SECTOR_SIZE)
     docs_directory[0:32] = make_directory_entry(b".          ", 0x10, 5)
@@ -625,6 +656,10 @@ def main() -> None:
             image.seek((first_data_lba +
                         virtualquery_pe_first_cluster - 2) * SECTOR_SIZE)
             image.write(virtualquery_pe)
+        if vprotect_pe is not None:
+            image.seek((first_data_lba +
+                        vprotect_pe_first_cluster - 2) * SECTOR_SIZE)
+            image.write(vprotect_pe)
         if root_extra_directory is not None:
             image.seek((first_data_lba + root_extra_cluster - 2) *
                        SECTOR_SIZE)
@@ -680,6 +715,8 @@ def main() -> None:
         suffix += " and MODULETEST.EXE bounded Win64 module lookup fixture"
     if virtualquery_pe is not None:
         suffix += " and VIRTUALQUERY.EXE bounded Win64 VirtualQuery fixture"
+    if vprotect_pe is not None:
+        suffix += " and VPROTECT.EXE bounded Win64 VirtualProtect fixture"
     print(f"Created {image_path} with FAT32 read/write fixtures{suffix}.")
 
 

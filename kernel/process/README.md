@@ -596,7 +596,9 @@ a mapped Win32 error code on failure within the limits of HeartOS's syscall ABI:
   and set `ERROR_INVALID_PARAMETER` (87) or `ERROR_NOACCESS` (998). The Win64
   stub passes `flNewProtect` in the low 32 bits of R8 and `lpflOldProtect` in R9
   with no argument shuffle; the operation targets only the caller's active
-  address space.
+  address space. `VPROTECT.EXE` is a deterministic 4096-byte fixture included
+  on the generated launcher disk; host tests verify fixture discovery and stub
+  binding, while QEMU execution (`hrun VPROTECT.EXE`) remains pending.
 - Known syscall ABI ambiguities: `USER_MEMORY_ALLOCATE` collapses the 16 MiB
   size cap, 64-allocation table limit, and address-space exhaustion into `0`;
   `USER_MEMORY_FREE` collapses null, unowned, and double-free failures into

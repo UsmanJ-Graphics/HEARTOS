@@ -570,6 +570,9 @@ code zero. The root-listing diagnostic had rejected the newly added filename
   multi-page ranges, split/merge metadata, overflow, unmapped/untracked pages,
   invalid `lpflOldProtect`, unsupported/W^X protections, rollback, capacity, and
   old-protection output. QEMU integration verification remains pending.
+- `VPROTECT.EXE` is a deterministic 4096-byte fixture included in the generated
+  launcher disk and reproducibility checks. Run `hrun VPROTECT.EXE` in QEMU and
+  confirm its success line and exit code 0; this runtime check remains pending.
 
  ## Progress estimate
 
