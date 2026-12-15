@@ -909,7 +909,8 @@ Added deterministic PE32+ `TERMTEST.EXE` (4096-byte cap), integrated it as the
 last optional launcher-disk fixture argument, and updated FAT32 allocation,
 root listing, host disk/import checks and reproducibility coverage. The fixture
 checks invalid-handle behavior, prints its pass line, then exits the current
-process with code zero. Host verification is intended to cover binding and
-layout; QEMU runtime execution is pending. This does not resolve the target
+process with code zero. Host fixture, PE/VFS binding, and reproducibility checks
+passed. The supplied QEMU log confirms `hrun termtest.exe` printed
+`TerminateProcess invalid-handle check passed.` and exited with code zero. This does not resolve the target
 application's other CRT, stdio/file-writing, SEH/unwind, thread or locale
 imports and does not claim that `baap programming.exe` runs.
