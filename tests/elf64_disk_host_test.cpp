@@ -52,13 +52,23 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    char root_names[256]{};
+    char root_names[512]{};
     constexpr char expected_root_names[] =
-        "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0REALLOC.EXE\0ATOMTEST.EXE\0TLSTEST.EXE\0CRITSECT.EXE\0STRTEST.EXE\0DBCSTEST.EXE\0WIDETEST.EXE\0MODULETEST.EXE\0VIRTUALQUERY.EXE\0VPROTECT.EXE\0";
+        "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0REALLOC.EXE\0ATOMTEST.EXE\0TLSTEST.EXE\0CRITSECT.EXE\0STRTEST.EXE\0DBCSTEST.EXE\0WIDETEST.EXE\0MODULETEST.EXE\0VIRTUALQUERY.EXE\0VPROTECT.EXE\0TERMTEST.EXE\0";
     const int64_t root_bytes = VFS::list_root(root_names, sizeof(root_names));
     if (root_bytes != static_cast<int64_t>(sizeof(expected_root_names) - 1))
     {
-        std::cerr << "VFS root listing omitted a launcher fixture\n";
+        std::cerr << "VFS root listing omitted a launcher fixture (listed "
+                  << root_bytes << " bytes; names: ";
+        for (int64_t index = 0; index < root_bytes; ++index)
+        {
+            const char value = root_names[index];
+            if (value == '\0')
+                std::cerr << " | ";
+            else
+                std::cerr << value;
+        }
+        std::cerr << ")\n";
         return 1;
     }
     for (size_t index = 0; index < sizeof(expected_root_names) - 1; ++index)
@@ -661,6 +671,45 @@ int main(int argc, char** argv)
                                  Process::WinAPI::VIRTUALQUERY_OFFSET)
         {
             std::cerr << "VPROTECT.EXE VirtualQuery did not bind to the VirtualQuery stub\n";
+            return 1;
+        }
+    }
+
+    image_size = 0;
+    if (VFS::load_file("/TERMTEST.EXE", image, sizeof(image), &image_size) !=
+            VFS::FileLoadResult::Loaded || image_size > 4096)
+    {
+        std::cerr << "VFS did not load bounded TERMTEST.EXE\n";
+        return 1;
+    }
+    Process::PE64::ImagePlan terminate_plan{};
+    const char* terminate_imports[] = {
+        "TerminateProcess", "GetLastError", "GetCurrentProcess",
+        "GetStdHandle", "WriteFile", "ExitProcess"
+    };
+    if (!Process::PE64::inspect(image, image_size, &terminate_plan) ||
+        terminate_plan.import_count != sizeof(terminate_imports) / sizeof(terminate_imports[0]) ||
+        terminate_plan.import_module_count != 1 ||
+        strcmp(terminate_plan.import_modules[0].name, "KERNEL32.dll") != 0 ||
+        !Process::PE64::materialize(image, image_size, &terminate_plan,
+                                    mapped_image, sizeof(mapped_image)) ||
+        !Process::PE64::bind_imports(mapped_image, sizeof(mapped_image),
+                                     &terminate_plan, 0x140003000ULL))
+    {
+        std::cerr << "TERMTEST.EXE imports failed PE validation or binding\n";
+        return 1;
+    }
+    for (size_t index = 0; index < sizeof(terminate_imports) / sizeof(terminate_imports[0]); ++index)
+    {
+        const auto& import = terminate_plan.imports[index];
+        uint64_t bound = 0, expected = 0;
+        memcpy(&bound, mapped_image + import.iat_rva, sizeof(bound));
+        if (strcmp(import.name, terminate_imports[index]) != 0 ||
+            !Process::WinAPI::resolve_import(terminate_plan.import_modules[0], import,
+                                             0x140003000ULL, &expected) ||
+            bound != expected)
+        {
+            std::cerr << "TERMTEST.EXE import did not bind to expected Win64 stub\n";
             return 1;
         }
     }

@@ -47,6 +47,7 @@ namespace WinAPI
     constexpr uint32_t GET_CURRENT_PROCESS_ID_OFFSET = 0x540;
     constexpr uint32_t GET_PROCESS_AFFINITY_MASK_OFFSET = 0x548;
     constexpr uint32_t GET_CURRENT_PROCESS_OFFSET = 0x580;
+    constexpr uint32_t TERMINATE_PROCESS_OFFSET = 0x527;
     constexpr uint32_t SET_EVENT_OFFSET = 0x590;
     constexpr uint32_t GET_CURRENT_THREAD_ID_OFFSET = 0x5C0;
     constexpr uint32_t GET_CURRENT_THREAD_OFFSET = 0x5D0;

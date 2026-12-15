@@ -673,3 +673,24 @@ Free and process reaping unmap and release resident pages; untouched pages need
 no physical cleanup. This remains a bounded anonymous memory manager rather
 than complete general-purpose VM: file mappings, swapping, copy-on-write, page
 sharing, stack growth, and TLB shootdown are not implemented.
+
+### Bounded KERNEL32 TerminateProcess
+
+`TerminateProcess` is resolved only from `KERNEL32.dll`. The Win64 stub accepts
+only `hProcess == GetCurrentProcess()` (the existing `-1` pseudo-handle) and
+forwards `uExitCode` to the existing `ExitProcess`/HeartOS EXIT path; successful
+termination does not return. Any other handle returns `FALSE` and uses the
+shared errno-to-last-error tail (`-EBADF` becomes `ERROR_INVALID_HANDLE`, 6).
+No process handles, cross-process termination, or new syscall are provided.
+Because HeartOS reserves process exit statuses for internal outcomes (including
+user-fault/protection exits), caller-supplied exit values that collide with
+those reserved values may be interpreted as those HeartOS outcomes.
+
+`TERMTEST.EXE` is a deterministic PE32+ fixture (maximum 4096 bytes) added to
+the generated launcher disk. It checks invalid-handle failure and last-error 6,
+prints `TerminateProcess invalid-handle check passed.`, then terminates the
+current process with exit code zero. Host tests verify import resolution,
+module rejection, stub branches, fixture bytes, FAT32 binding and reproducible
+generation. QEMU execution remains pending. This narrow API increment does not
+make `baap programming.exe` runnable; its other unresolved CRT, stdio, SEH,
+thread, locale and file-writing imports remain unsupported.

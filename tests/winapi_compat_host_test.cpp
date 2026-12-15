@@ -996,11 +996,57 @@ int main()
         return 1;
     }
 
+    std::memset(import.name, 0, sizeof(import.name));
+    std::strcpy(import.name, "TerminateProcess");
+    import.by_ordinal = false;
+    std::memset(module.name, 0, sizeof(module.name));
+    std::strcpy(module.name, "KERNEL32.dll");
+    if (!Process::WinAPI::resolve_import(module, import, 0x50000000,
+                                         &address, &error) ||
+        address != 0x50000000 + Process::WinAPI::TERMINATE_PROCESS_OFFSET ||
+        error != Process::WinAPI::Error::None)
+    {
+        std::fputs("FAIL: resolve KERNEL32 TerminateProcess\n", stderr);
+        return 1;
+    }
+    std::strcpy(module.name, "KERNELBASE.dll");
+    if (Process::WinAPI::resolve_import(module, import, 0x50000000,
+                                        &address, &error) ||
+        error != Process::WinAPI::Error::UnsupportedImport)
+    {
+        std::fputs("FAIL: reject TerminateProcess outside KERNEL32.dll\n", stderr);
+        return 1;
+    }
+    std::strcpy(module.name, "MSVCRT.dll");
+    if (Process::WinAPI::resolve_import(module, import, 0x50000000,
+                                        &address, &error) ||
+        error != Process::WinAPI::Error::UnsupportedImport)
+    {
+        std::fputs("FAIL: reject CRT TerminateProcess import\n", stderr);
+        return 1;
+    }
+
     uint8_t page[Process::WinAPI::STUB_PAGE_SIZE]{};
     if (!Process::WinAPI::build_stub_page(page, sizeof(page)))
     {
         std::fputs("FAIL: could not build bounded Win64 stub page\n", stderr);
         return 1;
+    }
+    {
+        const uint8_t expected_prefix[] = {0x48, 0x83, 0xF9, 0xFF, 0x75, 0x07,
+                                           0x89, 0xD1, 0xE9};
+        const uint32_t off = Process::WinAPI::TERMINATE_PROCESS_OFFSET;
+        if (std::memcmp(page + off, expected_prefix, sizeof(expected_prefix)) != 0 ||
+            !check_rel32_target(page, off + 8, 5, 0xE9,
+                                Process::WinAPI::EXIT_PROCESS_OFFSET) ||
+            page[off + 13] != 0x6A || page[off + 14] != 0xF7 ||
+            page[off + 15] != 0x58 ||
+            !check_rel32_target(page, off + 16, 5, 0xE9,
+                                Process::WinAPI::SET_LAST_ERROR_OFFSET + 10))
+        {
+            std::fputs("FAIL: TerminateProcess stub layout/branch targets\n", stderr);
+            return 1;
+        }
     }
     {
         const uint8_t expected_get_handle_information[] = {

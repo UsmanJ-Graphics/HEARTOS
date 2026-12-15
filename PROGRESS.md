@@ -894,3 +894,22 @@ git add Makefile PROGRESS.md \
   tests/elf64_disk_host_test.cpp tests/heart_self_test_history_host_test.cpp \
   tests/reproducible_fixture_test.py tests/ring3_selftest_code_test.py \
   tests/syscall_buffer_probe_fixture_test.py tests/valve_authorization_host_test.cpp
+
+## Phase 17 — bounded KERNEL32 TerminateProcess
+
+Added a narrow `KERNEL32.dll`-only `TerminateProcess` export. It supports only
+the existing `GetCurrentProcess()` pseudo-handle (`-1`), forwards the exit code
+to the existing `ExitProcess` stub, and returns `FALSE`/`ERROR_INVALID_HANDLE`
+(6) for every other handle through the shared errno/last-error tail. No process
+handles, cross-process termination, or syscall were added. Caller exit values
+that collide with HeartOS-reserved process outcomes can be interpreted as those
+internal outcomes.
+
+Added deterministic PE32+ `TERMTEST.EXE` (4096-byte cap), integrated it as the
+last optional launcher-disk fixture argument, and updated FAT32 allocation,
+root listing, host disk/import checks and reproducibility coverage. The fixture
+checks invalid-handle behavior, prints its pass line, then exits the current
+process with code zero. Host verification is intended to cover binding and
+layout; QEMU runtime execution is pending. This does not resolve the target
+application's other CRT, stdio/file-writing, SEH/unwind, thread or locale
+imports and does not claim that `baap programming.exe` runs.

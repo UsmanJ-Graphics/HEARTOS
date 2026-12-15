@@ -341,7 +341,17 @@ namespace WinAPI
         }
 
         uint32_t offset = 0;
-        if (equal_ascii_case_insensitive(import.name, "ExitProcess"))
+        if (equal_ascii_case_insensitive(import.name, "TerminateProcess"))
+        {
+            if (!equal_ascii_case_insensitive(module.name, "KERNEL32.dll"))
+            {
+                if (error)
+                    *error = Error::UnsupportedImport;
+                return false;
+            }
+            offset = TERMINATE_PROCESS_OFFSET;
+        }
+        else if (equal_ascii_case_insensitive(import.name, "ExitProcess"))
             offset = EXIT_PROCESS_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetStdHandle"))
             offset = GET_STD_HANDLE_OFFSET;
@@ -654,6 +664,20 @@ namespace WinAPI
             return false;
         for (size_t i = 0; i < STUB_PAGE_SIZE; ++i)
             page[i] = 0;
+
+        /* TerminateProcess supports only GetCurrentProcess() (-1). Invalid
+           handles use the shared errno mapper (-EBADF -> ERROR_INVALID_HANDLE).
+           The valid path forwards uExitCode to the existing ExitProcess stub. */
+        static const uint8_t terminate_process[] = {
+            0x48, 0x83, 0xF9, 0xFF,                   // cmp rcx, -1
+            0x75, 0x07,                               // jne .invalid
+            0x89, 0xD1,                               // mov ecx, edx
+            0xE9, 0, 0, 0, 0,                         // jmp ExitProcess (patched)
+            0x6A, 0xF7, 0x58,                         // .invalid: push -EBADF; pop rax
+            0xE9, 0, 0, 0, 0                          // jmp tail_err_ret0 (patched)
+        };
+        constexpr uint32_t TERMINATE_PROCESS_EXIT_JMP = 8;
+        constexpr uint32_t TERMINATE_PROCESS_ERROR_JMP = 16;
 
         /* ExitProcess(exitCode): HeartOS EXIT syscall; it never returns. */
         static const uint8_t exit_process[] = {
@@ -2073,6 +2097,15 @@ namespace WinAPI
                       "critical-section helper outside stub page");
         static_assert(sizeof(exit_process) <=
                       GET_STD_HANDLE_OFFSET - EXIT_PROCESS_OFFSET, "stub overlap");
+        static_assert(sizeof(get_file_type) <=
+                      TERMINATE_PROCESS_OFFSET - GET_FILE_TYPE_OFFSET,
+                      "TerminateProcess overlaps GetFileType");
+        static_assert(sizeof(terminate_process) <=
+                      GET_CURRENT_PROCESS_ID_OFFSET -
+                          TERMINATE_PROCESS_OFFSET,
+                      "TerminateProcess stub overlap");
+        static_assert(TERMINATE_PROCESS_OFFSET + sizeof(terminate_process) <=
+                      STUB_PAGE_SIZE, "TerminateProcess outside stub page");
         static_assert(sizeof(get_std_handle) <=
                       TLS_ALLOC_OFFSET - GET_STD_HANDLE_OFFSET,
                       "stub overlap");
@@ -2616,6 +2649,8 @@ namespace WinAPI
                  GET_MODULE_FILE_NAME_A_CHARS_PATCH_OFFSET + index] =
                 static_cast<uint8_t>(path_chars >> (index * 8));
         }
+        copy_code(page, TERMINATE_PROCESS_OFFSET, terminate_process,
+                  sizeof(terminate_process));
         copy_code(page, RETURN_TO_EXIT_OFFSET, return_to_exit,
                   sizeof(return_to_exit));
         if (!patch_rel32_branch(page,
@@ -2818,6 +2853,14 @@ namespace WinAPI
                                 TLS_ALLOC_OFFSET +
                                     TLS_ALLOC_ERRNO_JMP_OFFSET,
                                 5, TAIL_ERR_RET_DWORD_M1_OFFSET) ||
+            !patch_rel32_branch(page,
+                                TERMINATE_PROCESS_OFFSET +
+                                    TERMINATE_PROCESS_EXIT_JMP,
+                                5, EXIT_PROCESS_OFFSET) ||
+            !patch_rel32_branch(page,
+                                TERMINATE_PROCESS_OFFSET +
+                                    TERMINATE_PROCESS_ERROR_JMP,
+                                5, TAIL_ERR_RET0_OFFSET) ||
             !patch_rel32_branch(page,
                                 RETURN_TO_EXIT_OFFSET +
                                     RETURN_TO_EXIT_JMP_OFFSET,
