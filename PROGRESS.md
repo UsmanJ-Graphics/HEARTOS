@@ -548,6 +548,29 @@ code zero. The root-listing diagnostic had rejected the newly added filename
   acceptance remains pending: run `hrun VIRTUALQUERY.EXE` and confirm its
   success line and exit code 0.
 
+## VirtualProtect (host verified; QEMU pending)
+- Bounded KERNEL32 `VirtualProtect` is syscall 79, resolved only from
+  `KERNEL32.dll`; the Win64 stub raises `int 0x80` with `flNewProtect` in the low
+  32 bits of R8 and `lpflOldProtect` in R9 (no argument shuffle).
+- The requested byte range is rounded down/up to page boundaries with overflow
+  checks, and the same aligned range drives page-mapping validation, permission
+  changes, rollback, and tracked-region updates, so a one-byte request changes
+  the containing page.
+- Only protections the page tables can represent are accepted (`PAGE_READONLY`,
+  `PAGE_READWRITE`, `PAGE_EXECUTE_READ`). `PAGE_NOACCESS`, `PAGE_WRITECOPY`,
+  `PAGE_EXECUTE_READWRITE` (W+X), and unknown values fail with
+  `ERROR_INVALID_PARAMETER` (87).
+- Every page must be mapped and tracked, and the tracked-region table must have
+  capacity for the whole-page split/merge, before any page-table mutation. The
+  old protection of the first affected page is written through `copy_to_user`;
+  if the write or capacity check fails, permissions already changed are rolled
+  back and region metadata is unchanged. Success preserves last-error and
+  returns 1.
+- Host tests (`test-virtual-protect`) cover unaligned/partial-page ranges,
+  multi-page ranges, split/merge metadata, overflow, unmapped/untracked pages,
+  invalid `lpflOldProtect`, unsupported/W^X protections, rollback, capacity, and
+  old-protection output. QEMU integration verification remains pending.
+
  ## Progress estimate
 
 - **Full HeartOS vision: about 28%.** This is a scope-weighted estimate, not a

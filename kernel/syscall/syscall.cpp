@@ -396,6 +396,25 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         return 0;
     }
 
+    if (number == Syscall::VIRTUALPROTECT)
+    {
+        /* Bounded VirtualProtect – Win64 passes lpAddress in RCX, dwSize in
+           RDX, flNewProtect in R8, lpflOldProtect in R9. This kernel's int
+           0x80 ABI reads RCX from interrupt_frame[-3], RDX from [-4], R8 from
+           [-8], R9 from [-9]. Only pages in tracked regions may be protected;
+           W+X is rejected by the memory layer. */
+        const uint64_t lp_address = interrupt_frame[-3]; /* RCX */
+        const uint64_t dw_size    = interrupt_frame[-4]; /* RDX */
+        const uint32_t  new_protect =
+            (uint32_t)interrupt_frame[-8]; /* R8 */
+        const uint64_t old_protect_ptr = interrupt_frame[-9]; /* R9 */
+
+        number = Process::WinAPI::virtual_protect(
+            Scheduler::current_process_id(), lp_address, dw_size,
+            new_protect, old_protect_ptr);
+        return 0;
+    }
+
     if (number == Syscall::GET_PROCESS_ID)
     {
         number = static_cast<uint32_t>(Process::current_id());

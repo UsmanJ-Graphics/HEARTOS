@@ -579,6 +579,24 @@ a mapped Win32 error code on failure within the limits of HeartOS's syscall ABI:
   the fixture passed incorrect arguments and checked incorrect structure offsets;
   those fixture issues were corrected. A QEMU run of the rebuilt image is still
   required to verify kernel integration.
+- `VirtualProtect(lpAddress, dwSize, flNewProtect, lpflOldProtect)` is syscall
+  `79` and is resolved only as a `KERNEL32.dll` export. It rounds the requested
+  byte range to page boundaries (with arithmetic-overflow checks) and applies
+  the change to every page in that aligned range for the current, active
+  process. Only protections the page-table model can represent are accepted:
+  `PAGE_READONLY`, `PAGE_READWRITE`, and `PAGE_EXECUTE_READ`. `PAGE_NOACCESS`,
+  `PAGE_WRITECOPY`, `PAGE_EXECUTE_READWRITE` (W+X), and unknown values fail with
+  `ERROR_INVALID_PARAMETER` (87). Every page in the range must be mapped and
+  tracked, and the tracked-region table must have room for the whole-page
+  split/merge; otherwise the call fails before any page-table change. The
+  previous protection of the first affected page is written through
+  `copy_to_user`; if that write faults, or the metadata rebuild cannot fit, all
+  page permissions already changed are restored and the tracked regions are left
+  unchanged. Success returns `1` and preserves last-error; failures return `0`
+  and set `ERROR_INVALID_PARAMETER` (87) or `ERROR_NOACCESS` (998). The Win64
+  stub passes `flNewProtect` in the low 32 bits of R8 and `lpflOldProtect` in R9
+  with no argument shuffle; the operation targets only the caller's active
+  address space.
 - Known syscall ABI ambiguities: `USER_MEMORY_ALLOCATE` collapses the 16 MiB
   size cap, 64-allocation table limit, and address-space exhaustion into `0`;
   `USER_MEMORY_FREE` collapses null, unowned, and double-free failures into

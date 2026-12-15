@@ -166,6 +166,7 @@ checked only by the boot self-tests (`make run-uefi`).
 - [x] Win64 ABI audit of supported stubs: nonvolatile registers, stack restoration, internal-call alignment/shadow space, DWORD handling, and return trampoline (55 Unicorn tests; supplied QEMU default fixture exits 0)
 - [x] Bounded `GetModuleHandleW` / `GetProcAddress` lookup for built-in shim modules and existing exports; `MODULETEST.EXE` passed Unicorn, PE/VFS host, reproducibility, and QEMU checks (QEMU boot errors/warnings 0)
 - [x] Bounded KERNEL32 `VirtualQuery` at syscall 78; region tracking from actual page-table permissions, `MEMORY_BASIC_INFORMATION` x86-64 layout, safe user-copy, host tests pass; `VIRTUALQUERY.EXE` is included in the generated launcher disk; QEMU verification pending
+- [x] Bounded KERNEL32 `VirtualProtect` at syscall 79; page-aligned range, tracked-page validation, W^X and unsupported-protection rejection, whole-page region split/merge with capacity pre-check, rollback on output/metadata failure, and host tests pass; QEMU verification pending
 - [ ] Broader user-space Windows runtime (file writes, async I/O, threads, and additional Win32 APIs)
 - GUI subsystem and window/message APIs
 - Dynamic linking and broader Win32 compatibility

@@ -516,6 +516,19 @@ namespace WinAPI
             }
             offset = VIRTUALQUERY_OFFSET;
         }
+        else if (equal_ascii_case_insensitive(import.name, "VirtualProtect"))
+        {
+            /* Bounded KERNEL32 VirtualProtect is resolved only from KERNEL32.dll;
+               page-protection changes are limited to the current process's
+               tracked regions and W+X is always rejected. */
+            if (!equal_ascii_case_insensitive(module.name, "KERNEL32.dll"))
+            {
+                if (error)
+                    *error = Error::UnsupportedImport;
+                return false;
+            }
+            offset = VIRTUALPROTECT_OFFSET;
+        }
         else if (equal_ascii_case_insensitive(import.name, "GetModuleFileNameA"))
             offset = GET_MODULE_FILE_NAME_A_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetModuleFileNameW"))
@@ -1931,6 +1944,18 @@ namespace WinAPI
             0xC3                                  // ret
         };
 
+        /* Bounded VirtualProtect stub.
+           Win64 passes (RCX=lpAddress, RDX=dwSize, R8=flNewProtect,
+           R9=lpflOldProtect), which map directly onto the HeartOS int 0x80
+           ABI (RCX=address, RDX=size, R8=newProtect, R9=oldProtect output),
+           so no argument shuffle is needed. Raises syscall 79. Nonvolatile
+           registers are untouched. */
+        static const uint8_t virtualprotect_stub[] = {
+            0xB8, 0x4F, 0, 0, 0,                  // mov eax, VIRTUALPROTECT (79)
+            0xCD, 0x80,                           // int 0x80
+            0xC3                                  // ret
+        };
+
         /* Convert syscall errno values in RAX and store the Win32 error in the
            current thread's last-error slot. Handles ENOENT (-2), EBADF (-9),
            EACCES (-13), EFAULT (-14), EINVAL (-22), and EMFILE (-24); any
@@ -2073,6 +2098,13 @@ namespace WinAPI
                       VIRTUAL_ALLOC_OFFSET,
                       "virtualquery overlaps virtual_alloc");
         static_assert(sizeof(virtualquery_stub) <= 256, "stub too large for inline encoding");
+        static_assert(CRT_REALLOC_OFFSET + sizeof(crt_realloc) <=
+                      VIRTUALPROTECT_OFFSET,
+                      "crt_realloc overlaps virtualprotect");
+        static_assert(VIRTUALPROTECT_OFFSET + sizeof(virtualprotect_stub) <=
+                      STUB_PAGE_SIZE,
+                      "virtualprotect outside stub page");
+        static_assert(sizeof(virtualprotect_stub) <= 256, "stub too large for inline encoding");
         static_assert(sizeof(multi_byte_to_wide_char) <=
                       WRITE_FILE_OFFSET - MULTIBYTE_TO_WIDECHAR_OFFSET,
                       "stub overlap");
@@ -2516,6 +2548,8 @@ namespace WinAPI
                   sizeof(duplicate_handle));
         copy_code(page, CRT_CALLOC_OFFSET, crt_calloc, sizeof(crt_calloc));
         copy_code(page, CRT_REALLOC_OFFSET, crt_realloc, sizeof(crt_realloc));
+        copy_code(page, VIRTUALPROTECT_OFFSET, virtualprotect_stub,
+                  sizeof(virtualprotect_stub));
         copy_code(page, CRT_FREE_OFFSET, crt_free, sizeof(crt_free));
         copy_code(page, GET_MODULE_HANDLE_A_OFFSET, get_module_handle_a,
                   sizeof(get_module_handle_a));

@@ -99,6 +99,7 @@ constexpr uint32_t SET_LAST_ERROR_OFFSET = 0x680;
     constexpr uint32_t CRT_STRNICMP_ASCII_FOLD_HELPER_OFFSET = 0xB20;
     constexpr uint32_t CRT_CALLOC_OFFSET = 0xF80;
     constexpr uint32_t CRT_REALLOC_OFFSET = 0xFA0;
+    constexpr uint32_t VIRTUALPROTECT_OFFSET = 0xFDC;
     constexpr uint32_t GET_PROC_ADDRESS_OFFSET = 0xE8D;
     constexpr uint32_t RETURN_TO_EXIT_OFFSET = 0x150;
     constexpr uint32_t TLS_ALLOC_OFFSET = 0x128;

@@ -99,5 +99,29 @@ namespace WinAPI
        last-error is preserved; on failure an appropriate Win32 error is set. */
     uint64_t virtual_query(uint64_t lp_address, uint32_t flags,
                            uint64_t lp_buffer, uint64_t dw_length);
+
+    /* Bounded KERNEL32 VirtualProtect(address, size, newProtect, oldProtect).
+       Rounds the requested byte range down/up to page boundaries with overflow
+       checks and changes the page-table permissions of every page in that
+       aligned range for the current, active process. Only protections the page
+       tables can represent are accepted (PAGE_READONLY, PAGE_READWRITE,
+       PAGE_EXECUTE_READ); PAGE_NOACCESS, PAGE_WRITECOPY, PAGE_EXECUTE_READWRITE
+       (W+X), and unknown values are rejected. Every page must be mapped and
+       tracked, and the tracked-region table must have room for the whole-page
+       split/merge before anything is mutated. The previous protection of the
+       first affected page is written to oldProtect. If the oldProtect write or
+       the metadata update fails, every changed page permission is restored and
+       region metadata is left unchanged. Returns TRUE (1) on success or FALSE
+       (0) on failure. On success the thread's last-error is preserved; on
+       failure an appropriate Win32 error is set.
+
+       Syscall ABI note: the Win64 stub passes lpAddress in RCX, dwSize in RDX,
+       flNewProtect in R8 (only the low 32 bits are used), and lpflOldProtect in
+       R9; this maps directly onto the int 0x80 ABI, so no argument shuffle is
+       needed. The operation is limited to the caller's own (active) address
+       space, because page permissions are changed in the active page tables. */
+    uint64_t virtual_protect(uint64_t process_id, uint64_t address,
+                             uint64_t size, uint32_t new_protect,
+                             uint64_t old_protect_ptr);
 }
 }

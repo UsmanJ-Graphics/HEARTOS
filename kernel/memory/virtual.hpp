@@ -52,6 +52,11 @@ namespace Memory
         bool user_page_permissions_in_address_space(
             const AddressSpace* address_space, uint64_t virtual_address,
             UserPagePermissions* permissions);
+        /* Atomically changes the permission bits of one already-mapped user
+           page without altering its physical frame. Rejects W+X. */
+        bool set_user_page_permissions(AddressSpace* address_space,
+                                       uint64_t virtual_address,
+                                       UserPagePermissions permissions);
         uint64_t active_root();
         bool address_space_self_test();
         bool user_mapping_self_test();

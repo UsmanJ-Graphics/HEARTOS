@@ -1378,6 +1378,70 @@ namespace Memory
             return true;
         }
 
+        bool set_user_page_permissions(AddressSpace* address_space,
+                                       uint64_t virtual_address,
+                                       UserPagePermissions permissions)
+        {
+            Memory::IrqSpinLockGuard lock_guard(page_table_lock);
+            if (!valid_user_page_permissions(permissions) ||
+                !valid_address_space(address_space) ||
+                !is_user_address(virtual_address) ||
+                !canonical(virtual_address) ||
+                (virtual_address & (PAGE_SIZE - 1)) != 0)
+            {
+                return false;
+            }
+            const unsigned int pml4_index =
+                static_cast<unsigned int>((virtual_address >> 39) & 0x1FF);
+            const unsigned int pdpt_index =
+                static_cast<unsigned int>((virtual_address >> 30) & 0x1FF);
+            const unsigned int pd_index =
+                static_cast<unsigned int>((virtual_address >> 21) & 0x1FF);
+            const unsigned int pt_index =
+                static_cast<unsigned int>((virtual_address >> 12) & 0x1FF);
+            volatile uint64_t* const root =
+                table_at(address_space->root_physical_address);
+            const uint64_t pml4e = root[pml4_index];
+            if ((pml4e & (PRESENT | USER_ACCESSIBLE)) !=
+                    (PRESENT | USER_ACCESSIBLE) ||
+                (pml4e & LARGE_PAGE))
+            {
+                return false;
+            }
+            volatile uint64_t* const pdpt = table_at(pml4e);
+            const uint64_t pdpte = pdpt[pdpt_index];
+            if ((pdpte & (PRESENT | USER_ACCESSIBLE)) !=
+                    (PRESENT | USER_ACCESSIBLE) ||
+                (pdpte & LARGE_PAGE))
+            {
+                return false;
+            }
+            volatile uint64_t* const pd = table_at(pdpte);
+            const uint64_t pde = pd[pd_index];
+            if ((pde & (PRESENT | USER_ACCESSIBLE)) !=
+                    (PRESENT | USER_ACCESSIBLE) ||
+                (pde & LARGE_PAGE))
+            {
+                return false;
+            }
+            volatile uint64_t* const pt = table_at(pde);
+            volatile uint64_t* const pt_entry = &pt[pt_index];
+            if ((*pt_entry & (PRESENT | USER_ACCESSIBLE)) !=
+                (PRESENT | USER_ACCESSIBLE))
+            {
+                return false;
+            }
+            *pt_entry = (*pt_entry & ADDRESS_MASK) | PRESENT |
+                        USER_ACCESSIBLE |
+                        (user_page_permission_has(permissions, UserPageWrite)
+                             ? WRITABLE : 0) |
+                        (user_page_permission_has(permissions, UserPageExecute)
+                             ? 0 : NO_EXECUTE);
+            if (current_cr3() == address_space->root_physical_address)
+                invalidate(virtual_address);
+            return true;
+        }
+
         uint64_t active_root()
         {
             Memory::IrqSpinLockGuard lock_guard(page_table_lock);

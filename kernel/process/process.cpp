@@ -1121,6 +1121,251 @@ namespace WinAPI
         return static_cast<uint64_t>(sizeof(info));
     }
 
+    namespace
+    {
+        /* Translate a Win32 PAGE_* protection into the page-table permission
+           bits HeartOS can represent. Returns 0 for anything this model cannot
+           implement safely: PAGE_NOACCESS (there is no reserved-but-not-present
+           bit), PAGE_WRITECOPY (copy-on-write is not implemented),
+           PAGE_EXECUTE_READWRITE (W+X, which the page tables forbid), and any
+           unknown value. A user mapping must stay readable. */
+        Memory::Virtual::UserPagePermissions page_protect_to_user_perms(
+            uint32_t protect)
+        {
+            switch (protect)
+            {
+            case PAGE_READONLY:
+                return Memory::Virtual::USER_PAGE_READ;
+            case PAGE_READWRITE:
+                return Memory::Virtual::USER_PAGE_READ_WRITE;
+            case PAGE_EXECUTE_READ:
+                return Memory::Virtual::USER_PAGE_READ_EXECUTE;
+            default:
+                return 0;
+            }
+        }
+    }
+
+    uint64_t virtual_protect(uint64_t process_id, uint64_t address,
+                             uint64_t size, uint32_t new_protect,
+                             uint64_t old_protect_ptr)
+    {
+        constexpr uint64_t page_size = Memory::Virtual::PAGE_SIZE;
+        constexpr uint64_t page_mask = page_size - 1;
+
+        /* Scalar validation happens before any page-table or metadata change. */
+        if (size == 0 || address > UINT64_MAX - size)
+        {
+            Scheduler::set_current_last_error(ERROR_INVALID_PARAMETER);
+            return 0;
+        }
+
+        const Memory::Virtual::UserPagePermissions new_perms =
+            page_protect_to_user_perms(new_protect);
+        if (new_perms == 0)
+        {
+            Scheduler::set_current_last_error(ERROR_INVALID_PARAMETER);
+            return 0;
+        }
+
+        if (!old_protect_ptr ||
+            !Memory::Virtual::user_range_writable(old_protect_ptr,
+                                                  sizeof(uint32_t)))
+        {
+            Scheduler::set_current_last_error(ERROR_NOACCESS);
+            return 0;
+        }
+
+        /* Page-align the byte range. address + size does not wrap (checked
+           above), so the last affected byte is well defined. Rounding that byte
+           up to the next page boundary must not wrap either; the final page of
+           the address space fails this test. */
+        const uint64_t page_start = address & ~page_mask;
+        const uint64_t last_affected_byte = address + size - 1;
+        const uint64_t page_end = (last_affected_byte & ~page_mask) + page_size;
+        if (page_end <= page_start)
+        {
+            Scheduler::set_current_last_error(ERROR_INVALID_PARAMETER);
+            return 0;
+        }
+
+        /* Serialize against timer preemption so the page tables and the
+           tracked-region table change together. Page-table helpers take their
+           own IRQ-save spin lock; nesting is safe. */
+        Memory::IrqGuard irq_guard;
+
+        ProcessControlBlock* const process = find_process(process_id);
+        if (!process || process->state == Process::State::Exited ||
+            process->address_space_root == 0 ||
+            Memory::Virtual::active_root() != process->address_space_root)
+        {
+            Scheduler::set_current_last_error(ERROR_INVALID_PARAMETER);
+            return 0;
+        }
+
+        Memory::Virtual::AddressSpace space = {process->address_space_root};
+
+        /* Validate every page in the aligned range is mapped and tracked, and
+           remember the first page's protection. Nothing is mutated yet. */
+        uint32_t first_old_protect = PAGE_NOACCESS;
+        for (uint64_t page = page_start; page < page_end; page += page_size)
+        {
+            uint64_t physical = 0;
+            if (!Memory::Virtual::translate_user_in_address_space(
+                    &space, page, &physical, false))
+            {
+                Scheduler::set_current_last_error(ERROR_INVALID_PARAMETER);
+                return 0;
+            }
+
+            TrackedRegion region{};
+            if (!query_memory_region(process_id, page, &region) ||
+                (region.base & page_mask) != 0 ||
+                ((region.base + region.size) & page_mask) != 0)
+            {
+                Scheduler::set_current_last_error(ERROR_INVALID_PARAMETER);
+                return 0;
+            }
+
+            if (page == page_start)
+                first_old_protect = region.protect;
+        }
+
+        /* Rebuild the tracked-region table for the whole-page change and verify
+           capacity before touching page tables. An overlapped region splits into
+           an old-protection before-piece, a new-protection span, and an
+           old-protection after-piece. Contiguous pieces that share
+           {protect, allocation_base, type} are coalesced so a page-wide change
+           never leaves byte-sized or duplicated metadata. */
+        TrackedRegion rebuilt[MAX_TRACKED_REGIONS];
+        size_t rebuilt_count = 0;
+        bool fits = true;
+
+        auto append_region = [&](uint64_t base, uint64_t allocation_base,
+                                 uint64_t region_size, uint32_t protect,
+                                 uint32_t type) -> bool
+        {
+            if (region_size == 0)
+                return true;
+            if (rebuilt_count > 0)
+            {
+                TrackedRegion& tail = rebuilt[rebuilt_count - 1];
+                if (tail.protect == protect && tail.type == type &&
+                    tail.allocation_base == allocation_base &&
+                    tail.base + tail.size == base)
+                {
+                    tail.size += region_size;
+                    return true;
+                }
+            }
+            if (rebuilt_count >= MAX_TRACKED_REGIONS)
+                return false;
+            rebuilt[rebuilt_count] = {base, allocation_base, region_size,
+                                      protect, type};
+            ++rebuilt_count;
+            return true;
+        };
+
+        for (size_t index = 0;
+             index < process->tracked_region_count && fits; ++index)
+        {
+            const TrackedRegion& region = process->tracked_regions[index];
+            const uint64_t region_end = region.base + region.size;
+
+            if (region_end <= page_start || region.base >= page_end)
+            {
+                fits = append_region(region.base, region.allocation_base,
+                                     region.size, region.protect, region.type);
+                continue;
+            }
+
+            if (region.base < page_start)
+            {
+                fits = append_region(region.base, region.allocation_base,
+                                     page_start - region.base, region.protect,
+                                     region.type);
+            }
+            if (fits)
+            {
+                const uint64_t span_start =
+                    region.base > page_start ? region.base : page_start;
+                const uint64_t span_end =
+                    region_end < page_end ? region_end : page_end;
+                fits = append_region(span_start, region.allocation_base,
+                                     span_end - span_start, new_protect,
+                                     region.type);
+            }
+            if (fits && region_end > page_end)
+            {
+                fits = append_region(page_end, region.allocation_base,
+                                     region_end - page_end, region.protect,
+                                     region.type);
+            }
+        }
+
+        if (!fits)
+        {
+            Scheduler::set_current_last_error(ERROR_INVALID_PARAMETER);
+            return 0;
+        }
+
+        /* Restore the permissions of the already-changed prefix. The tracked
+           regions are still the pre-change table here, so each page's original
+           protection is recovered from them. */
+        auto restore_pages = [&](uint64_t stop_page)
+        {
+            for (uint64_t page = page_start; page < stop_page;
+                 page += page_size)
+            {
+                TrackedRegion original{};
+                if (!query_memory_region(process_id, page, &original))
+                    continue;
+                const Memory::Virtual::UserPagePermissions original_perms =
+                    page_protect_to_user_perms(original.protect);
+                if (original_perms != 0)
+                {
+                    Memory::Virtual::set_user_page_permissions(&space, page,
+                                                               original_perms);
+                }
+            }
+        };
+
+        /* Apply the permission change page by page. */
+        for (uint64_t page = page_start; page < page_end; page += page_size)
+        {
+            if (!Memory::Virtual::set_user_page_permissions(&space, page,
+                                                            new_perms))
+            {
+                restore_pages(page);
+                Scheduler::set_current_last_error(ERROR_NOACCESS);
+                return 0;
+            }
+        }
+
+        /* Publish the previous protection of the first affected page. A fault
+           here (for example the buffer page was just made read-only) rolls the
+           whole permission change back. */
+        const uint32_t old_protect_value = first_old_protect;
+        if (!Memory::Virtual::copy_to_user(old_protect_ptr, &old_protect_value,
+                                           sizeof(old_protect_value)))
+        {
+            restore_pages(page_end);
+            Scheduler::set_current_last_error(ERROR_NOACCESS);
+            return 0;
+        }
+
+        /* Commit the pre-computed table. Capacity was verified above, so this
+           cannot fail and always leaves metadata consistent with the pages. */
+        for (size_t index = 0; index < rebuilt_count; ++index)
+            process->tracked_regions[index] = rebuilt[index];
+        for (size_t index = rebuilt_count; index < MAX_TRACKED_REGIONS; ++index)
+            process->tracked_regions[index] = {};
+        process->tracked_region_count = rebuilt_count;
+
+        /* Success preserves the thread's prior last-error. */
+        return 1;
+    }
+
 }
 }
 
