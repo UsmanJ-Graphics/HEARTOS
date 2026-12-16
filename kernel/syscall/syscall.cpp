@@ -22,6 +22,7 @@
 #include "../process/process.hpp"
 #include "../process/winapi_compat.hpp"
 #include "../process/crt_console.hpp"
+#include "../process/crt_format.hpp"
 #include "../process/winapi_codepage.hpp"
 #include "../process/elf_loader.hpp"
 #include "../process/pe_loader.hpp"
@@ -736,6 +737,27 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         while (Interrupts::timer_ticks() - start < argument1)
             __asm__ __volatile__("sti; hlt; cli" ::: "memory");
         number = 0;
+        return 0;
+    }
+
+    if (number == Syscall::CRT_FORMAT)
+    {
+        number = static_cast<uint64_t>(Process::WinAPI::crt_format(
+            saved_rcx, argument3, argument5, saved_r9,
+            [](void* dest, uint64_t src, size_t len) {
+                return Memory::Virtual::copy_from_user(dest, src, len);
+            },
+            [](uint64_t destination, const char* bytes, size_t len, uint64_t mode) {
+                if (mode == 1)
+                    return Memory::Virtual::user_range_writable(destination, len+1) &&
+                           Memory::Virtual::copy_to_user(destination, bytes, len+1);
+                for (size_t i=0;i<len;++i)
+                {
+                    if (bytes[i]=='\n') { VGA::putc('\r'); Serial::putc('\r'); }
+                    VGA::putc(bytes[i]); Serial::putc(bytes[i]);
+                }
+                return true;
+            }));
         return 0;
     }
 

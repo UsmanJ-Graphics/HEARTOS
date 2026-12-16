@@ -808,7 +808,7 @@ int main(int argc, char** argv)
     Process::PE64::ImagePlan console_plan{};
     if (VFS::load_file("/COUTTEST.EXE", image, sizeof(image), &image_size) != VFS::FileLoadResult::Loaded ||
         image_size != 3072 || !Process::PE64::inspect(image,image_size,&console_plan) ||
-        console_plan.import_count != 13 || console_plan.import_module_count != 2)
+        console_plan.import_count != 17 || console_plan.import_module_count != 2)
         return std::cerr << "FAIL: COUTTEST.EXE metadata\n",1;
     for (size_t i=0;i<console_plan.import_count;++i)
     {
@@ -817,7 +817,7 @@ int main(int argc, char** argv)
         if (!Process::WinAPI::resolve_import(console_plan.import_modules[imp.module_index],imp,0x140003000ULL,&address))
             return std::cerr << "FAIL: COUTTEST.EXE import binding\n",1;
     }
-    std::cout << "PASS: COUTTEST.EXE FAT32/VFS and CRT output imports\n";
+    std::cout << "PASS: COUTTEST.EXE FAT32/VFS and CRT output/format imports\n";
 
 
 

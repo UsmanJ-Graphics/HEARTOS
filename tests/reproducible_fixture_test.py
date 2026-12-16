@@ -439,7 +439,8 @@ def main() -> int:
             print("FAIL: CRTTEST.EXE fixture contract")
             return 1
         console = first["COUTTEST.EXE"].read_bytes()
-        if len(console) != 3072 or b"Win64 CRT unbuffered console output passed.\n" not in console:
+        if (len(console) != 3072 or b"Win64 CRT unbuffered console output passed.\n" not in console
+                or b"Win64 CRT bounded formatting passed.\n" not in console):
             print("FAIL: COUTTEST.EXE fixture contract")
             return 1
         positive_tls = first["TLSINIT.EXE"].read_bytes()

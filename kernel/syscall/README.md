@@ -351,3 +351,11 @@ buffer). No output on validation failure, no new file capability, no
 cross-process handle or last-error mutation. CRT guest stubs translate
 negative errors into process-private errno/DOS errno. Only the existing
 console is supported; this syscall does not provide file output or stdin.
+
+**82 — CRT_FORMAT (bounded narrow CRT formatting):** RCX is descriptor (1/2)
+for mode 0 or writable destination for mode 1; RDX is format string, R8 is
+Win64 va_list pointer, R9 is mode. Complete result is staged before console
+output or NUL-terminated user copy. Limit 256 input/output bytes and 32
+argument slots. Returns source count or negative errno; no floating point,
+%n, file output or input. See `../process/PHASE17_C2.md` for exact subset,
+error mappings and acceptance status.

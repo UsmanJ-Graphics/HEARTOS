@@ -114,7 +114,7 @@ $(BUILD)/segments.o: kernel/cpu/segments.cpp kernel/cpu/segments.hpp kernel/proc
 $(BUILD)/user_mode.o: kernel/cpu/user_mode.cpp kernel/cpu/user_mode.hpp kernel/cpu/segments.hpp kernel/core/logger.hpp kernel/interrupts/interrupts.hpp kernel/memory/physical.hpp kernel/memory/phys_access.hpp kernel/memory/virtual.hpp kernel/process/scheduler.hpp kernel/syscall/syscall.hpp kernel/heart/self_test_history.hpp kernel/heart/state_machine.hpp include/heartos_syscall.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/syscall.o: kernel/syscall/syscall.cpp kernel/syscall/syscall.hpp kernel/process/crt_console.hpp kernel/time/rtc_utc.hpp kernel/core/logger.hpp kernel/interrupts/interrupts.hpp kernel/memory/virtual.hpp kernel/memory/physical.hpp kernel/drivers/serial.hpp kernel/drivers/vga.hpp kernel/drivers/keyboard.hpp kernel/drivers/mouse.hpp kernel/process/scheduler.hpp kernel/process/process.hpp kernel/process/winapi_compat.hpp kernel/process/winapi_codepage.hpp kernel/process/elf_loader.hpp kernel/process/pe_loader.hpp kernel/security/authorization.hpp kernel/security/valve_manager.hpp kernel/heart/state_machine.hpp kernel/heart/instincts.hpp kernel/telemetry/cpu_accounting.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp kernel/filesystem/fat32.hpp include/heartos_syscall.h include/heartos_keyboard.h include/heartos_mouse.h include/heartos_ipc.h include/heartos_telemetry.h include/heartos_heart.h | $(BUILD)
+$(BUILD)/syscall.o: kernel/syscall/syscall.cpp kernel/syscall/syscall.hpp kernel/process/crt_console.hpp kernel/process/crt_format.hpp kernel/time/rtc_utc.hpp kernel/core/logger.hpp kernel/interrupts/interrupts.hpp kernel/memory/virtual.hpp kernel/memory/physical.hpp kernel/drivers/serial.hpp kernel/drivers/vga.hpp kernel/drivers/keyboard.hpp kernel/drivers/mouse.hpp kernel/process/scheduler.hpp kernel/process/process.hpp kernel/process/winapi_compat.hpp kernel/process/winapi_codepage.hpp kernel/process/elf_loader.hpp kernel/process/pe_loader.hpp kernel/security/authorization.hpp kernel/security/valve_manager.hpp kernel/heart/state_machine.hpp kernel/heart/instincts.hpp kernel/telemetry/cpu_accounting.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp kernel/filesystem/fat32.hpp include/heartos_syscall.h include/heartos_keyboard.h include/heartos_mouse.h include/heartos_ipc.h include/heartos_telemetry.h include/heartos_heart.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/user_mode_entry.o: kernel/cpu/user_mode.asm | $(BUILD)
@@ -171,7 +171,7 @@ $(BUILD)/elf64.o: kernel/process/elf64.cpp kernel/process/elf64.hpp kernel/memor
 $(BUILD)/pe64.o: kernel/process/pe64.cpp kernel/process/pe64.hpp kernel/memory/user_permissions.hpp kernel/process/winapi_compat.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/winapi_compat.o: kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/pe64.hpp kernel/process/crt_console_stubs.hpp | $(BUILD)
+$(BUILD)/winapi_compat.o: kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/pe64.hpp kernel/process/crt_console_stubs.hpp kernel/process/crt_format_stubs.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/pe_loader.o: kernel/process/pe_loader.cpp kernel/process/pe_loader.hpp kernel/process/pe64.hpp kernel/process/winapi_compat.hpp kernel/process/process.hpp kernel/filesystem/vfs.hpp kernel/memory/phys_access.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp kernel/memory/user_permissions.hpp | $(BUILD)
@@ -438,13 +438,13 @@ $(BUILD)/elf64_host_test: tests/elf64_host_test.cpp kernel/process/elf64.cpp ker
 test-elf64: $(BUILD)/elf64_host_test
 	$(BUILD)/elf64_host_test
 
-$(BUILD)/pe64_host_test: tests/pe64_host_test.cpp kernel/process/pe64.cpp kernel/process/pe64.hpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/crt_console_stubs.hpp | $(BUILD)
+$(BUILD)/pe64_host_test: tests/pe64_host_test.cpp kernel/process/pe64.cpp kernel/process/pe64.hpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/crt_console_stubs.hpp kernel/process/crt_format_stubs.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. $< kernel/process/pe64.cpp kernel/process/winapi_compat.cpp -o $@
 
 test-pe64: $(BUILD)/pe64_host_test
 	$(BUILD)/pe64_host_test
 
-$(BUILD)/pe_loader_host_test: tests/pe_loader_host_test.cpp kernel/process/pe_loader.cpp kernel/process/pe_loader.hpp kernel/process/pe64.cpp kernel/process/pe64.hpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/virtual_query.hpp kernel/filesystem/vfs.cpp kernel/filesystem/vfs.hpp kernel/memory/virtual.cpp kernel/memory/virtual.hpp kernel/memory/physical.cpp kernel/memory/physical.hpp kernel/memory/phys_access.hpp kernel/memory/critical_section.hpp kernel/memory/nx.hpp kernel/memory/user_permissions.hpp kernel/process/crt_console_stubs.hpp | $(BUILD)
+$(BUILD)/pe_loader_host_test: tests/pe_loader_host_test.cpp kernel/process/pe_loader.cpp kernel/process/pe_loader.hpp kernel/process/pe64.cpp kernel/process/pe64.hpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/virtual_query.hpp kernel/filesystem/vfs.cpp kernel/filesystem/vfs.hpp kernel/memory/virtual.cpp kernel/memory/virtual.hpp kernel/memory/physical.cpp kernel/memory/physical.hpp kernel/memory/phys_access.hpp kernel/memory/critical_section.hpp kernel/memory/nx.hpp kernel/memory/user_permissions.hpp kernel/process/crt_console_stubs.hpp kernel/process/crt_format_stubs.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \
 		tests/pe_loader_host_test.cpp kernel/process/pe_loader.cpp \
 		kernel/process/pe64.cpp kernel/process/winapi_compat.cpp \
@@ -454,7 +454,7 @@ $(BUILD)/pe_loader_host_test: tests/pe_loader_host_test.cpp kernel/process/pe_lo
 test-pe-loader: $(BUILD)/pe_loader_host_test
 	$(BUILD)/pe_loader_host_test
 
-$(BUILD)/winapi_compat_host_test: tests/winapi_compat_host_test.cpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/winapi_codepage.hpp kernel/process/pe64.hpp kernel/process/crt_console_stubs.hpp | $(BUILD)
+$(BUILD)/winapi_compat_host_test: tests/winapi_compat_host_test.cpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/winapi_codepage.hpp kernel/process/pe64.hpp kernel/process/crt_console_stubs.hpp kernel/process/crt_format_stubs.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. $< kernel/process/winapi_compat.cpp -o $@
 
 test-winapi-compat: $(BUILD)/winapi_compat_host_test
@@ -537,7 +537,7 @@ $(BUILD)/virtual_memory_host_test: tests/virtual_memory_host_test.cpp kernel/mem
 test-virtual-memory: $(BUILD)/virtual_memory_host_test
 	$(BUILD)/virtual_memory_host_test
 
-$(BUILD)/elf64_disk_host_test: tests/elf64_disk_host_test.cpp kernel/process/elf64.cpp kernel/process/pe64.cpp kernel/process/pe64.hpp kernel/process/winapi_compat.cpp kernel/filesystem/fat32.cpp kernel/filesystem/vfs.cpp kernel/process/crt_console_stubs.hpp | $(BUILD)
+$(BUILD)/elf64_disk_host_test: tests/elf64_disk_host_test.cpp kernel/process/elf64.cpp kernel/process/pe64.cpp kernel/process/pe64.hpp kernel/process/winapi_compat.cpp kernel/filesystem/fat32.cpp kernel/filesystem/vfs.cpp kernel/process/crt_console_stubs.hpp kernel/process/crt_format_stubs.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \
 		tests/elf64_disk_host_test.cpp kernel/process/elf64.cpp \
 		kernel/process/pe64.cpp kernel/process/winapi_compat.cpp \
@@ -729,19 +729,25 @@ clean:
 
 # Deterministic UTC conversion/RTC snapshot and Win64 ABI checks. No host RTC access.
 .PHONY: test-rtc-utc
-$(BUILD)/rtc_utc_host_test: tests/rtc_utc_host_test.cpp kernel/time/rtc_utc.hpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp include/heartos_syscall.h kernel/process/crt_console_stubs.hpp | $(BUILD)
+$(BUILD)/rtc_utc_host_test: tests/rtc_utc_host_test.cpp kernel/time/rtc_utc.hpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp include/heartos_syscall.h kernel/process/crt_console_stubs.hpp kernel/process/crt_format_stubs.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. tests/rtc_utc_host_test.cpp kernel/process/winapi_compat.cpp -o $@
 test-rtc-utc: $(BUILD)/rtc_utc_host_test
 	$(BUILD)/rtc_utc_host_test
 
 .PHONY: test-crt-startup
-$(BUILD)/crt_startup_host_test: tests/crt_startup_host_test.cpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/crt_console_stubs.hpp | $(BUILD)
+$(BUILD)/crt_startup_host_test: tests/crt_startup_host_test.cpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/crt_console_stubs.hpp kernel/process/crt_format_stubs.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. $< kernel/process/winapi_compat.cpp -o $@
 test-crt-startup: $(BUILD)/crt_startup_host_test
 	$(BUILD)/crt_startup_host_test
 
 .PHONY: test-crt-console
-$(BUILD)/crt_console_host_test: tests/crt_console_host_test.cpp kernel/process/crt_console.hpp kernel/process/crt_console_stubs.hpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp include/heartos_syscall.h | $(BUILD)
+$(BUILD)/crt_console_host_test: tests/crt_console_host_test.cpp kernel/process/crt_console.hpp kernel/process/crt_format.hpp kernel/process/crt_console_stubs.hpp kernel/process/crt_format_stubs.hpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp include/heartos_syscall.h | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. $< kernel/process/winapi_compat.cpp -o $@
 test-crt-console: $(BUILD)/crt_console_host_test
 	$(BUILD)/crt_console_host_test
+
+$(BUILD)/crt_format_host_test: tests/crt_format_host_test.cpp kernel/process/crt_format.hpp kernel/process/crt_format_stubs.hpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/crt_console_stubs.hpp include/heartos_syscall.h | $(BUILD)
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. tests/crt_format_host_test.cpp kernel/process/winapi_compat.cpp -o $@
+.PHONY: test-crt-format
+test-crt-format: $(BUILD)/crt_format_host_test
+	$(BUILD)/crt_format_host_test

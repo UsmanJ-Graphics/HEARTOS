@@ -43,7 +43,7 @@ def build(path):
     iats = {}
     for i,(dll,names) in enumerate((
         ('KERNEL32.dll',('ExitProcess','SetLastError','GetLastError')),
-        ('MSVCRT.dll',('_write','__iob_func','_fileno','fputc','putc','fputs','fwrite','fflush','_errno','__doserrno')),
+        ('MSVCRT.dll',('_write','__iob_func','_fileno','fputc','putc','fputs','fwrite','fflush','_errno','__doserrno','printf','fprintf','vfprintf','sprintf')),
     )):
         mod=alloc(dll.encode()+b'\0')
         ilt=alloc(bytes((len(names)+1)*8),8)
@@ -59,6 +59,13 @@ def build(path):
     prefix=alloc(b'CRT output: \0')
     sample=alloc(b'ABCD')
     overlong=alloc(b'x'*257+b'\0')
+    fmt=alloc(b'Format: %s %05d %X %u\n\0')
+    word=alloc(b'OK\0')
+    onefmt=alloc(b'%d\n\0')
+    sfmt=alloc(b'%s:%u\0')
+    badfmt=alloc(b'NO OUTPUT %n\0')
+    dst=alloc(bytes(16),8)
+    fmtmsg=alloc(b'Win64 CRT bounded formatting passed.\n\0')
     code=bytearray(); failures=[]
     def emit(b): code.extend(b)
     def rel(op,rva): emit(op+struct.pack('<i',rva-(0x1000+len(code)+len(op)+4)))
@@ -105,6 +112,19 @@ def build(path):
     emit(b'\x4c\x89\xe1'); call('fflush'); eax(-1); error(9,6)
     call('GetLastError'); eax(0x13572468)
     rel(b'\x48\x8d\x0d',message_rva); emit(b'\x4c\x89\xea'); call('fputs'); eax(0)
+    # printf(format, word, -7, 0x2a, 9): fourth variable argument on stack.
+    rel(b'\x48\x8d\x0d',fmt); rel(b'\x48\x8d\x15',word)
+    imm(b'\x41\xb8',-7); imm(b'\x41\xb9',0x2a)
+    imm(b'\xc7\x44\x24\x20',9); call('printf'); eax(len(b'Format: OK -0007 2A 9\n'))
+    emit(b'\x4c\x89\xf1'); rel(b'\x48\x8d\x15',onefmt); imm(b'\x41\xb8',42); call('fprintf'); eax(3)
+    emit(b'\x4c\x89\xe9'); rel(b'\x48\x8d\x15',onefmt)
+    emit(b'\x48\xc7\x44\x24\x28\x2b\x00\x00\x00\x4c\x8d\x44\x24\x28'); call('vfprintf'); eax(3)
+    rel(b'\x48\x8d\x0d',dst); rel(b'\x48\x8d\x15',sfmt); rel(b'\x4c\x8d\x05',word); imm(b'\x41\xb9',7); call('sprintf'); eax(4)
+    rel(b'\x48\x8d\x05',dst); mem32(int.from_bytes(b'OK:7','little')); emit(b'\x80\x78\x04\x00'); branch()
+    rel(b'\x48\x8d\x0d',badfmt); call('printf'); eax(-1); error(22,87)
+    imm(b'\xb9',1); rel(b'\x48\x8d\x15',sfmt); rel(b'\x4c\x8d\x05',word); imm(b'\x41\xb9',7); call('sprintf'); eax(-1); error(14,998)
+    call('GetLastError'); eax(0x13572468)
+    rel(b'\x48\x8d\x0d',fmtmsg); call('printf'); eax(len(b'Win64 CRT bounded formatting passed.\n'))
     imm(b'\xb9',0); call('ExitProcess'); emit(b'\x0f\x0b')
     fail=len(code); imm(b'\xb9',1); call('ExitProcess'); emit(b'\x0f\x0b')
     for pos in failures: struct.pack_into('<i',code,pos+2,fail-pos-6)

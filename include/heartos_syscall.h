@@ -113,6 +113,8 @@
    (0=bytes, 1=NUL string with count=0). Text stdout/stderr only; <=256
    source bytes, LF -> CRLF. Returns source count or negative errno. */
 #define HEARTOS_SYSCALL_CRT_CONSOLE_WRITE 81
+/* CRT_FORMAT: RCX=fd (mode 0) or destination (mode 1), RDX=format, R8=va_list, R9=mode. */
+#define HEARTOS_SYSCALL_CRT_FORMAT 82
 /* Bounded module-name and built-in export lookup for the current process. */
 #define HEARTOS_SYSCALL_GET_BUILTIN_MODULE_HANDLE 76
 #define HEARTOS_SYSCALL_GET_BUILTIN_PROC_ADDRESS 77
