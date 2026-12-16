@@ -72,6 +72,8 @@ namespace
 
     uint64_t g_current_pid = 0;
     uint32_t g_last_error = 0;
+    uint64_t g_spawn_gs = 0;
+    bool g_regions_at_spawn = false;
     HeartOSBootInfo boot{};
 
     struct KernelTables
@@ -131,7 +133,7 @@ namespace
 
     /* Create a process that owns a private address space with one writable
        buffer page at BUFFER_ADDR. */
-    UserProc spawn_user_proc()
+    UserProc spawn_user_proc(bool with_teb = false)
     {
         UserProc p{};
         CHECK(V::create_address_space(&p.space));
@@ -140,9 +142,31 @@ namespace
         CHECK(V::map_user_page(&p.space, BUFFER_ADDR, p.buffer_pa,
                                V::USER_PAGE_READ_WRITE));
         V::AddressSpace copy = p.space;
-        CHECK(Process::create_user_process(
-            &copy, BUFFER_ADDR, BUFFER_ADDR + PAGE - 8, &p.pid,
-            Process::UserProcessKind::Application));
+        if (with_teb)
+        {
+            WA::TrackedRegion initial{BUFFER_ADDR, BUFFER_ADDR, PAGE,
+                                     WA::PAGE_READWRITE, WA::MEM_PRIVATE};
+            uint64_t rejected_pid = 99;
+            CHECK(!Process::create_user_process(&copy, BUFFER_ADDR, BUFFER_ADDR + PAGE - 8,
+                &rejected_pid, Process::UserProcessKind::Application, BUFFER_ADDR + 1));
+            CHECK(rejected_pid == 0 && copy.root_physical_address == p.space.root_physical_address);
+            CHECK(!Process::create_user_process(&copy, BUFFER_ADDR, BUFFER_ADDR + PAGE - 8,
+                &rejected_pid, Process::UserProcessKind::Application, UNKNOWN_ADDR));
+            CHECK(rejected_pid == 0 && copy.root_physical_address == p.space.root_physical_address);
+            CHECK(Process::create_user_process(&copy, BUFFER_ADDR, BUFFER_ADDR + PAGE - 8,
+                &p.pid, Process::UserProcessKind::Application, BUFFER_ADDR, &initial, 1));
+            CHECK(g_spawn_gs == BUFFER_ADDR && g_regions_at_spawn);
+            initial.base = UNKNOWN_ADDR; // must have copied, not retained a pointer
+            WA::TrackedRegion found{};
+            CHECK(WA::query_memory_region(p.pid, BUFFER_ADDR, &found) && found.base == BUFFER_ADDR);
+        }
+        else
+        {
+            CHECK(Process::create_user_process(
+                &copy, BUFFER_ADDR, BUFFER_ADDR + PAGE - 8, &p.pid,
+                Process::UserProcessKind::Application));
+            CHECK(g_spawn_gs == 0);
+        }
         return p;
     }
 
@@ -227,9 +251,13 @@ namespace Scheduler
         return true;
     }
     bool create_kernel_thread_in_address_space(ThreadEntry, void*,
-                                               uint64_t, uint64_t,
-                                               uint64_t* tid, bool)
+                                               uint64_t pid, uint64_t,
+                                               uint64_t* tid, bool, uint64_t gs)
     {
+        g_spawn_gs = gs;
+        WA::TrackedRegion region{};
+        g_regions_at_spawn = gs && WA::query_memory_region(pid, BUFFER_ADDR, &region) &&
+            region.protect == WA::PAGE_READWRITE;
         if (tid) *tid = 1;
         return true;
     }
@@ -265,7 +293,7 @@ int main()
 
     /* Process A owns an address space with a writable buffer page. Track its
        regions exactly as the PE loader would, then exercise VirtualQuery. */
-    UserProc a = spawn_user_proc();
+    UserProc a = spawn_user_proc(true);
     CHECK(a.pid != 0);
 
     switch_to(a);

@@ -180,8 +180,13 @@ checked only by the boot self-tests (`make run-uefi`).
 - [x] LOCTEST.EXE QEMU acceptance and full fixture reproducibility repeat (supplied Ubuntu log; exit 0, boot errors/warnings 0)
 - [x] Correct consolidated WinAPI host-test DLL-name buffer overflow (fortified host rerun passes; Ubuntu repeat pending)
 - [ ] Optional Unicorn execution of LOCTEST.EXE
-- [ ] UTC wall-clock source and bounded `GetSystemTimeAsFileTime` (monotonic PIT ticks are not UTC)
-- [ ] Static PE TLS/template/callback initialization, AMD64 SEH/unwind, CRT startup and target-specific acceptance in QEMU
+- [x] Opt-in QEMU q35 UTC RTC and bounded `GetSystemTimeAsFileTime` (host calendar/snapshot/user-copy contract, stub layout, disk integration and freestanding objects verified)
+- [ ] CLOCKTST.EXE QEMU acceptance, host UTC comparison and full fixture reproducibility repeat; physical-hardware UTC clock remains unsupported
+- [x] Fixed-base initial-thread static TLS allocation, index/vector, minimal TEB, GS context and RX process-attach trampoline (host mapping/metadata/region tests, freestanding compilation and TLSINIT guest exit zero)
+- [x] TLSINIT.EXE initial guest acceptance (supplied serial log, exit zero)
+- [ ] TLSINIT.EXE repeat launch and oversized TLSREJ rejection on Patch A or later
+- [ ] Relocated static TLS, full PEB/TEB, thread attach/detach and process-detach callbacks
+- [ ] AMD64 SEH/unwind, CRT startup and target-specific acceptance in QEMU
 - [ ] Broader user-space Windows runtime (file writes, async I/O, threads, and additional Win32 APIs)
 - GUI subsystem and window/message APIs
 - Dynamic linking and broader Win32 compatibility

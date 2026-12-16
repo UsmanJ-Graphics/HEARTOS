@@ -58,6 +58,7 @@ namespace Scheduler
         uint64_t id;
         uint64_t process_id;
         uint32_t last_error;
+        uint64_t user_gs_base;
         uint64_t tls_values[MAX_THREAD_TLS_SLOTS];
         ThreadState state;
         WaitKind wait_kind;
@@ -98,7 +99,7 @@ namespace Scheduler
     bool create_kernel_thread_in_address_space(
         ThreadEntry entry, void* argument, uint64_t process_id,
         uint64_t address_space_root, uint64_t* thread_id = nullptr,
-        bool joinable = false);
+        bool joinable = false, uint64_t user_gs_base = 0);
     uint64_t current_process_id();
     uint64_t current_thread_id();
     uint32_t current_last_error();

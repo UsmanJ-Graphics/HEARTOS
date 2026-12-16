@@ -5,6 +5,7 @@
 
 namespace Syscall
 {
+    constexpr uint64_t GET_SYSTEM_FILETIME = HEARTOS_SYSCALL_GET_SYSTEM_FILETIME;
     constexpr uint64_t GET_TICKS = HEARTOS_SYSCALL_GET_TICKS;
     constexpr uint64_t WRITE = HEARTOS_SYSCALL_WRITE;
     constexpr uint64_t EXIT = HEARTOS_SYSCALL_EXIT;

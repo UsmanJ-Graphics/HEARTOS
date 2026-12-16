@@ -16,6 +16,10 @@ CFLAGS := -Iinclude -ffreestanding -fno-stack-protector -fno-pic -fno-pie -mno-r
 CXXFLAGS:=$(CFLAGS) -fno-exceptions -fno-rtti -fno-use-cxa-atexit
 USER_CFLAGS:=$(CFLAGS) -mcmodel=large -fno-builtin -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables
 USER_CXXFLAGS:=$(USER_CFLAGS) -fno-exceptions -fno-rtti -fno-use-cxa-atexit
+# Opt-in only: the QEMU q35 RTC is explicitly configured as UTC.
+ifeq ($(QEMU_UTC_RTC),1)
+CXXFLAGS += -DHEARTOS_QEMU_UTC_RTC
+endif
 ifeq ($(IDT_SELF_TEST),1)
 CXXFLAGS += -DHEARTOS_IDT_SELF_TEST
 endif
@@ -110,7 +114,7 @@ $(BUILD)/segments.o: kernel/cpu/segments.cpp kernel/cpu/segments.hpp kernel/proc
 $(BUILD)/user_mode.o: kernel/cpu/user_mode.cpp kernel/cpu/user_mode.hpp kernel/cpu/segments.hpp kernel/core/logger.hpp kernel/interrupts/interrupts.hpp kernel/memory/physical.hpp kernel/memory/phys_access.hpp kernel/memory/virtual.hpp kernel/process/scheduler.hpp kernel/syscall/syscall.hpp kernel/heart/self_test_history.hpp kernel/heart/state_machine.hpp include/heartos_syscall.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/syscall.o: kernel/syscall/syscall.cpp kernel/syscall/syscall.hpp kernel/core/logger.hpp kernel/interrupts/interrupts.hpp kernel/memory/virtual.hpp kernel/memory/physical.hpp kernel/drivers/serial.hpp kernel/drivers/vga.hpp kernel/drivers/keyboard.hpp kernel/drivers/mouse.hpp kernel/process/scheduler.hpp kernel/process/process.hpp kernel/process/winapi_compat.hpp kernel/process/winapi_codepage.hpp kernel/process/elf_loader.hpp kernel/process/pe_loader.hpp kernel/security/authorization.hpp kernel/security/valve_manager.hpp kernel/heart/state_machine.hpp kernel/heart/instincts.hpp kernel/telemetry/cpu_accounting.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp kernel/filesystem/fat32.hpp include/heartos_syscall.h include/heartos_keyboard.h include/heartos_mouse.h include/heartos_ipc.h include/heartos_telemetry.h include/heartos_heart.h | $(BUILD)
+$(BUILD)/syscall.o: kernel/syscall/syscall.cpp kernel/syscall/syscall.hpp kernel/time/rtc_utc.hpp kernel/core/logger.hpp kernel/interrupts/interrupts.hpp kernel/memory/virtual.hpp kernel/memory/physical.hpp kernel/drivers/serial.hpp kernel/drivers/vga.hpp kernel/drivers/keyboard.hpp kernel/drivers/mouse.hpp kernel/process/scheduler.hpp kernel/process/process.hpp kernel/process/winapi_compat.hpp kernel/process/winapi_codepage.hpp kernel/process/elf_loader.hpp kernel/process/pe_loader.hpp kernel/security/authorization.hpp kernel/security/valve_manager.hpp kernel/heart/state_machine.hpp kernel/heart/instincts.hpp kernel/telemetry/cpu_accounting.hpp kernel/ipc/message_queue.hpp kernel/filesystem/vfs.hpp kernel/filesystem/fat32.hpp include/heartos_syscall.h include/heartos_keyboard.h include/heartos_mouse.h include/heartos_ipc.h include/heartos_telemetry.h include/heartos_heart.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/user_mode_entry.o: kernel/cpu/user_mode.asm | $(BUILD)
@@ -399,8 +403,14 @@ $(BUILD)/TLSREJ.EXE: scripts/build_static_tls_reject_pe64.py | $(BUILD)
 $(BUILD)/LOCTEST.EXE: scripts/build_crt_locale_pe64.py | $(BUILD)
 	$(PYTHON) $< $@
 
-prepare-ahci-launcher-disk: $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF $(BUILD)/BADPTR.ELF $(BUILD)/LOWBASE.EXE $(BUILD)/REALLOC.EXE $(BUILD)/ATOMTEST.EXE $(BUILD)/TLSTEST.EXE $(BUILD)/CRITSECT.EXE $(BUILD)/STRTEST.EXE $(BUILD)/DBCSTEST.EXE $(BUILD)/WIDETEST.EXE $(BUILD)/MODULETEST.EXE $(BUILD)/VIRTUALQUERY.EXE $(BUILD)/VPROTECT.EXE $(BUILD)/TERMTEST.EXE $(BUILD)/TLSREJ.EXE $(BUILD)/LOCTEST.EXE | $(BUILD)
-	$(PYTHON) scripts/create_ahci_test_disk.py $(AHCI_LAUNCHER_DISK) $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF $(BUILD)/BADPTR.ELF $(BUILD)/LOWBASE.EXE $(BUILD)/REALLOC.EXE $(BUILD)/ATOMTEST.EXE $(BUILD)/TLSTEST.EXE $(BUILD)/CRITSECT.EXE $(BUILD)/STRTEST.EXE $(BUILD)/DBCSTEST.EXE $(BUILD)/WIDETEST.EXE $(BUILD)/MODULETEST.EXE $(BUILD)/VIRTUALQUERY.EXE $(BUILD)/VPROTECT.EXE $(BUILD)/TERMTEST.EXE $(BUILD)/TLSREJ.EXE $(BUILD)/LOCTEST.EXE
+$(BUILD)/TLSINIT.EXE: scripts/build_static_tls_pe64.py | $(BUILD)
+	$(PYTHON) $< $@
+
+$(BUILD)/CLOCKTST.EXE: scripts/build_clock_pe64.py | $(BUILD)
+	$(PYTHON) $< $@
+
+prepare-ahci-launcher-disk: $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF $(BUILD)/BADPTR.ELF $(BUILD)/LOWBASE.EXE $(BUILD)/REALLOC.EXE $(BUILD)/ATOMTEST.EXE $(BUILD)/TLSTEST.EXE $(BUILD)/CRITSECT.EXE $(BUILD)/STRTEST.EXE $(BUILD)/DBCSTEST.EXE $(BUILD)/WIDETEST.EXE $(BUILD)/MODULETEST.EXE $(BUILD)/VIRTUALQUERY.EXE $(BUILD)/VPROTECT.EXE $(BUILD)/TERMTEST.EXE $(BUILD)/TLSREJ.EXE $(BUILD)/LOCTEST.EXE $(BUILD)/TLSINIT.EXE $(BUILD)/CLOCKTST.EXE | $(BUILD)
+	$(PYTHON) scripts/create_ahci_test_disk.py $(AHCI_LAUNCHER_DISK) $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF $(BUILD)/BADPTR.ELF $(BUILD)/LOWBASE.EXE $(BUILD)/REALLOC.EXE $(BUILD)/ATOMTEST.EXE $(BUILD)/TLSTEST.EXE $(BUILD)/CRITSECT.EXE $(BUILD)/STRTEST.EXE $(BUILD)/DBCSTEST.EXE $(BUILD)/WIDETEST.EXE $(BUILD)/MODULETEST.EXE $(BUILD)/VIRTUALQUERY.EXE $(BUILD)/VPROTECT.EXE $(BUILD)/TERMTEST.EXE $(BUILD)/TLSREJ.EXE $(BUILD)/LOCTEST.EXE $(BUILD)/TLSINIT.EXE $(BUILD)/CLOCKTST.EXE
 
 $(BUILD)/fat32_path_host_test: tests/fat32_path_host_test.cpp kernel/filesystem/fat32.cpp kernel/filesystem/vfs.cpp kernel/filesystem/fat32.hpp kernel/filesystem/vfs.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \
@@ -679,7 +689,7 @@ run-uefi: uefi prepare-ahci-launcher-disk
 	@test -f "$(OVMF_VARS)" || { echo "OVMF VARS not found: $(OVMF_VARS)"; exit 1; }
 	@mkdir -p $(BUILD)
 	@test -f $(BUILD)/OVMF_VARS_4M.fd || cp $(OVMF_VARS) $(BUILD)/OVMF_VARS_4M.fd
-	$(QEMU) -machine q35 -m 512M \
+	$(QEMU) -machine q35 -m 512M -rtc base=utc,clock=host \
 		-drive if=pflash,format=raw,readonly=on,file=$(OVMF_CODE) \
 		-drive if=pflash,format=raw,file=$(BUILD)/OVMF_VARS_4M.fd \
 		-drive if=none,id=uefiusb,format=raw,file=fat:rw:$(UEFI_DIR) \
@@ -699,7 +709,7 @@ run-uefi-existing-test-disk: require-existing-test-disk uefi
 	@test -f "$(OVMF_VARS)" || { echo "OVMF VARS not found: $(OVMF_VARS)"; exit 1; }
 	@mkdir -p $(BUILD)
 	@test -f $(BUILD)/OVMF_VARS_4M.fd || cp $(OVMF_VARS) $(BUILD)/OVMF_VARS_4M.fd
-	$(QEMU) -machine q35 -m 512M \
+	$(QEMU) -machine q35 -m 512M -rtc base=utc,clock=host \
 		-drive if=pflash,format=raw,readonly=on,file=$(OVMF_CODE) \
 		-drive if=pflash,format=raw,file=$(BUILD)/OVMF_VARS_4M.fd \
 		-drive if=none,id=uefiusb,format=raw,file=fat:rw:$(UEFI_DIR) \
@@ -710,3 +720,10 @@ run-uefi-existing-test-disk: require-existing-test-disk uefi
 
 clean:
 	rm -rf $(BUILD)
+
+# Deterministic UTC conversion/RTC snapshot and Win64 ABI checks. No host RTC access.
+.PHONY: test-rtc-utc
+$(BUILD)/rtc_utc_host_test: tests/rtc_utc_host_test.cpp kernel/time/rtc_utc.hpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp include/heartos_syscall.h | $(BUILD)
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. tests/rtc_utc_host_test.cpp kernel/process/winapi_compat.cpp -o $@
+test-rtc-utc: $(BUILD)/rtc_utc_host_test
+	$(BUILD)/rtc_utc_host_test

@@ -14,6 +14,7 @@ namespace Memory { namespace Virtual { struct AddressSpace; } }
 
 namespace Process
 {
+    namespace WinAPI { struct TrackedRegion; }
     constexpr size_t MAX_PROCESSES = 16;
     constexpr uint32_t FIRST_FILE_DESCRIPTOR = 3;
     constexpr size_t MAX_LOCAL_ATOMS = 32;
@@ -78,10 +79,15 @@ namespace Process
     bool create_kernel_process(Entry entry, void* argument,
                               uint64_t* process_id);
     /* Launches mapped ring-3 code in its own process slot. Multiple user
-       processes may be live together. Success transfers address-space ownership. */
+       processes may be live together. Success transfers address-space ownership.
+       Optional GS base and initial regions are kernel-loader metadata, not
+       guest-provided pointers. Regions are copied before queuing the thread. */
     bool create_user_process(Memory::Virtual::AddressSpace* address_space,
                              uint64_t user_entry, uint64_t user_stack_top,
-                             uint64_t* process_id, UserProcessKind kind);
+                             uint64_t* process_id, UserProcessKind kind,
+                             uint64_t user_gs_base = 0,
+                             const WinAPI::TrackedRegion* initial_regions = nullptr,
+                             size_t initial_region_count = 0);
     bool is_untrusted_application(uint64_t process_id);
     bool current_is_untrusted_application();
     /* True only for the current process when it was created as a startup

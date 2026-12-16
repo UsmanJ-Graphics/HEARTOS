@@ -24,7 +24,9 @@ namespace
         PE_MAX_FILE_SIZE / Memory::Virtual::PAGE_SIZE;
     constexpr size_t PE_MIN_FREE_PAGES_RESERVE = 64;
     constexpr size_t PE_STACK_PAGES = 4;
-    constexpr size_t PE_MAX_OWNED_PAGES = PE_MAX_IMAGE_PAGES + 2 + PE_STACK_PAGES;
+    constexpr size_t PE_TLS_PAGES = 3; // template, TEB/vector, startup RX
+    constexpr size_t PE_MAX_OWNED_PAGES =
+        PE_MAX_IMAGE_PAGES + 2 + PE_STACK_PAGES + PE_TLS_PAGES;
     constexpr size_t PE_MAX_BASE_CANDIDATES = 128;
     constexpr uint64_t USER_ADDRESS_LIMIT = 0x0000008000000000ULL;
 
@@ -410,6 +412,8 @@ namespace
         return true;
     }
 
+    size_t tls_extra_pages() { return pe_plan.static_tls.present ? PE_TLS_PAGES : 0; }
+
     bool make_image_layout(uint64_t image_base, uint32_t image_size,
                            uint64_t* image_end, uint64_t* stub_base,
                            uint64_t* command_line_page_base,
@@ -421,7 +425,7 @@ namespace
             return false;
 
         const uint64_t extra_bytes =
-            (2 + PE_STACK_PAGES) * Memory::Virtual::PAGE_SIZE;
+            (2 + PE_STACK_PAGES + tls_extra_pages()) * Memory::Virtual::PAGE_SIZE;
         const bool low_window =
             image_base >= Process::PE64::LOW_USER_MIN_ADDRESS &&
             image_base < Process::PE64::LOW_USER_MAX_ADDRESS;
@@ -443,7 +447,7 @@ namespace
         *stack_base = *command_line_page_base + Memory::Virtual::PAGE_SIZE;
         *stack_top = *stack_base + PE_STACK_PAGES *
             Memory::Virtual::PAGE_SIZE;
-        return *stack_top <= range_limit;
+        return *stack_top <= range_limit - tls_extra_pages() * Memory::Virtual::PAGE_SIZE;
     }
 
     bool layout_is_free(Memory::Virtual::AddressSpace* address_space,
@@ -455,7 +459,7 @@ namespace
         {
             const uint64_t total_span =
                 static_cast<uint64_t>(image_size) +
-                (2 + PE_STACK_PAGES) * Memory::Virtual::PAGE_SIZE;
+                (2 + PE_STACK_PAGES + tls_extra_pages()) * Memory::Virtual::PAGE_SIZE;
             if (!Memory::Physical::is_low_user_range_safe(image_base,
                                                           total_span))
                 return false;
@@ -477,7 +481,7 @@ namespace
                 address_space, command_line_page_base, &ignored_physical,
                 false))
             return false;
-        for (size_t index = 0; index < PE_STACK_PAGES; ++index)
+        for (size_t index = 0; index < PE_STACK_PAGES + tls_extra_pages(); ++index)
         {
             if (Memory::Virtual::translate_user_in_address_space(
                     address_space,
@@ -500,7 +504,7 @@ namespace
             return false;
 
         const uint64_t span = static_cast<uint64_t>(plan.image_size) +
-            (2 + PE_STACK_PAGES) * Memory::Virtual::PAGE_SIZE;
+            (2 + PE_STACK_PAGES + tls_extra_pages()) * Memory::Virtual::PAGE_SIZE;
         const uint64_t candidate_stride = (span + 0xFFFFULL) & ~0xFFFFULL;
         if (candidate_stride < span)
             return false;
@@ -583,6 +587,59 @@ namespace
             length -= chunk;
         }
         return true;
+    }
+
+    bool initialize_static_tls(Memory::Virtual::AddressSpace* space,
+                               uint64_t image_base, uint64_t stack_base,
+                               uint64_t stack_top, uint64_t data,
+                               uint64_t teb, uint64_t startup, uint64_t entry)
+    {
+        const auto& tls = pe_plan.static_tls;
+        constexpr size_t PAGE = Memory::Virtual::PAGE_SIZE;
+        // Allocated physical pages are zeroed. Copy just the initialized bytes;
+        // the declared zero-fill tail (and the rest of the page) stays zero.
+        if (tls.template_size > PAGE || tls.zero_fill > PAGE - tls.template_size ||
+            tls.callback_count > Process::PE64::MAX_STATIC_TLS_CALLBACKS ||
+            !copy_from_child(space, image_base + tls.template_rva,
+                             pe_stub_page, tls.template_size) ||
+            !copy_to_child(space, data, pe_stub_page, tls.template_size))
+            return false;
+        const uint32_t index = 0;
+        // Minimal x64 NT_TIB / ThreadLocalStoragePointer. The static TLS
+        // vector is distinct from the dynamic TlsAlloc/TlsGetValue namespace.
+        const uint64_t vector = teb + 0x100;
+        if (!copy_to_child(space, image_base + tls.index_rva, &index, sizeof(index)) ||
+            !copy_to_child(space, teb + 0x08, &stack_top, 8) ||
+            !copy_to_child(space, teb + 0x10, &stack_base, 8) ||
+            !copy_to_child(space, teb + 0x30, &teb, 8) ||
+            !copy_to_child(space, teb + 0x58, &vector, 8) ||
+            !copy_to_child(space, vector, &data, 8))
+            return false;
+
+        // Only validated image RVAs enter this RX user-mode thunk. A Win64
+        // entry RSP is 8 mod 16; subtract 40 for alignment and 32-byte home
+        // space. Call each DLL_PROCESS_ATTACH callback in array order, then
+        // restore the original entry stack and tail-jump to the PE entry.
+        size_t n = 0;
+        auto byte = [&](uint8_t value) { pe_stub_page[n++] = value; };
+        auto imm64 = [&](uint64_t value) {
+            for (unsigned i = 0; i < 8; ++i) byte(static_cast<uint8_t>(value >> (8 * i)));
+        };
+        static_assert(4 + Process::PE64::MAX_STATIC_TLS_CALLBACKS * 30 + 16 <= PAGE,
+                      "static TLS startup must fit in one RX page");
+        byte(0x48); byte(0x83); byte(0xEC); byte(0x28); // sub rsp,40
+        for (size_t i = 0; i < tls.callback_count; ++i)
+        {
+            byte(0x48); byte(0xB9); imm64(image_base); // mov rcx,image base
+            byte(0xBA); byte(1); byte(0); byte(0); byte(0); // edx=DLL_PROCESS_ATTACH
+            byte(0x45); byte(0x31); byte(0xC0); // xor r8d,r8d (reserved=NULL)
+            byte(0x48); byte(0xB8); imm64(image_base + tls.callback_rvas[i]);
+            byte(0xFF); byte(0xD0); // call rax
+        }
+        byte(0x48); byte(0x83); byte(0xC4); byte(0x28); // add rsp,40
+        byte(0x48); byte(0xB8); imm64(entry);
+        byte(0xFF); byte(0xE0); // jmp rax
+        return copy_to_child(space, startup, pe_stub_page, n);
     }
 
     bool relocate_child_image(Memory::Virtual::AddressSpace* address_space,
@@ -668,7 +725,7 @@ namespace PE64
                 pe_file_page_ptrs, pe_file_page_count,
                 Memory::Virtual::PAGE_SIZE, file_size);
         Process::PE64::Error inspect_error = Process::PE64::Error::None;
-        if (!inspect(file_view, &pe_plan, &inspect_error))
+        if (!inspect(file_view, &pe_plan, &inspect_error, true))
         {
             if (inspect_error == Process::PE64::Error::TooManyImports)
                 return launch_error(
@@ -813,6 +870,31 @@ namespace PE64
             }
         }
 
+        uint64_t user_entry = image_base + (pe_plan.entry - pe_plan.preferred_base);
+        uint64_t user_gs_base = 0;
+        if (pe_plan.static_tls.present)
+        {
+            constexpr uint64_t PAGE = Memory::Virtual::PAGE_SIZE;
+            const uint64_t tls_data = stack_top;
+            const uint64_t teb = tls_data + PAGE;
+            const uint64_t startup = teb + PAGE;
+            if (image_base != pe_plan.preferred_base ||
+                !map_owned_page(&address_space, &owned_count, tls_data,
+                                Memory::Virtual::USER_PAGE_READ_WRITE) ||
+                !map_owned_page(&address_space, &owned_count, teb,
+                                Memory::Virtual::USER_PAGE_READ_WRITE) ||
+                !map_owned_page(&address_space, &owned_count, startup,
+                                Memory::Virtual::USER_PAGE_READ_EXECUTE) ||
+                !initialize_static_tls(&address_space, image_base, stack_base,
+                                       stack_top, tls_data, teb, startup, user_entry))
+            {
+                release_image(&address_space, owned_count);
+                return launch_error("PE launcher could not initialize static TLS.");
+            }
+            user_entry = startup;
+            user_gs_base = teb;
+        }
+
         const uint64_t initial_stack = stack_top - 40;
         const uint64_t return_thunk =
             stub_base + WinAPI::RETURN_TO_EXIT_OFFSET;
@@ -824,8 +906,6 @@ namespace PE64
         }
 
         uint64_t process_id = 0;
-        const uint64_t user_entry = image_base +
-            (pe_plan.entry - pe_plan.preferred_base);
 
         /* Build the region list from the actual page-table permissions while
            the loader still owns the address space (create_user_process
@@ -917,6 +997,21 @@ namespace PE64
                             Process::WinAPI::PAGE_READWRITE,
                             Process::WinAPI::MEM_PRIVATE);
         }
+        if (regions_prepared && user_gs_base)
+        {
+            constexpr uint64_t PAGE = Memory::Virtual::PAGE_SIZE;
+            // The TLS template and minimal TEB/vector are private RW; the
+            // loader-generated startup trampoline is private RX.
+            if (pending_count + 2 > Process::WinAPI::MAX_TRACKED_REGIONS)
+                regions_prepared = false;
+            else
+            {
+                pending[pending_count++] = {stack_top, image_base, 2 * PAGE,
+                    Process::WinAPI::PAGE_READWRITE, Process::WinAPI::MEM_PRIVATE};
+                pending[pending_count++] = {stack_top + 2 * PAGE, image_base, PAGE,
+                    Process::WinAPI::PAGE_EXECUTE_READ, Process::WinAPI::MEM_PRIVATE};
+            }
+        }
         if (!regions_prepared)
         {
             release_image(&address_space, owned_count);
@@ -925,23 +1020,11 @@ namespace PE64
 
         if (!Process::create_user_process(&address_space, user_entry,
                                           initial_stack, &process_id,
-                                          Process::UserProcessKind::Application))
+                                          Process::UserProcessKind::Application,
+                                          user_gs_base, pending, pending_count))
         {
             release_image(&address_space, owned_count);
             return launch_error("PE launcher could not create the user process.");
-        }
-
-        /* Attach the regions before the process can run; teardown clears
-           them via clear_process. */
-        for (size_t index = 0; index < pending_count; ++index)
-        {
-            const Process::WinAPI::TrackedRegion& region = pending[index];
-            if (!Process::WinAPI::track_memory_region(
-                    process_id, region.base, region.allocation_base,
-                    region.size, region.protect, region.type))
-            {
-                return launch_error("PE launcher could not track a memory region.");
-            }
         }
 
         int32_t child_status = 0;

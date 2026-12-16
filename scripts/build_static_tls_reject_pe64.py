@@ -32,12 +32,12 @@ def build(path: pathlib.Path) -> None:
         out[off:off + len(name)] = name
         struct.pack_into("<IIII", out, off + 8, 0x200, rva, 0x200, raw)
         struct.pack_into("<I", out, off + 36, flags)
-    # If rejection regresses, this harmless entry returns zero. The callback
-    # also only returns. Neither should execute in this increment.
+    # Template plus zero-fill exceeds the one-page startup subset. Neither
+    # this harmless entry nor its callback should execute.
     out[0x200:0x203] = b"\x31\xc0\xc3"
     out[0x210] = 0xC3
     struct.pack_into("<QQQQII", out, 0x400, base + 0x2040, base + 0x2048,
-                     base + 0x2050, base + 0x2058, 8, 0)
+                     base + 0x2050, base + 0x2058, 4096, 0)
     out[0x440:0x448] = b"TLSprobe"
     struct.pack_into("<QQ", out, 0x458, base + 0x1010, 0)
     path.parent.mkdir(parents=True, exist_ok=True)

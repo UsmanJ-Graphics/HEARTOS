@@ -187,6 +187,9 @@ namespace Cpu
 
 namespace Scheduler
 {
+    static uint32_t last_error = 0;
+    uint32_t current_last_error() { return last_error; }
+    void set_current_last_error(uint32_t error) { last_error = error; }
     uint64_t current_process_id() { return g_current_pid; }
     uint64_t current_thread_id() { return g_current_tid; }
     bool create_kernel_thread(ThreadEntry, void*, uint64_t* tid, bool)
@@ -196,7 +199,7 @@ namespace Scheduler
     }
     bool create_kernel_thread_in_address_space(ThreadEntry, void*,
                                                uint64_t process_id, uint64_t,
-                                               uint64_t* tid, bool)
+                                               uint64_t* tid, bool, uint64_t)
     {
         const uint64_t id = ++g_next_tid;
         g_thread_to_pid[id] = process_id;

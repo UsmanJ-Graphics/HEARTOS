@@ -107,6 +107,8 @@
    R9=oldProtect output. Only the current process's tracked regions may have
    their permissions changed; W+X is always rejected. */
 #define HEARTOS_SYSCALL_VIRTUALPROTECT 79
+/* GET_SYSTEM_FILETIME: RCX=8-byte writable user FILETIME; 0 or negative errno. */
+#define HEARTOS_SYSCALL_GET_SYSTEM_FILETIME 80
 /* Bounded module-name and built-in export lookup for the current process. */
 #define HEARTOS_SYSCALL_GET_BUILTIN_MODULE_HANDLE 76
 #define HEARTOS_SYSCALL_GET_BUILTIN_PROC_ADDRESS 77

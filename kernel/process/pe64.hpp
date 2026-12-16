@@ -78,6 +78,21 @@ namespace PE64
         uint8_t type;
     };
 
+    constexpr size_t MAX_STATIC_TLS_CALLBACKS = 64;
+    constexpr uint32_t MAX_STATIC_TLS_BYTES = 4096;
+
+    struct StaticTlsPlan
+    {
+        bool present;
+        uint32_t template_rva;
+        uint32_t template_size;
+        uint32_t zero_fill;
+        uint32_t index_rva;
+        uint32_t alignment;
+        size_t callback_count;
+        uint32_t callback_rvas[MAX_STATIC_TLS_CALLBACKS];
+    };
+
     struct ImagePlan
     {
         uint64_t preferred_base;
@@ -88,6 +103,7 @@ namespace PE64
         uint32_t import_size;
         uint32_t relocation_rva;
         uint32_t relocation_size;
+        StaticTlsPlan static_tls;
         size_t section_count;
         Section sections[MAX_SECTIONS];
         size_t import_module_count;
@@ -125,11 +141,11 @@ namespace PE64
                              void* destination, size_t length);
 
     /* Safely inspects the supported PE32+ x86-64 loader subset. Declared
-       static TLS is rejected until its startup/runtime support exists. */
+       static TLS requires explicit opt-in to the bounded fixed-base subset. */
     bool inspect(const FileView& view, ImagePlan* plan,
-                 Error* error = nullptr);
+                 Error* error = nullptr, bool allow_static_tls = false);
     bool inspect(const uint8_t* image, size_t image_size, ImagePlan* plan,
-                 Error* error = nullptr);
+                 Error* error = nullptr, bool allow_static_tls = false);
 
     /* Builds an in-memory RVA-layout image and applies DIR64 base relocations. */
     bool materialize(const FileView& view, const ImagePlan* plan,

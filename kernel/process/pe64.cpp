@@ -9,7 +9,7 @@ namespace
     constexpr size_t SECTION_HEADER_SIZE = 40;
     constexpr size_t TLS_DIRECTORY_INDEX = 9;
     constexpr uint32_t TLS64_DIRECTORY_SIZE = 40;
-    constexpr uint64_t MAX_STATIC_TLS_CALLBACKS = 64;
+    using Process::PE64::MAX_STATIC_TLS_CALLBACKS;
     constexpr uint16_t IMAGE_FILE_MACHINE_AMD64 = 0x8664;
     constexpr uint16_t IMAGE_FILE_EXECUTABLE_IMAGE = 0x0002;
     constexpr uint16_t IMAGE_FILE_DLL = 0x2000;
@@ -166,11 +166,11 @@ namespace
         return false;
     }
 
-    // Validate only the bounded static TLS subset we could eventually launch.
+    // Validate static TLS metadata before considering runtime support.
     // Index may be in BSS; nonempty template and callback vector must be
     // file-backed. The callback vector is limited to 64 entries plus NUL.
     bool validate_static_tls(const Process::PE64::FileView& view,
-                             const Process::PE64::ImagePlan& plan,
+                             Process::PE64::ImagePlan& plan,
                              size_t directory_offset)
     {
         uint8_t directory[TLS64_DIRECTORY_SIZE];
@@ -190,18 +190,26 @@ namespace
             return false;
         uint32_t rva = 0;
         size_t file_offset = 0;
+        auto& tls = plan.static_tls;
+        tls.present = true;
+        tls.template_size = static_cast<uint32_t>(end - start);
+        tls.zero_fill = zero_fill;
+        const uint32_t alignment_code = (characteristics >> 20) & 15;
+        tls.alignment = alignment_code ? (1u << (alignment_code - 1)) : 1;
         if (end != start)
         {
             if (!tls_range(plan, start, end - start, IMAGE_SCN_MEM_READ, &rva) ||
                 !rva_to_file_offset(view.total_size, plan, rva,
                                     static_cast<size_t>(end - start), &file_offset))
                 return false;
+            tls.template_rva = rva;
         }
         else if (start != 0 && (start < plan.preferred_base ||
                  start - plan.preferred_base > plan.image_size))
             return false;
         if ((index & 3) || !tls_range(plan, index, 4, IMAGE_SCN_MEM_WRITE, &rva))
             return false;
+        tls.index_rva = rva;
         if (callbacks == 0)
             return true;
         if (callbacks & 7)
@@ -221,6 +229,7 @@ namespace
                                        IMAGE_SCN_MEM_EXECUTE, &rva) ||
                 !rva_to_file_offset(view.total_size, plan, rva, 1, &file_offset))
                 return false;
+            tls.callback_rvas[tls.callback_count++] = rva;
         }
         return false;
     }
@@ -487,7 +496,8 @@ namespace PE64
         return true;
     }
 
-    bool inspect(const FileView& view, ImagePlan* plan, Error* error)
+    bool inspect(const FileView& view, ImagePlan* plan, Error* error,
+                 bool allow_static_tls)
     {
         if (error)
             *error = Error::None;
@@ -669,8 +679,8 @@ namespace PE64
             !entry_is_executable)
             return fail(Error::InvalidEntryPoint, error);
         /* Dynamic TLS APIs do not initialize an image's static TLS template,
-           index/vector or callbacks. Reject declared TLS before import preflight
-           and child address-space creation. Validate the directory envelope
+           index/vector or callbacks. Require explicit opt-in before accepting
+           the bounded fixed-base subset. Validate the directory envelope
            and bounded inner metadata as file data, never as live pointers. */
         if (directory_count > TLS_DIRECTORY_INDEX)
         {
@@ -690,7 +700,12 @@ namespace PE64
                                         tls_size, &file_offset) ||
                     !validate_static_tls(view, *plan, file_offset))
                     return fail(Error::InvalidStaticTlsDirectory, error);
-                return fail(Error::UnsupportedStaticTls, error);
+                const auto& tls = plan->static_tls;
+                if (!allow_static_tls || plan->relocation_size != 0 ||
+                    tls.alignment > MAX_STATIC_TLS_BYTES ||
+                    tls.template_size > MAX_STATIC_TLS_BYTES ||
+                    tls.zero_fill > MAX_STATIC_TLS_BYTES - tls.template_size)
+                    return fail(Error::UnsupportedStaticTls, error);
             }
         }
         if (!parse_imports(view, plan, error))
@@ -701,9 +716,10 @@ namespace PE64
     }
 
     bool inspect(const uint8_t* image, size_t image_size, ImagePlan* plan,
-                 Error* error)
+                 Error* error, bool allow_static_tls)
     {
-        return inspect(make_file_view(image, image_size), plan, error);
+        return inspect(make_file_view(image, image_size), plan, error,
+                       allow_static_tls);
     }
 
     bool page_permissions(const ImagePlan* plan, uint32_t page_rva,

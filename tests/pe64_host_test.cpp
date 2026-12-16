@@ -275,6 +275,32 @@ int main()
                 &plan, &error) || error != Error::UnsupportedStaticTls)
             return std::fputs("FAIL: split inner static TLS data\n", stderr), 1;
     }
+    // Opt-in only: accept a bounded fixed-base image, retain strict defaults.
+    valid_image(); put32(tls_entry, 0x2000); put32(tls_entry + 4, 40);
+    put64(0x400, 0x140002040ULL); put64(0x408, 0x140002048ULL);
+    put64(0x410, 0x140002050ULL); put64(0x418, 0x140002058ULL);
+    put32(0x420, 8); put64(0x458, 0x140001010ULL);
+    put64(0x460, 0x140001020ULL);
+    if (!Process::PE64::inspect(image, sizeof(image), &plan, &error, true) ||
+        !plan.static_tls.present || plan.static_tls.template_rva != 0x2040 ||
+        plan.static_tls.template_size != 8 || plan.static_tls.zero_fill != 8 ||
+        plan.static_tls.index_rva != 0x2050 || plan.static_tls.callback_count != 2 ||
+        plan.static_tls.callback_rvas[0] != 0x1010 || plan.static_tls.callback_rvas[1] != 0x1020)
+        return std::fputs("FAIL: bounded static TLS launch metadata\n", stderr), 1;
+    put32(0x420, 4096);
+    if (Process::PE64::inspect(image, sizeof(image), &plan, &error, true) ||
+        error != Error::UnsupportedStaticTls)
+        return std::fputs("FAIL: oversized static TLS launch metadata\n", stderr), 1;
+    put32(0x420, 8); put32(0x424, 0x00e00000);
+    if (Process::PE64::inspect(image, sizeof(image), &plan, &error, true) ||
+        error != Error::UnsupportedStaticTls)
+        return std::fputs("FAIL: unsupported TLS alignment\n", stderr), 1;
+    put32(0x424, 0); put32(OPTIONAL_OFFSET + 112 + 5 * 8, 0x2080);
+    put32(OPTIONAL_OFFSET + 112 + 5 * 8 + 4, 10);
+    if (Process::PE64::inspect(image, sizeof(image), &plan, &error, true) ||
+        error != Error::UnsupportedStaticTls)
+        return std::fputs("FAIL: relocated TLS launch metadata\n", stderr), 1;
+    std::puts("PASS: bounded static TLS opt-in metadata and unsupported size/alignment/relocation");
     std::puts("PASS: PE32+ static TLS inner metadata (template, index, callbacks, alignment and allocation bounds)");
     std::puts("PASS: PE32+ static TLS directory preflight (contiguous/paged, malformed bounds)");
 

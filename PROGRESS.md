@@ -1022,3 +1022,50 @@ name through resolve_export. The entire WinAPI test passes locally with
 No production code, syscall ABI or fixture changed. Optional Unicorn checks
 remain pending. Static TLS execution, UTC clock, broader CRT and target
 acceptance remain open. Target import coverage is unchanged (67/145).
+
+
+## Phase 17 — Patch A: bounded initial-thread static TLS startup
+
+Implemented fixed-base, single-image initial-thread static TLS (template plus
+zero-fill <=4096 bytes, <=64 callbacks). Loader maps three owned pages,
+initializes the TLS index and minimal GS-based TEB/vector, installs an RX
+ring-3 process-attach trampoline, and registers memory regions before
+queuing the thread. Scheduler restores the per-thread GS base and clears
+it for non-TEB threads. Existing syscall and WinAPI export offsets unchanged.
+TLSINIT.EXE (4096 bytes) exercises callback args/order, stack and shadow
+space, template, zero-fill and GS after Sleep. TLSREJ.EXE (1536 bytes) now
+checks oversized TLS rejection. Host parser/loader, VirtualQuery/Protect,
+local atom, realloc, WinAPI (fortified), VFS/disk, VFS seek, 29 Python tests
+and changed freestanding objects pass. Both TLS fixtures regenerate
+identically; full fixture/disk reproducibility repeat timed out. Guest
+acceptance and full UEFI build are pending. No new target import resolves:
+67/145; target metadata parses with opt-in, first unsupported import
+GetSystemTimeAsFileTime. Target never executed; Phase 17 remains open.
+
+
+## Phase 17 — Patch A guest acceptance and Patch B1: bounded QEMU UTC clock
+
+The supplied Ubuntu log shows a clean UEFI boot (zero errors/warnings),
+TLSINIT.EXE reporting `Win64 static TLS initial-thread callbacks passed.`
+and exiting zero after Valve approval. All displayed C++ regression tests
+passed; the reproducibility success line is truncated in the pasted log.
+Repeat TLSINIT and oversized TLSREJ on this build remain to be recorded.
+
+Patch B1 adds a QEMU-only, opt-in UTC calendar read via the MC146818 RTC,
+with stable double snapshots, bounded polling, explicit century/date/mode
+validation and Gregorian FILETIME conversion. Syscall 80 copies eight bytes
+only to a validated current-user range; the Win64 void stub fails closed in
+ring 3 on unavailable clock or invalid pointer. Default freestanding builds
+leave the export unresolved and perform no RTC I/O. QEMU run targets set
+`-rtc base=utc,clock=host`; use a fresh BUILD with QEMU_UTC_RTC=1. No PIT
+uptime-as-calendar fallback. CLOCKTST.EXE (2048 bytes) checks range, granularity,
+clock advance across Sleep, last-error preservation and prints a hex sample.
+
+Host RTC tests, fortified test, enabled/disabled freestanding export checks,
+existing stub-byte comparison, C++ WinAPI/PE/loader/VirtualQuery/Protect/
+realloc/local-atom/VFS/disk regressions, 29 Python inspection tests and
+changed freestanding objects pass. CLOCKTST regenerates identically. Full
+reproducibility repeat timed out; new UEFI build and QEMU clock acceptance
+remain pending. Potential static binding coverage is 68/145 with clock
+opt-in (default 67/145); not application support. Remaining CRT startup,
+thread/exception handling, PEB and target execution remain open.

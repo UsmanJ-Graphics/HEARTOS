@@ -865,3 +865,108 @@ wrong-DLL test copied a 32-character name plus NUL into a 32-byte import
 field; the corrected test passes with fortified libc checks, with Ubuntu
 repeat pending. Optional Unicorn execution remains pending. Target resolver
 matches 67/145 entries (78 unresolved); the target executable was never run.
+
+
+### Phase 17 — fixed-base initial-thread static TLS startup (Patch A)
+
+This supersedes the earlier rejection-only runtime policy. PE64::inspect
+retains its conservative default; the PE launcher explicitly opts in. A
+validated fixed-base image with no relocation directory may initialize up to
+4096 bytes of template plus zero-fill, with alignment no greater than 4096
+and up to 64 file-backed executable callbacks. Unsupported sizes, alignment
+and relocation directories fail closed. The prior malformed-metadata checks
+remain in force. Imports are still preflighted before image mapping.
+
+Three child-owned pages follow the existing stack: RW/NX template, RW/NX
+minimal TEB/vector, and RX startup trampoline. The zeroed allocation supplies
+zero-fill. The writable image index receives uint32_t zero. TEB offsets 0x08
+(StackBase), 0x10 (StackLimit), 0x30 (Self) and 0x58 (ThreadLocalStoragePointer)
+are initialized; vector slot 0 points to the template. Other TEB fields are
+not implemented, including PEB, native last-error and dynamic TLS slots.
+The bounded dynamic TLS API namespace stays independent.
+
+The scheduler stores a fixed user GS base in each TCB before enqueue, clears
+it on TCB reuse, and restores IA32_GS_BASE on every context switch (zero
+when there is no TEB). The single-core kernel does not dereference GS. No
+new syscall or WinAPI export, no change to existing stub offsets, and no
+new guest-controlled privileged pointer. create_user_process validates the
+optional aligned user-writable TEB address; loader regions are copied before
+queuing the thread to avoid a startup/region-registration race. The generated
+trampoline runs only at ring 3, calls callbacks in directory order with
+(RCX=image base, EDX=DLL_PROCESS_ATTACH, R8=NULL), reserves Win64 32-byte
+shadow space and correct call alignment, then restores the original stack
+and tail-jumps to the PE entry. Callback faults remain guest faults. The
+loader's existing ownership model frees the three pages on rollback or reap.
+
+No relocated TLS, arbitrary DLL loading, PEB, additional Windows threads,
+thread/process detach callbacks, unwind handling, guest GS-base mutation
+semantics, or SMP support is claimed. This is not a complete Windows TEB.
+
+TLSINIT.EXE is a new deterministic 4096-byte synthetic guest-only fixture.
+Its two callbacks check attach arguments, ABI alignment, shadow space,
+index, GS TLS vector, template and zero-fill, mutate their private state,
+and verify state again after Sleep(50). Entry verifies both callbacks ran
+in order and prints `Win64 static TLS initial-thread callbacks passed.`
+then exits zero. Repeated launch should begin with fresh state. TLSREJ.EXE
+now has an oversized template+zero-fill (4104 bytes) and must still reject
+with the unsupported-static-TLS diagnostic. The launcher disk includes both.
+Host tests verify actual mapped bytes, permission runs, RX thunk targets,
+pre-enqueue region copying, invalid TEB rejection and rollback. They do not
+execute the guest thunk or WRMSR. PE64, PE loader, WinAPI (including fortified
+libc), VirtualQuery/Protect, user realloc, local atom, disk integration, VFS
+seek, and 29 Python inspection tests pass. Both changed TLS fixtures are
+byte-reproducible; full disk reproducibility repeat was interrupted by the
+execution limit. Changed kernel objects compile with freestanding flags;
+full UEFI link/boot and TLSINIT guest acceptance are pending (no QEMU/NASM
+in the patch-generation environment).
+
+Read-only opt-in parsing of the supplied target accepts 96 template bytes,
+zero zero-fill, three callbacks and 145 imports. The first unresolved
+import is KERNEL32.dll!GetSystemTimeAsFileTime; coverage remains 67/145.
+The target was never executed.
+
+
+### Phase 17 — Patch A guest evidence; Patch B1 opt-in UTC clock
+
+The supplied TLSINIT serial log confirms the positive fixture returned zero
+with no recorded boot warnings/errors. Repeat launch and oversized TLSREJ
+acceptance on the new build are still pending.
+
+`KERNEL32.dll!GetSystemTimeAsFileTime(FILETIME*)` (also the existing bounded
+KERNELBASE alias) is available in freestanding builds only with
+`QEMU_UTC_RTC=1`. This is an explicitly opted-in single-CPU QEMU q35 platform
+contract, **not** general physical RTC support. QEMU run targets specify
+`-rtc base=utc,clock=host`. The kernel reads the emulated calendar per call;
+no PIT uptime conversion or fixed timestamp. RTC CMOS index writes select
+registers with bit 7 zero (the QEMU platform contract leaves NMI unmasked);
+no CMOS data, alarm, mode or read-to-clear status-C accesses are made. The
+RTC must supply a valid 2000–2099 UTC calendar, an explicit century at 0x32,
+running divider and valid battery/status. BCD/binary and 12/24-hour modes
+are supported, SET/frozen or DST-adjusted mode rejected. Two matching
+snapshots outside UIP are required, at most 512 attempts. Time is returned
+in 100 ns units since 1601-01-01 UTC, at one-second source resolution; no
+subsecond precision, leap seconds, timezone inference, physical-machine RTC,
+or independent wall-clock synchronization is claimed. Host-clock jumps can
+also be reflected. Do not enable on physical hardware or a non-UTC VM.
+
+Syscall 80 takes RCX=guest FILETIME pointer, returns 0 / -EFAULT / -ENOSYS,
+validates the full writable eight-byte range and uses checked user-copy.
+On success last-error is unchanged. The void Win64 bridge at 0x246 preserves
+nonvolatile registers, and on failure executes UD2 in the calling guest
+(no fabricated output, no kernel fault, no exact Windows SEH semantics).
+The default kernel leaves this import unresolved and the syscall performs no
+RTC I/O; hosted resolver tests expose the potential opt-in export. The 12-byte
+stub fits a formerly zero region; existing stub bytes and syscall IDs unchanged.
+
+`make BUILD=build-linux-clock test-rtc-utc` exercises conversion, snapshot
+retries, mode/date errors, null/overflow/copy failures and import layout.
+`CLOCKTST.EXE` is a deterministic 2048-byte fixture that checks date range,
+second granularity, advance across Sleep(2100) and unchanged last-error;
+it prints `Win64 UTC FILETIME clock passed. Sample=0x...` with exit zero.
+For real acceptance use a fresh `make BUILD=build-linux-clock QEMU_UTC_RTC=1
+run-uefi`, approve Valve for `hrun clocktst.exe`, and compare the printed
+FILETIME (subtract 116444736000000000 then divide by 10000000 to get Unix
+seconds) with `date -u` on the QEMU host. Host tests cannot establish actual
+RTC hardware behavior. QEMU acceptance is pending. This only addresses one
+of the remaining target imports; CRT startup, PEB, exception and thread
+support remain incomplete. Target never executed.

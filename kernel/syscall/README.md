@@ -330,3 +330,12 @@ read-only FAT32 files through the VFS using an 8.3 alias or validated
 printable-ASCII long name. File creation remains root-only and RAM-backed; the
 kernel does not write to disk. A filesystem-based program loader is not
 implemented yet.
+
+
+**80 — GET_SYSTEM_FILETIME (bounded QEMU UTC RTC):** RCX points to an
+8-byte writable user FILETIME. RAX=0 on success, -14 for invalid output
+range, -38 for unavailable/invalid clock. Checks the complete current-user
+range before reading time and copies through the validated user-copy path.
+Does not change last-error or mutate the RTC. The default kernel performs
+no RTC access; use a fresh QEMU-only `QEMU_UTC_RTC=1` build, with RTC base
+explicitly UTC. See the process README for clock and void-stub limitations.

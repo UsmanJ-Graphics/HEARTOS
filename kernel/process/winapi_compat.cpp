@@ -467,6 +467,10 @@ namespace WinAPI
             offset = GET_COMMAND_LINE_A_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetCommandLineW"))
             offset = GET_COMMAND_LINE_W_OFFSET;
+#if __STDC_HOSTED__ || defined(HEARTOS_QEMU_UTC_RTC)
+        else if (equal_ascii_case_insensitive(import.name, "GetSystemTimeAsFileTime"))
+            offset = GET_SYSTEM_FILETIME_OFFSET;
+#endif
         else if (equal_ascii_case_insensitive(import.name, "GetTickCount64"))
             offset = GET_TICK_COUNT64_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetTickCount"))
@@ -1419,6 +1423,13 @@ namespace WinAPI
         static const uint8_t get_command_line_w[] = {
             0x48, 0x8D, 0x05, 0x59, 0x01, 0, 0, 0xC3
         };
+        // RCX remains the output pointer; all nonvolatile registers untouched.
+        // Void Win32 API: failure faults only the current guest (UD2), never
+        // returns false success or writes a fabricated timestamp.
+        static const uint8_t get_system_filetime[] = {
+            0x6A, 80, 0x58, 0xCD, 0x80, // push 80; pop rax; int 80h
+            0x85, 0xC0, 0x75, 0x01, 0xC3, 0x0F, 0x0B
+        };
         /* GetTickCount64(): convert the existing 100 Hz PIT count to ms.
            This reports monotonic time since boot with 10 ms source resolution. */
         static const uint8_t get_tick_count64[] = {
@@ -2260,7 +2271,9 @@ namespace WinAPI
         static_assert(sizeof(virtual_free) <=
                       GET_PROCESS_HEAP_OFFSET - VIRTUAL_FREE_OFFSET, "stub overlap");
         static_assert(sizeof(get_process_heap) <=
-                      HEAP_ALLOC_OFFSET - GET_PROCESS_HEAP_OFFSET, "stub overlap");
+                      GET_SYSTEM_FILETIME_OFFSET - GET_PROCESS_HEAP_OFFSET, "stub overlap");
+        static_assert(sizeof(get_system_filetime) <=
+                      HEAP_ALLOC_OFFSET - GET_SYSTEM_FILETIME_OFFSET, "stub overlap");
         static_assert(sizeof(heap_alloc) <=
                       HEAP_FREE_OFFSET - HEAP_ALLOC_OFFSET, "stub overlap");
         static_assert(sizeof(heap_free) <=
@@ -2584,6 +2597,8 @@ namespace WinAPI
                   sizeof(virtual_free));
         copy_code(page, GET_PROCESS_HEAP_OFFSET, get_process_heap,
                   sizeof(get_process_heap));
+        copy_code(page, GET_SYSTEM_FILETIME_OFFSET, get_system_filetime,
+                  sizeof(get_system_filetime));
         copy_code(page, HEAP_ALLOC_OFFSET, heap_alloc,
                   sizeof(heap_alloc));
         copy_code(page, HEAP_FREE_OFFSET, heap_free,

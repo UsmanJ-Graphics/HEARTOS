@@ -1453,14 +1453,19 @@ namespace Process
 
     bool create_user_process(Memory::Virtual::AddressSpace* address_space,
                              uint64_t user_entry, uint64_t user_stack_top,
-                             uint64_t* process_id, UserProcessKind kind)
+                             uint64_t* process_id, UserProcessKind kind,
+                             uint64_t user_gs_base,
+                             const WinAPI::TrackedRegion* initial_regions,
+                             size_t initial_region_count)
     {
         if (process_id)
             *process_id = 0;
         if (!process_table_initialized || !address_space ||
             !address_space->root_physical_address || !process_id ||
             user_stack_top == 0 ||
-            !user_process_kind_valid(kind))
+            !user_process_kind_valid(kind) ||
+            initial_region_count > WinAPI::MAX_TRACKED_REGIONS ||
+            (initial_region_count && !initial_regions))
         {
             Log::error("User process creation rejected invalid state or arguments.");
             return false;
@@ -1481,6 +1486,12 @@ namespace Process
             Log::error("User process entry or stack is not mapped with required permissions.");
             return false;
         }
+
+        if (user_gs_base && (kind != UserProcessKind::Application ||
+            (user_gs_base & 0xfff) ||
+            !Memory::Virtual::translate_user_in_address_space(
+                address_space, user_gs_base, &ignored_physical_address, true)))
+            return false;
 
         const uint64_t flags = save_and_disable_interrupts();
         ProcessControlBlock* process = nullptr;
@@ -1511,11 +1522,16 @@ namespace Process
         process->capabilities = user_process_kind_capabilities(kind);
         process->user_entry = user_entry;
         process->user_stack_top = user_stack_top;
+        // Loader-provided kernel metadata is copied before the initial thread
+        // becomes runnable. The loader has validated mapping permissions.
+        for (size_t i = 0; i < initial_region_count; ++i)
+            process->tracked_regions[i] = initial_regions[i];
+        process->tracked_region_count = initial_region_count;
 
         uint64_t thread_id = 0;
         if (!Scheduler::create_kernel_thread_in_address_space(
                 process_trampoline, process, process->id,
-                process->address_space_root, &thread_id, true))
+                process->address_space_root, &thread_id, true, user_gs_base))
         {
             clear_process(process);
             restore_interrupts(flags);

@@ -251,7 +251,7 @@ namespace Scheduler
     }
     bool create_kernel_thread_in_address_space(ThreadEntry, void*,
                                                uint64_t, uint64_t,
-                                               uint64_t* tid, bool)
+                                               uint64_t* tid, bool, uint64_t)
     {
         if (tid) *tid = 1;
         return true;

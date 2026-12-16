@@ -1,6 +1,9 @@
 #include "syscall.hpp"
 
 #include "../interrupts/interrupts.hpp"
+#include "../time/rtc_utc.hpp"
+#include "../memory/critical_section.hpp"
+#include "../drivers/io.hpp"
 #include "../core/logger.hpp"
 #include "../memory/virtual.hpp"
 #include "../memory/physical.hpp"
@@ -369,6 +372,35 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
     const uint64_t saved_rcx = interrupt_frame[-3];
     const uint64_t saved_r9 = interrupt_frame[-9];
     const uint64_t saved_r10 = interrupt_frame[-10];
+
+    if (number == Syscall::GET_SYSTEM_FILETIME)
+    {
+        // Only an explicitly configured QEMU UTC RTC is supported. Never
+        // substitute uptime or invented calendar time, and do not touch CMOS
+        // on a normal (including physical hardware) build.
+        const auto get = [](uint64_t& value) -> bool {
+#if defined(HEARTOS_QEMU_UTC_RTC)
+            Memory::IrqGuard guard;
+            // QEMU-only platform policy: NMI remains unmasked; bit 7 is zero.
+            // Register C (read-to-clear) and all CMOS data writes are avoided.
+            return Clock::read_filetime([](uint8_t reg) -> uint8_t {
+                outb(0x70, reg);
+                return inb(0x71);
+            }, value);
+#else
+            (void)value;
+            return false;
+#endif
+        };
+        if (!Memory::Virtual::user_range_writable(saved_rcx, sizeof(uint64_t)))
+            number = EFAULT_VALUE;
+        else
+            number = static_cast<uint64_t>(Clock::filetime_to_user(saved_rcx, get,
+                [](uint64_t out, const void* value, size_t size) {
+                    return Memory::Virtual::copy_to_user(out,value,size);
+                }));
+        return 0;
+    }
 
     if (number == Syscall::GET_TICKS)
     {

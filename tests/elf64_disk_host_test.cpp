@@ -54,7 +54,7 @@ int main(int argc, char** argv)
 
     char root_names[512]{};
     constexpr char expected_root_names[] =
-        "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0REALLOC.EXE\0ATOMTEST.EXE\0TLSTEST.EXE\0CRITSECT.EXE\0STRTEST.EXE\0DBCSTEST.EXE\0WIDETEST.EXE\0MODULETEST.EXE\0VIRTUALQUERY.EXE\0VPROTECT.EXE\0TERMTEST.EXE\0TLSREJ.EXE\0LOCTEST.EXE\0";
+        "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0REALLOC.EXE\0ATOMTEST.EXE\0TLSTEST.EXE\0CRITSECT.EXE\0STRTEST.EXE\0DBCSTEST.EXE\0WIDETEST.EXE\0MODULETEST.EXE\0VIRTUALQUERY.EXE\0VPROTECT.EXE\0TERMTEST.EXE\0TLSREJ.EXE\0LOCTEST.EXE\0TLSINIT.EXE\0CLOCKTST.EXE\0";
     const int64_t root_bytes = VFS::list_root(root_names, sizeof(root_names));
     if (root_bytes != static_cast<int64_t>(sizeof(expected_root_names) - 1))
     {
@@ -720,7 +720,7 @@ int main(int argc, char** argv)
     if (VFS::load_file("/TLSREJ.EXE", image, sizeof(image), &image_size) !=
             VFS::FileLoadResult::Loaded || image_size != 0x600 ||
         Process::PE64::inspect(image, image_size, &tls_reject_plan,
-                               &tls_reject_error) ||
+                               &tls_reject_error, true) ||
         tls_reject_error != Process::PE64::Error::UnsupportedStaticTls)
     {
         std::cerr << "TLSREJ.EXE was not rejected for unsupported static TLS\n";
@@ -753,6 +753,39 @@ int main(int argc, char** argv)
             return std::cerr << "FAIL: LOCTEST.EXE ordered import\n", 1;
     }
     std::cout << "PASS: LOCTEST.EXE FAT32/VFS, C-locale and _initterm imports\n";
+    image_size = 0;
+    Process::PE64::ImagePlan tls_init_plan{};
+    if (VFS::load_file("/TLSINIT.EXE", image, sizeof(image), &image_size) !=
+            VFS::FileLoadResult::Loaded || image_size != 4096 ||
+        !Process::PE64::inspect(image, image_size, &tls_init_plan, nullptr, true) ||
+        !tls_init_plan.static_tls.present || tls_init_plan.static_tls.callback_count != 2 ||
+        tls_init_plan.static_tls.template_size != 8 || tls_init_plan.static_tls.zero_fill != 8 ||
+        tls_init_plan.import_count != 4)
+        return std::cerr << "FAIL: TLSINIT.EXE static TLS metadata\n", 1;
+    for (size_t i = 0; i < tls_init_plan.import_count; ++i)
+    {
+        const auto& imp = tls_init_plan.imports[i];
+        uint64_t address = 0;
+        if (!Process::WinAPI::resolve_import(tls_init_plan.import_modules[imp.module_index],
+                                             imp, 0x140003000ULL, &address))
+            return std::cerr << "FAIL: TLSINIT.EXE import binding\n", 1;
+    }
+    std::cout << "PASS: TLSINIT.EXE FAT32/VFS load, fixed-base TLS metadata and imports\n";
+    image_size = 0;
+    Process::PE64::ImagePlan clock_plan{};
+    if (VFS::load_file("/CLOCKTST.EXE", image, sizeof(image), &image_size) != VFS::FileLoadResult::Loaded ||
+        image_size > 4096 || !Process::PE64::inspect(image,image_size,&clock_plan) ||
+        clock_plan.import_count != 7 || strcmp(clock_plan.imports[0].name,"GetSystemTimeAsFileTime"))
+        return std::cerr << "FAIL: CLOCKTST.EXE metadata\n",1;
+    for (size_t i=0;i<clock_plan.import_count;++i)
+    {
+        uint64_t address=0;
+        const auto& imp=clock_plan.imports[i];
+        if (!Process::WinAPI::resolve_import(clock_plan.import_modules[imp.module_index],imp,0x140003000ULL,&address))
+            return std::cerr << "FAIL: CLOCKTST.EXE import binding\n",1;
+    }
+    std::cout << "PASS: CLOCKTST.EXE FAT32/VFS and clock imports\n";
+
 
 
     image_size = 0;

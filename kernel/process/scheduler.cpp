@@ -102,6 +102,7 @@ namespace
         thread->id = 0;
         thread->process_id = 0;
         thread->last_error = 0;
+        thread->user_gs_base = 0;
         for (size_t index = 0; index < Scheduler::MAX_THREAD_TLS_SLOTS;
              ++index)
             thread->tls_values[index] = 0;
@@ -317,6 +318,20 @@ namespace
             }
         }
 
+        /* Single-core kernel never dereferences GS. Restore the incoming
+           guest base (zero for contexts without a TEB) before switching stacks. */
+        const uint64_t gs = next->user_gs_base;
+#if !defined(HEARTOS_SCHEDULER_HOST_TEST)
+        // A guest may have changed its GS selector. Clear it before setting
+        // the MSR so IRET cannot invalidate a privileged selector/base.
+        const uint16_t null_selector = 0;
+        __asm__ __volatile__("movw %0, %%gs" : : "r"(null_selector) : "memory");
+        __asm__ __volatile__("wrmsr" : : "c"(0xC0000101u),
+                             "a"(static_cast<uint32_t>(gs)),
+                             "d"(static_cast<uint32_t>(gs >> 32)) : "memory");
+#else
+        (void)gs;
+#endif
         heartos_context_switch(&previous->saved_stack_pointer,
                                next->saved_stack_pointer);
     }
@@ -1484,7 +1499,8 @@ namespace Scheduler
 
     bool create_kernel_thread_in_address_space(
         ThreadEntry entry, void* argument, uint64_t process_id,
-        uint64_t address_space_root, uint64_t* thread_id, bool joinable)
+        uint64_t address_space_root, uint64_t* thread_id, bool joinable,
+        uint64_t user_gs_base)
     {
         if (thread_id)
             *thread_id = 0;
@@ -1545,6 +1561,7 @@ namespace Scheduler
         thread->privilege_stack_size = THREAD_PRIVILEGE_STACK_SIZE;
         initialize_privilege_stack_guard(thread_index);
         thread->address_space_root = address_space_root;
+        thread->user_gs_base = user_gs_base;
         thread->entry = entry;
         thread->argument = argument;
         thread->joinable = joinable;

@@ -27,6 +27,7 @@ namespace WinAPI
     constexpr uint32_t VIRTUAL_ALLOC_OFFSET = 0x1C0;
     constexpr uint32_t VIRTUAL_FREE_OFFSET = 0x200;
     constexpr uint32_t GET_PROCESS_HEAP_OFFSET = 0x240;
+    constexpr uint32_t GET_SYSTEM_FILETIME_OFFSET = 0x246;
     constexpr uint32_t HEAP_ALLOC_OFFSET = 0x260;
     constexpr uint32_t HEAP_FREE_OFFSET = 0x2C0;
     constexpr uint32_t CREATE_FILE_A_OFFSET = 0x300;

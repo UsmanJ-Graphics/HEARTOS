@@ -166,6 +166,8 @@ namespace
     {
         V::AddressSpace space{};
         uint64_t entry = 0;
+        uint64_t gs_base = 0;
+        bool tls_verified = false;
         uint64_t stack_top = 0;
         uint64_t avail_at_launch = 0;
         bool active = false;
@@ -553,7 +555,10 @@ namespace Process
 {
     bool create_user_process(Memory::Virtual::AddressSpace* address_space,
                              uint64_t user_entry, uint64_t user_stack_top,
-                             uint64_t* process_id, UserProcessKind kind)
+                             uint64_t* process_id, UserProcessKind kind,
+                             uint64_t user_gs_base,
+                             const WinAPI::TrackedRegion* initial_regions,
+                             size_t initial_region_count)
     {
         if (g_child.fail_create || !address_space || !process_id ||
             kind != UserProcessKind::Application)
@@ -561,11 +566,14 @@ namespace Process
 
         g_child.space = *address_space;
         g_child.entry = user_entry;
+        g_child.gs_base = user_gs_base;
         g_child.stack_top = user_stack_top;
         g_child.avail_at_launch = avail();
         g_child.active = true;
         *process_id = 42;
-        g_child.tracked_end = user_entry - PAGE;
+        const uint64_t image_base = user_gs_base ?
+            user_stack_top + 40 - (g_child.image_pages + 6) * PAGE : user_entry - PAGE;
+        g_child.tracked_end = image_base;
         g_child.tracked_count = 0;
 
         // Verify transient file buffer pages are freed BEFORE ring-3 spawn.
@@ -574,7 +582,6 @@ namespace Process
               used_by_child <= g_child.max_used_pages);
 
         // Verify bound IAT ExitProcess stub address in the mapped child image.
-        const uint64_t image_base = user_entry - 0x1000ULL;
         const uint64_t stub_base = image_base + g_child.image_pages * 0x1000ULL;
         uint64_t phys_iat = 0;
         bool guards_ok = true;
@@ -612,6 +619,51 @@ namespace Process
             g_child.verified_child = guards_ok && extra_ok &&
                 (bound == stub_base + Process::WinAPI::EXIT_PROCESS_OFFSET);
         }
+        if (user_gs_base)
+        {
+            auto read = [&](uint64_t va, void* dst, size_t len) {
+                uint64_t pa = 0;
+                if (!V::translate_user_in_address_space(&g_child.space, va, &pa, false) ||
+                    (va & (PAGE - 1)) + len > PAGE) return false;
+                std::memcpy(dst, Memory::phys_to_ptr(pa), len);
+                return true;
+            };
+            uint32_t index = 99;
+            uint64_t self = 0, vector = 0, data = 0, top = 0, bottom = 0;
+            uint8_t tls_bytes[16]{};
+            uint8_t startup[80]{};
+            const uint8_t expected[16] = {1,2,3,4,5,6,7,8,0,0,0,0,0,0,0,0};
+            uint64_t callback1 = 0, callback2 = 0, entry = 0;
+            bool ok = user_gs_base == user_stack_top + 40 + PAGE &&
+                user_entry == user_gs_base + PAGE &&
+                read(image_base + 0x20f0, &index, 4) && index == 0 &&
+                read(user_gs_base + 0x30, &self, 8) && self == user_gs_base &&
+                read(user_gs_base + 0x08, &top, 8) && top == user_stack_top + 40 &&
+                read(user_gs_base + 0x10, &bottom, 8) && bottom == top - 4 * PAGE &&
+                read(user_gs_base + 0x58, &vector, 8) && vector == user_gs_base + 0x100 &&
+                read(vector, &data, 8) && data == user_gs_base - PAGE &&
+                read(data, tls_bytes, sizeof(tls_bytes)) &&
+                std::memcmp(tls_bytes, expected, sizeof(expected)) == 0 &&
+                read(user_entry, startup, sizeof(startup));
+            std::memcpy(&callback1, startup + 24, 8);
+            std::memcpy(&callback2, startup + 54, 8);
+            std::memcpy(&entry, startup + 70, 8);
+            g_child.tls_verified = ok && startup[0] == 0x48 && startup[3] == 0x28 &&
+                startup[32] == 0xff && startup[33] == 0xd0 &&
+                startup[62] == 0xff && startup[63] == 0xd0 &&
+                startup[64] == 0x48 && startup[67] == 0x28 &&
+                startup[78] == 0xff && startup[79] == 0xe0 &&
+                callback1 == image_base + 0x1010 && callback2 == image_base + 0x1020 &&
+                entry == image_base + 0x1000;
+            CHECK(g_child.tls_verified);
+        }
+        CHECK(initial_regions && initial_region_count > 0);
+        for (size_t i = 0; i < initial_region_count; ++i)
+        {
+            const auto& r = initial_regions[i];
+            CHECK(WinAPI::track_memory_region(*process_id, r.base, r.allocation_base,
+                                             r.size, r.protect, r.type));
+        }
         return true;
     }
 
@@ -623,9 +675,10 @@ namespace Process
                                  uint64_t allocation_base, uint64_t size,
                                  uint32_t protect, uint32_t type)
         {
-            const uint64_t image_base = g_child.entry - PAGE;
+            const uint64_t image_base = g_child.gs_base ?
+                g_child.stack_top + 40 - (g_child.image_pages + 6) * PAGE : g_child.entry - PAGE;
             const uint64_t image_end = image_base + g_child.image_pages * PAGE;
-            const uint64_t end = g_child.stack_top + 40;
+            const uint64_t end = g_child.stack_top + 40 + (g_child.gs_base ? 3 * PAGE : 0);
             const bool range_ok = g_child.active && process_id == 42 &&
                 allocation_base == image_base && base == g_child.tracked_end &&
                 size != 0 && (base % PAGE) == 0 && (size % PAGE) == 0 &&
@@ -665,7 +718,7 @@ namespace Process
         if (!g_child.active || process_id != 42)
             return false;
         CHECK(g_child.tracked_count > 0);
-        CHECK(g_child.tracked_end == g_child.stack_top + 40);
+        CHECK(g_child.tracked_end == g_child.stack_top + 40 + (g_child.gs_base ? 3 * PAGE : 0));
         if (exit_code)
             *exit_code = 77;
         const bool destroyed = V::destroy_address_space(&g_child.space);
@@ -1073,11 +1126,12 @@ int main()
             g_diag_pe = build_small_pe(0x140000000ULL, false);
             g_diag_pe[tls_entry + 1] = 0x20; // directory RVA 0x2000
             g_diag_pe[tls_entry + 4] = malformed ? 39 : 40;
-            // Valid empty template, no callbacks, writable 32-bit index.
+            // Valid but unsupported oversized zero-fill, no callbacks.
             const uint64_t index_va = 0x140002050ULL;
             std::memset(g_diag_pe.data() + 0x400, 0, 40);
             for (size_t i = 0; i < 8; ++i)
                 g_diag_pe[0x410 + i] = static_cast<uint8_t>(index_va >> (i * 8));
+            g_diag_pe[0x421] = 0x20; // 8192 bytes, beyond one-page subset
             g_last_launch_error.clear();
             g_launch_error_count = 0;
             exit_code = 99;
@@ -1092,6 +1146,40 @@ int main()
             CHECK(avail() == free_diag);
         }
         std::puts("PASS: static TLS launch rejected before process creation; transient pages released");
+
+        // A fixed-base image with two attach callbacks, a real TLS template,
+        // and a writable index. Inspect the actual mapped pages at spawn.
+        g_diag_pe = build_small_pe(0x140000000ULL, false);
+        g_diag_pe[tls_entry] = 0x80;
+        g_diag_pe[tls_entry + 1] = 0x21;
+        g_diag_pe[tls_entry + 4] = 40;
+        const uint64_t base = 0x140000000ULL;
+        const uint64_t directory[] = {base + 0x20d0, base + 0x20d8,
+                                       base + 0x20f0, base + 0x2140};
+        const uint64_t callbacks[] = {base + 0x1010, base + 0x1020, 0};
+        const uint8_t bytes[] = {1,2,3,4,5,6,7,8};
+        // Keep the vector away from the index and template.
+        std::memcpy(g_diag_pe.data() + 0x580, directory, sizeof(directory));
+        g_diag_pe[0x5a0] = 8;
+        std::memcpy(g_diag_pe.data() + 0x4d0, bytes, sizeof(bytes));
+        std::memcpy(g_diag_pe.data() + 0x540, callbacks, sizeof(callbacks));
+        std::memset(g_diag_pe.data() + 0x4f0, 0xff, 4);
+        g_diag_pe[0x210] = 0xc3; g_diag_pe[0x220] = 0xc3;
+        // The original 512-byte raw section covers the directory at 0x2180.
+        for (bool fail_create : {false, true})
+        {
+            g_child = {};
+            g_child.pre_launch_free = free_diag;
+            g_child.image_pages = 3;
+            g_child.min_used_pages = 12;
+            g_child.max_used_pages = 30;
+            g_child.fail_create = fail_create;
+            const bool launched = Process::PE64::launch("/DIAG.EXE", "", &exit_code);
+            CHECK(launched == !fail_create);
+            if (!fail_create) CHECK(g_child.tls_verified && g_child.verified_child && exit_code == 77);
+            CHECK(avail() == free_diag && !g_child.active);
+        }
+        std::puts("PASS: fixed-base static TLS mapped template, TEB/vector, RX callbacks and cleanup");
 
         // Missing named import in supported DLL (after a valid ExitProcess).
         g_child = {};
