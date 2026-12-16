@@ -1034,6 +1034,8 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                     "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0REALLOC.EXE\0ATOMTEST.EXE\0TLSTEST.EXE\0CRITSECT.EXE\0STRTEST.EXE\0DBCSTEST.EXE\0WIDETEST.EXE\0MODULETEST.EXE\0VIRTUALQUERY.EXE\0VPROTECT.EXE\0TERMTEST.EXE\0TLSREJ.EXE\0LOCTEST.EXE\0TLSINIT.EXE\0CLOCKTST.EXE\0";
                                 const char expected_crt_startup_names[] =
                                     "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0REALLOC.EXE\0ATOMTEST.EXE\0TLSTEST.EXE\0CRITSECT.EXE\0STRTEST.EXE\0DBCSTEST.EXE\0WIDETEST.EXE\0MODULETEST.EXE\0VIRTUALQUERY.EXE\0VPROTECT.EXE\0TERMTEST.EXE\0TLSREJ.EXE\0LOCTEST.EXE\0TLSINIT.EXE\0CLOCKTST.EXE\0CRTTEST.EXE\0";
+                                const char expected_crt_console_names[] =
+                                    "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0REALLOC.EXE\0ATOMTEST.EXE\0TLSTEST.EXE\0CRITSECT.EXE\0STRTEST.EXE\0DBCSTEST.EXE\0WIDETEST.EXE\0MODULETEST.EXE\0VIRTUALQUERY.EXE\0VPROTECT.EXE\0TERMTEST.EXE\0TLSREJ.EXE\0LOCTEST.EXE\0TLSINIT.EXE\0CLOCKTST.EXE\0CRTTEST.EXE\0COUTTEST.EXE\0";
                                 const int64_t listed_bytes = VFS::list_root(
                                     listed_names, sizeof(listed_names));
                                 const char* const expected_options[] = {
@@ -1061,7 +1063,8 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                     expected_locale_names,
                                     expected_tls_init_names,
                                     expected_clock_names,
-                                    expected_crt_startup_names
+                                    expected_crt_startup_names,
+                                    expected_crt_console_names
                                 };
                                 const size_t expected_lengths[] = {
                                     sizeof(expected_base_names) - 1,
@@ -1088,7 +1091,8 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                     sizeof(expected_locale_names) - 1,
                                     sizeof(expected_tls_init_names) - 1,
                                     sizeof(expected_clock_names) - 1,
-                                    sizeof(expected_crt_startup_names) - 1
+                                    sizeof(expected_crt_startup_names) - 1,
+                                    sizeof(expected_crt_console_names) - 1
                                 };
                                 const char persisted_config_name[] =
                                     "HSHELL.CFG";

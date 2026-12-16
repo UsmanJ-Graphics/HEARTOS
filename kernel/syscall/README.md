@@ -339,3 +339,15 @@ range before reading time and copies through the validated user-copy path.
 Does not change last-error or mutate the RTC. The default kernel performs
 no RTC access; use a fresh QEMU-only `QEMU_UTC_RTC=1` build, with RTC base
 explicitly UTC. See the process README for clock and void-stub limitations.
+
+**81 — CRT_CONSOLE_WRITE (bounded standard text output):** RCX is descriptor
+(1 or 2), RDX is user buffer, R8 is byte count, R9 is mode (0=explicit count,
+1=NUL-terminated string with count=0). At most 256 source bytes are accepted;
+mode 1 also validates the terminating NUL. The kernel copies all input to a
+bounded stack buffer before output and checks user-range overflow. LF is
+expanded to CRLF on the VGA/serial console. RAX is the number of source
+bytes, or -9 (bad descriptor), -22 (invalid mode/length), -14 (invalid
+buffer). No output on validation failure, no new file capability, no
+cross-process handle or last-error mutation. CRT guest stubs translate
+negative errors into process-private errno/DOS errno. Only the existing
+console is supported; this syscall does not provide file output or stdin.

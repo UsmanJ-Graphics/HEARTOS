@@ -186,6 +186,8 @@ checked only by the boot self-tests (`make run-uefi`).
 - [x] Initial-thread MSVCRT startup argv, private errno/DOS errno, and four CRT data exports (host, native synthetic, loader W^X and disk integration verified)
 - [x] CRTTEST.EXE first QEMU acceptance (supplied log: startup argv/process-local state success, exit zero)
 - [ ] Repeat CRTTEST launch and full B2 fixture reproducibility repeat
+- [x] Bounded MSVCRT unbuffered console output subset (`__iob_func`, `_fileno`, `_write`, `fputc`/`putc`, `fputs`, `fwrite`, `fflush`); host/disk/reproducibility checks and supplied COUTTEST QEMU run pass
+- [ ] Broader CRT streams, formatted output/input, writable files and shutdown remain unsupported
 - [x] Fixed-base initial-thread static TLS allocation, index/vector, minimal TEB, GS context and RX process-attach trampoline (host mapping/metadata/region tests, freestanding compilation and TLSINIT guest exit zero)
 - [x] TLSINIT.EXE initial guest acceptance (supplied serial log, exit zero)
 - [ ] TLSINIT.EXE repeat launch and oversized TLSREJ rejection on Patch A or later

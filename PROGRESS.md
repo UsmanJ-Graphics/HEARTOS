@@ -1099,3 +1099,17 @@ output confirms one `CRTTEST.EXE` run printed
 Repeat-launch acceptance remains pending. Static target inspection with clock enabled matches
 75/145 entries (default 74/145), first unresolved KERNEL32!GetThreadContext
 (with clock enabled). The target was never executed. Phase 17 remains open.
+
+## Phase 17 — Patch C1: bounded CRT console output
+
+Added a bounded MSVCRT console-output subset for private standard-stream
+identity, `_write`, `fputc`/`putc`, `fputs`, `fwrite`, and `fflush`. Writes
+are limited to stdout/stderr, unbuffered text mode, and 256 bytes, with
+whole-buffer validation before output and LF-to-CRLF translation. This does
+not add input, formatted I/O, disk writes, general FILE semantics, or CRT
+shutdown. Host stream/layout tests, WinAPI, PE/loader, disk binding and full
+fixture reproducibility passed; changed syscall, WinAPI and kernel-main
+objects compiled. The supplied QEMU log confirms a clean boot with zero
+errors/warnings, `hrun couttest.exe`, output `CRT output: ABCD!`,
+`Win64 CRT unbuffered console output passed.`, and exit code zero. This
+verifies only COUTTEST's bounded subset; Phase 17 remains open.

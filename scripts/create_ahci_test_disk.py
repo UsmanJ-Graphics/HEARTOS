@@ -98,9 +98,9 @@ def make_long_name_entries(name: str, short_name: bytes):
 
 
 def main() -> None:
-    if len(sys.argv) not in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26):
+    if len(sys.argv) not in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27):
         raise SystemExit(
-            f"usage: {sys.argv[0]} OUTPUT.img [HELLO.ELF [PROBE.ELF [CAPABILITY.ELF [HELLO.EXE [MEMTEST.EXE [BADWRITE.ELF [BADPTR.ELF [LOWBASE.EXE [REALLOC.EXE [ATOMTEST.EXE [TLSTEST.EXE [CRITSECT.EXE [STRTEST.EXE [DBCSTEST.EXE [WIDETEST.EXE [MODULETEST.EXE [VIRTUALQUERY.EXE [VPROTECT.EXE [TERMTEST.EXE [TLSREJ.EXE [LOCTEST.EXE [TLSINIT.EXE [CLOCKTST.EXE [CRTTEST.EXE]]]]]]]]]]]]]]]]]]]]]]]]]]"
+            f"usage: {sys.argv[0]} OUTPUT.img [HELLO.ELF [PROBE.ELF [CAPABILITY.ELF [HELLO.EXE [MEMTEST.EXE [BADWRITE.ELF [BADPTR.ELF [LOWBASE.EXE [REALLOC.EXE [ATOMTEST.EXE [TLSTEST.EXE [CRITSECT.EXE [STRTEST.EXE [DBCSTEST.EXE [WIDETEST.EXE [MODULETEST.EXE [VIRTUALQUERY.EXE [VPROTECT.EXE [TERMTEST.EXE [TLSREJ.EXE [LOCTEST.EXE [TLSINIT.EXE [CLOCKTST.EXE [CRTTEST.EXE [COUTTEST.EXE]]]]]]]]]]]]]]]]]]]]]]]]]]]"
         )
 
     image_path = pathlib.Path(sys.argv[1])
@@ -128,6 +128,9 @@ def main() -> None:
     tls_init_pe = pathlib.Path(sys.argv[23]).read_bytes() if len(sys.argv) >= 24 else None
     clock_pe = pathlib.Path(sys.argv[24]).read_bytes() if len(sys.argv) >= 25 else None
     crt_pe = pathlib.Path(sys.argv[25]).read_bytes() if len(sys.argv) >= 26 else None
+    console_pe = pathlib.Path(sys.argv[26]).read_bytes() if len(sys.argv) >= 27 else None
+    if console_pe is not None and (not console_pe or len(console_pe) > 4096):
+        raise SystemExit("COUTTEST.EXE must fit within the 4096-byte VFS file limit")
     if crt_pe is not None and (not crt_pe or len(crt_pe) > 4096):
         raise SystemExit("CRTTEST.EXE must fit within the 4096-byte VFS file limit")
     if clock_pe is not None and (not clock_pe or len(clock_pe) > 4096):
@@ -270,7 +273,9 @@ def main() -> None:
     clock_cluster_count = ((len(clock_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE if clock_pe is not None else 0)
     crt_first_cluster = clock_first_cluster + clock_cluster_count
     crt_cluster_count = ((len(crt_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE if crt_pe is not None else 0)
-    root_extra_cluster = crt_first_cluster + crt_cluster_count
+    console_first_cluster = crt_first_cluster + crt_cluster_count
+    console_cluster_count = ((len(console_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE if console_pe is not None else 0)
+    root_extra_cluster = console_first_cluster + console_cluster_count
     image_path.parent.mkdir(parents=True, exist_ok=True)
 
     entries = bytearray(ENTRY_COUNT * ENTRY_SIZE)
@@ -342,7 +347,7 @@ def main() -> None:
                      root_extra_cluster
                      if (dbcs_pe is not None or wide_pe is not None or module_pe is not None
                          or virtualquery_pe is not None or vprotect_pe is not None
-                         or terminate_pe is not None or tls_reject_pe is not None or locale_pe is not None or tls_init_pe is not None or clock_pe is not None or crt_pe is not None)
+                         or terminate_pe is not None or tls_reject_pe is not None or locale_pe is not None or tls_init_pe is not None or clock_pe is not None or crt_pe is not None or console_pe is not None)
                      else 0x0FFFFFFF)
     struct.pack_into("<I", fat, 3 * 4, 4)
     struct.pack_into("<I", fat, 4 * 4, 0x0FFFFFFF)
@@ -481,9 +486,14 @@ def main() -> None:
             next_cluster = (crt_first_cluster + index + 1
                             if index + 1 < crt_cluster_count else 0x0FFFFFFF)
             struct.pack_into("<I", fat, (crt_first_cluster + index) * 4, next_cluster)
+    if console_pe is not None:
+        for index in range(console_cluster_count):
+            next_cluster = (console_first_cluster + index + 1
+                            if index + 1 < console_cluster_count else 0x0FFFFFFF)
+            struct.pack_into("<I", fat, (console_first_cluster + index) * 4, next_cluster)
     if (dbcs_pe is not None or wide_pe is not None or module_pe is not None
             or virtualquery_pe is not None or vprotect_pe is not None
-            or terminate_pe is not None or tls_reject_pe is not None or locale_pe is not None or tls_init_pe is not None or clock_pe is not None or crt_pe is not None):
+            or terminate_pe is not None or tls_reject_pe is not None or locale_pe is not None or tls_init_pe is not None or clock_pe is not None or crt_pe is not None or console_pe is not None):
         struct.pack_into("<I", fat, root_extra_cluster * 4, 0x0FFFFFFF)
 
     root_directory = bytearray(SECTOR_SIZE)
@@ -551,7 +561,7 @@ def main() -> None:
     root_extra_directory = None
     if (dbcs_pe is not None or wide_pe is not None or module_pe is not None
             or virtualquery_pe is not None or vprotect_pe is not None
-            or terminate_pe is not None or tls_reject_pe is not None or locale_pe is not None or tls_init_pe is not None or clock_pe is not None or crt_pe is not None):
+            or terminate_pe is not None or tls_reject_pe is not None or locale_pe is not None or tls_init_pe is not None or clock_pe is not None or crt_pe is not None or console_pe is not None):
         root_extra_directory = bytearray(SECTOR_SIZE)
         directory_slot = 0
         if dbcs_pe is not None:
@@ -626,6 +636,11 @@ def main() -> None:
             start = directory_slot * 32
             root_extra_directory[start:start + 32] = make_directory_entry(
                 b"CRTTEST EXE", 0x20, crt_first_cluster, len(crt_pe))
+            directory_slot += 1
+        if console_pe is not None:
+            start = directory_slot * 32
+            root_extra_directory[start:start + 32] = make_directory_entry(
+                b"COUTTESTEXE", 0x20, console_first_cluster, len(console_pe))
             directory_slot += 1
         if directory_slot * 32 > SECTOR_SIZE:
             raise SystemExit("extra root directory entries exceed one cluster")
@@ -774,6 +789,9 @@ def main() -> None:
         if crt_pe is not None:
             image.seek((first_data_lba + crt_first_cluster - 2) * SECTOR_SIZE)
             image.write(crt_pe)
+        if console_pe is not None:
+            image.seek((first_data_lba + console_first_cluster - 2) * SECTOR_SIZE)
+            image.write(console_pe)
         if root_extra_directory is not None:
             image.seek((first_data_lba + root_extra_cluster - 2) *
                        SECTOR_SIZE)
@@ -843,6 +861,8 @@ def main() -> None:
         suffix += " and CLOCKTST.EXE UTC FILETIME fixture"
     if crt_pe is not None:
         suffix += " and CRTTEST.EXE CRT startup fixture"
+    if console_pe is not None:
+        suffix += " and COUTTEST.EXE CRT console fixture"
     print(f"Created {image_path} with FAT32 read/write fixtures{suffix}.")
 
 

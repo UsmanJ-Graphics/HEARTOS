@@ -1029,3 +1029,35 @@ reproducibility repeat remains pending. Target has 75/145
 potential matching imports with clock enabled (74/145 default); this is not
 application execution. CRT I/O, remaining startup and shutdown, PEB, threads,
 SEH/unwind and target acceptance remain incomplete.
+
+### Phase 17 — Patch C1: bounded MSVCRT console output
+
+Only `MSVCRT.dll` exports this initial unbuffered standard-stream subset.
+The process-private three-slot FILE-shaped array is for address identity;
+it is not a complete FILE implementation. Direct field mutation, stream
+locking, buffering and error/EOF flag tracking are unsupported.
+
+- `__iob_func` returns the private three-slot array; `_fileno` recognizes
+  only those exact slots and returns 0, 1 or 2.
+- `_write` accepts stdout (1) and stderr (2), at most 256 bytes, and emits
+  unbuffered text through the existing console. LF becomes CRLF, while the
+  return count is the original source-byte count. No disk writes or binary
+  mode are provided.
+- `fputc`/`putc`, `fputs`, and `fwrite` are bounded to those output streams.
+  `fwrite` rejects multiplication overflow and requests above 256 bytes
+  before output; no partial elements are reported. `fflush` succeeds for
+  stdout/stderr and NULL because the streams are unbuffered; it is not a disk
+  flush.
+- Syscall 81 copies and validates the complete input before emitting any
+  bytes. It rejects invalid/overflowing pointers, lengths and descriptors;
+  success and failure preserve Win32 last-error. The CRT subset updates the
+  process-private errno/DOS-errno pair on failures.
+
+`COUTTEST.EXE` (3072 bytes) verifies the supported calls, bounds, errors,
+and output. `make test-crt-console` covers the host contract and stub layout;
+disk binding and reproducibility tests cover fixture integration. The supplied
+QEMU log confirms `hrun couttest.exe` printed `CRT output: ABCD!` and
+`Win64 CRT unbuffered console output passed.` and exited zero, after a boot
+with zero errors and warnings. This does not implement CRT input, formatted
+I/O, writable files, general FILE semantics, or make the target application
+runnable.

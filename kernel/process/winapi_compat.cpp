@@ -1,4 +1,5 @@
 #include "winapi_compat.hpp"
+#include "crt_console_stubs.hpp"
 
 namespace
 {
@@ -307,7 +308,15 @@ namespace WinAPI
             equal_ascii_case_insensitive(import.name, "_fmode") ||
             equal_ascii_case_insensitive(import.name, "__mb_cur_max") ||
             equal_ascii_case_insensitive(import.name, "_acmdln") ||
-            equal_ascii_case_insensitive(import.name, "__initenv");
+            equal_ascii_case_insensitive(import.name, "__initenv") ||
+            equal_ascii_case_insensitive(import.name, "_write") ||
+            equal_ascii_case_insensitive(import.name, "__iob_func") ||
+            equal_ascii_case_insensitive(import.name, "_fileno") ||
+            equal_ascii_case_insensitive(import.name, "fputc") ||
+            equal_ascii_case_insensitive(import.name, "putc") ||
+            equal_ascii_case_insensitive(import.name, "fputs") ||
+            equal_ascii_case_insensitive(import.name, "fwrite") ||
+            equal_ascii_case_insensitive(import.name, "fflush");
         if (crt_module != crt_export)
         {
             if (error)
@@ -583,6 +592,29 @@ namespace WinAPI
             else if (equal_ascii_case_insensitive(import.name, "_acmdln")) offset = CRT_ACMDLN_OFFSET;
             else if (equal_ascii_case_insensitive(import.name, "__initenv")) offset = CRT_INITENV_OFFSET;
         }
+        else if (equal_ascii_case_insensitive(import.name, "_write") ||
+                 equal_ascii_case_insensitive(import.name, "__iob_func") ||
+                 equal_ascii_case_insensitive(import.name, "_fileno") ||
+                 equal_ascii_case_insensitive(import.name, "fputc") ||
+                 equal_ascii_case_insensitive(import.name, "putc") ||
+                 equal_ascii_case_insensitive(import.name, "fputs") ||
+                 equal_ascii_case_insensitive(import.name, "fwrite") ||
+                 equal_ascii_case_insensitive(import.name, "fflush"))
+        {
+            if (!equal_ascii_case_insensitive(module.name, "MSVCRT.dll"))
+            {
+                if (error) *error = Error::UnsupportedImport;
+                return false;
+            }
+            if (equal_ascii_case_insensitive(import.name, "_write")) offset = CRT_WRITE_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "__iob_func")) offset = CRT_IOB_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "_fileno")) offset = CRT_FILENO_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "fputc") ||
+                     equal_ascii_case_insensitive(import.name, "putc")) offset = CRT_FPUTC_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "fputs")) offset = CRT_FPUTS_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "fwrite")) offset = CRT_FWRITE_OFFSET;
+            else offset = CRT_FFLUSH_OFFSET;
+        }
         else if (equal_ascii_case_insensitive(import.name, "wcslen"))
             offset = CRT_WCSLEN_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetModuleHandleA"))
@@ -736,7 +768,11 @@ namespace WinAPI
             offset == CRT_FMODE_OFFSET ||
             offset == CRT_MB_CUR_MAX_OFFSET ||
             offset == CRT_ACMDLN_OFFSET ||
-            offset == CRT_INITENV_OFFSET;
+            offset == CRT_INITENV_OFFSET ||
+            offset == CRT_WRITE_OFFSET || offset == CRT_IOB_OFFSET ||
+            offset == CRT_FILENO_OFFSET || offset == CRT_FPUTC_OFFSET ||
+            offset == CRT_FPUTS_OFFSET || offset == CRT_FWRITE_OFFSET ||
+            offset == CRT_FFLUSH_OFFSET;
         if (crt_module != crt_export)
         {
             if (error)
@@ -3087,8 +3123,11 @@ namespace WinAPI
             0xef, 0xff, 0xff, 0x41, 0xc7, 0x02, 0x16, 0x00,
             0x00, 0x00, 0xb8, 0xff, 0xff, 0xff, 0xff, 0xc3,
         };
-        static_assert(sizeof(code) <= STUB_PAGE_SIZE, "CRT extension bounds");
+        static_assert(sizeof(code) <= CRT_WRITE_OFFSET - CRT_CODE_OFFSET, "CRT extension bounds");
+        static_assert(CRT_WRITE_OFFSET - CRT_CODE_OFFSET + sizeof(crt_console_stubs) <= STUB_PAGE_SIZE,
+                      "CRT console extension bounds");
         copy_code(page, 0, code, sizeof(code));
+        copy_code(page, CRT_WRITE_OFFSET - CRT_CODE_OFFSET, crt_console_stubs, sizeof(crt_console_stubs));
         return true;
     }
 
@@ -3119,6 +3158,14 @@ namespace WinAPI
         store(12, 1, 4); // fixed C locale
         store(16, guest_base + CRT_CMD, 8);
         store(24, guest_base + CRT_ENV, 8);
+        // Legacy 48-byte FILE slots; only address identity and descriptor are
+        // supported. No buffering or file-backed streams are constructed.
+        for (size_t fd = 0; fd < 3; ++fd)
+        {
+            const size_t slot = CRT_IOB + fd * CRT_FILE_SIZE;
+            store(slot + 24, fd ? 6 : 5, 4); // _IOWRT/_IOREAD | _IONBF
+            store(slot + 28, fd, 4); // _file
+        }
         for (size_t i = 0; i <= length; ++i) page[CRT_CMD+i] = command_line[i];
         size_t input = 0, output = CRT_ARGS, argc = 0;
         // The first token is the executable path; quotes group spaces but

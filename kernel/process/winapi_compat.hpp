@@ -123,6 +123,17 @@ constexpr uint32_t SET_LAST_ERROR_OFFSET = 0x680;
     constexpr uint32_t CRT_ERRNO_OFFSET = CRT_CODE_OFFSET;
     constexpr uint32_t CRT_DOSERRNO_OFFSET = CRT_CODE_OFFSET + 0x10;
     constexpr uint32_t CRT_GETMAINARGS_OFFSET = CRT_CODE_OFFSET + 0x20;
+    constexpr uint32_t CRT_WRITE_OFFSET = CRT_CODE_OFFSET + 0x100;
+    constexpr uint32_t CRT_IOB_OFFSET = CRT_CODE_OFFSET + 0x120;
+    constexpr uint32_t CRT_FILENO_OFFSET = CRT_CODE_OFFSET + 0x140;
+    constexpr uint32_t CRT_FPUTC_OFFSET = CRT_CODE_OFFSET + 0x160;
+    constexpr uint32_t CRT_FPUTS_OFFSET = CRT_CODE_OFFSET + 0x1c0;
+    constexpr uint32_t CRT_FWRITE_OFFSET = CRT_CODE_OFFSET + 0x220;
+    constexpr uint32_t CRT_FFLUSH_OFFSET = CRT_CODE_OFFSET + 0x2a0;
+    constexpr uint32_t CRT_CONSOLE_THUNK = 0x3c0;
+    constexpr uint32_t CRT_IOB = 0xa00;
+    constexpr uint32_t CRT_FILE_SIZE = 48;
+    static_assert(CRT_IOB + 3 * CRT_FILE_SIZE <= STUB_PAGE_SIZE, "CRT stdio bounds");
     constexpr uint32_t CRT_FMODE_OFFSET = CRT_STATE_OFFSET + 8;
     constexpr uint32_t CRT_MB_CUR_MAX_OFFSET = CRT_STATE_OFFSET + 12;
     constexpr uint32_t CRT_ACMDLN_OFFSET = CRT_STATE_OFFSET + 16;
@@ -135,7 +146,7 @@ constexpr uint32_t SET_LAST_ERROR_OFFSET = 0x680;
     constexpr size_t CRT_MAX_ARGS = 161;
     static_assert(CRT_ARGV + (CRT_MAX_ARGS + 1) * 8 <= CRT_ENV, "CRT argv capacity");
     static_assert(CRT_CMD + COMMAND_LINE_MAX_CHARS + 1 <= CRT_ARGS, "CRT command capacity");
-    static_assert(CRT_ARGS + COMMAND_LINE_MAX_CHARS + 1 <= STUB_PAGE_SIZE, "CRT strings capacity");
+    static_assert(CRT_ARGS + COMMAND_LINE_MAX_CHARS + 1 <= CRT_IOB, "CRT strings capacity");
     bool build_crt_state_page(uint8_t* page, size_t page_size,
                               const uint8_t* command_line, size_t command_line_size,
                               uint64_t guest_base);

@@ -21,6 +21,7 @@
 #include "../process/scheduler.hpp"
 #include "../process/process.hpp"
 #include "../process/winapi_compat.hpp"
+#include "../process/crt_console.hpp"
 #include "../process/winapi_codepage.hpp"
 #include "../process/elf_loader.hpp"
 #include "../process/pe_loader.hpp"
@@ -735,6 +736,17 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         while (Interrupts::timer_ticks() - start < argument1)
             __asm__ __volatile__("sti; hlt; cli" ::: "memory");
         number = 0;
+        return 0;
+    }
+
+    if (number == Syscall::CRT_CONSOLE_WRITE)
+    {
+        number = static_cast<uint64_t>(Process::WinAPI::crt_console_write(
+            saved_rcx, argument3, argument5, saved_r9,
+            [](void* dest, uint64_t src, size_t len) {
+                return Memory::Virtual::copy_from_user(dest, src, len);
+            },
+            [](char c) { VGA::putc(c); Serial::putc(c); }));
         return 0;
     }
 
