@@ -23,6 +23,7 @@
 #include "../process/winapi_compat.hpp"
 #include "../process/crt_console.hpp"
 #include "../process/crt_format.hpp"
+#include "../process/crt_input.hpp"
 #include "../process/winapi_codepage.hpp"
 #include "../process/elf_loader.hpp"
 #include "../process/pe_loader.hpp"
@@ -737,6 +738,28 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         while (Interrupts::timer_ticks() - start < argument1)
             __asm__ __volatile__("sti; hlt; cli" ::: "memory");
         number = 0;
+        return 0;
+    }
+
+    if (number == Syscall::CRT_CONSOLE_READ)
+    {
+        number = static_cast<uint64_t>(Process::WinAPI::crt_console_read(
+            saved_rcx, argument3, argument5,
+            [](uint64_t dest, size_t len) {
+                return Memory::Virtual::user_range_writable(dest, len);
+            },
+            [](uint16_t& key, bool wait) {
+                while (!Keyboard::read_key(&key))
+                {
+                    if (!wait) return false;
+                    if (Scheduler::block_current_if(keyboard_queue_empty)) continue;
+                    __asm__ __volatile__("sti; hlt; cli" ::: "memory");
+                }
+                return true;
+            },
+            [](uint64_t dest, const void* src, size_t len) {
+                return Memory::Virtual::copy_to_user(dest, src, len);
+            }));
         return 0;
     }
 

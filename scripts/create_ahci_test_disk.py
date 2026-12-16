@@ -98,9 +98,9 @@ def make_long_name_entries(name: str, short_name: bytes):
 
 
 def main() -> None:
-    if len(sys.argv) not in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27):
+    if len(sys.argv) not in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28):
         raise SystemExit(
-            f"usage: {sys.argv[0]} OUTPUT.img [HELLO.ELF [PROBE.ELF [CAPABILITY.ELF [HELLO.EXE [MEMTEST.EXE [BADWRITE.ELF [BADPTR.ELF [LOWBASE.EXE [REALLOC.EXE [ATOMTEST.EXE [TLSTEST.EXE [CRITSECT.EXE [STRTEST.EXE [DBCSTEST.EXE [WIDETEST.EXE [MODULETEST.EXE [VIRTUALQUERY.EXE [VPROTECT.EXE [TERMTEST.EXE [TLSREJ.EXE [LOCTEST.EXE [TLSINIT.EXE [CLOCKTST.EXE [CRTTEST.EXE [COUTTEST.EXE]]]]]]]]]]]]]]]]]]]]]]]]]]]"
+            f"usage: {sys.argv[0]} OUTPUT.img [HELLO.ELF [PROBE.ELF [CAPABILITY.ELF [HELLO.EXE [MEMTEST.EXE [BADWRITE.ELF [BADPTR.ELF [LOWBASE.EXE [REALLOC.EXE [ATOMTEST.EXE [TLSTEST.EXE [CRITSECT.EXE [STRTEST.EXE [DBCSTEST.EXE [WIDETEST.EXE [MODULETEST.EXE [VIRTUALQUERY.EXE [VPROTECT.EXE [TERMTEST.EXE [TLSREJ.EXE [LOCTEST.EXE [TLSINIT.EXE [CLOCKTST.EXE [CRTTEST.EXE [COUTTEST.EXE [CINTEST.EXE]]]]]]]]]]]]]]]]]]]]]]]]]]]]"
         )
 
     image_path = pathlib.Path(sys.argv[1])
@@ -129,6 +129,9 @@ def main() -> None:
     clock_pe = pathlib.Path(sys.argv[24]).read_bytes() if len(sys.argv) >= 25 else None
     crt_pe = pathlib.Path(sys.argv[25]).read_bytes() if len(sys.argv) >= 26 else None
     console_pe = pathlib.Path(sys.argv[26]).read_bytes() if len(sys.argv) >= 27 else None
+    input_pe = pathlib.Path(sys.argv[27]).read_bytes() if len(sys.argv) >= 28 else None
+    if input_pe is not None and (not input_pe or len(input_pe) > 4096):
+        raise SystemExit("CINTEST.EXE must fit within the 4096-byte VFS file limit")
     if console_pe is not None and (not console_pe or len(console_pe) > 4096):
         raise SystemExit("COUTTEST.EXE must fit within the 4096-byte VFS file limit")
     if crt_pe is not None and (not crt_pe or len(crt_pe) > 4096):
@@ -275,7 +278,9 @@ def main() -> None:
     crt_cluster_count = ((len(crt_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE if crt_pe is not None else 0)
     console_first_cluster = crt_first_cluster + crt_cluster_count
     console_cluster_count = ((len(console_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE if console_pe is not None else 0)
-    root_extra_cluster = console_first_cluster + console_cluster_count
+    input_first_cluster = console_first_cluster + console_cluster_count
+    input_cluster_count = ((len(input_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE if input_pe is not None else 0)
+    root_extra_cluster = input_first_cluster + input_cluster_count
     image_path.parent.mkdir(parents=True, exist_ok=True)
 
     entries = bytearray(ENTRY_COUNT * ENTRY_SIZE)
@@ -494,7 +499,14 @@ def main() -> None:
     if (dbcs_pe is not None or wide_pe is not None or module_pe is not None
             or virtualquery_pe is not None or vprotect_pe is not None
             or terminate_pe is not None or tls_reject_pe is not None or locale_pe is not None or tls_init_pe is not None or clock_pe is not None or crt_pe is not None or console_pe is not None):
-        struct.pack_into("<I", fat, root_extra_cluster * 4, 0x0FFFFFFF)
+        struct.pack_into("<I", fat, root_extra_cluster * 4,
+                         root_extra_cluster + 1 if input_pe is not None else 0x0FFFFFFF)
+    if input_pe is not None:
+        for index in range(input_cluster_count):
+            next_cluster = (input_first_cluster + index + 1
+                            if index + 1 < input_cluster_count else 0x0FFFFFFF)
+            struct.pack_into("<I", fat, (input_first_cluster + index) * 4, next_cluster)
+        struct.pack_into("<I", fat, (root_extra_cluster + 1) * 4, 0x0FFFFFFF)
 
     root_directory = bytearray(SECTOR_SIZE)
     root_directory[0:32] = make_directory_entry(
@@ -562,7 +574,7 @@ def main() -> None:
     if (dbcs_pe is not None or wide_pe is not None or module_pe is not None
             or virtualquery_pe is not None or vprotect_pe is not None
             or terminate_pe is not None or tls_reject_pe is not None or locale_pe is not None or tls_init_pe is not None or clock_pe is not None or crt_pe is not None or console_pe is not None):
-        root_extra_directory = bytearray(SECTOR_SIZE)
+        root_extra_directory = bytearray(SECTOR_SIZE * (2 if input_pe is not None else 1))
         directory_slot = 0
         if dbcs_pe is not None:
             root_extra_directory[directory_slot * 32:(directory_slot + 1) * 32] = make_directory_entry(
@@ -642,8 +654,13 @@ def main() -> None:
             root_extra_directory[start:start + 32] = make_directory_entry(
                 b"COUTTESTEXE", 0x20, console_first_cluster, len(console_pe))
             directory_slot += 1
-        if directory_slot * 32 > SECTOR_SIZE:
-            raise SystemExit("extra root directory entries exceed one cluster")
+        if input_pe is not None:
+            start = directory_slot * 32
+            root_extra_directory[start:start + 32] = make_directory_entry(
+                b"CINTEST EXE", 0x20, input_first_cluster, len(input_pe))
+            directory_slot += 1
+        if directory_slot * 32 > len(root_extra_directory):
+            raise SystemExit("extra root directory entries exceed allocated clusters")
 
     docs_directory = bytearray(SECTOR_SIZE)
     docs_directory[0:32] = make_directory_entry(b".          ", 0x10, 5)
@@ -792,6 +809,9 @@ def main() -> None:
         if console_pe is not None:
             image.seek((first_data_lba + console_first_cluster - 2) * SECTOR_SIZE)
             image.write(console_pe)
+        if input_pe is not None:
+            image.seek((first_data_lba + input_first_cluster - 2) * SECTOR_SIZE)
+            image.write(input_pe)
         if root_extra_directory is not None:
             image.seek((first_data_lba + root_extra_cluster - 2) *
                        SECTOR_SIZE)
@@ -863,6 +883,8 @@ def main() -> None:
         suffix += " and CRTTEST.EXE CRT startup fixture"
     if console_pe is not None:
         suffix += " and COUTTEST.EXE CRT console fixture"
+    if input_pe is not None:
+        suffix += " and CINTEST.EXE CRT raw console input fixture"
     print(f"Created {image_path} with FAT32 read/write fixtures{suffix}.")
 
 
