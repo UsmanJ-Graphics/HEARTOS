@@ -116,6 +116,31 @@ constexpr uint32_t SET_LAST_ERROR_OFFSET = 0x680;
     constexpr uint32_t TLS_GET_VALUE_OFFSET = 0x137;
     constexpr uint32_t TLS_SET_VALUE_OFFSET = 0x141;
 
+    // Separate process-private RW state and RX extension, immediately after
+    // the four stack pages. Old 4 KiB stub and command-line offsets do not move.
+    constexpr uint32_t CRT_STATE_OFFSET = 0x6000;
+    constexpr uint32_t CRT_CODE_OFFSET = 0x7000;
+    constexpr uint32_t CRT_ERRNO_OFFSET = CRT_CODE_OFFSET;
+    constexpr uint32_t CRT_DOSERRNO_OFFSET = CRT_CODE_OFFSET + 0x10;
+    constexpr uint32_t CRT_GETMAINARGS_OFFSET = CRT_CODE_OFFSET + 0x20;
+    constexpr uint32_t CRT_FMODE_OFFSET = CRT_STATE_OFFSET + 8;
+    constexpr uint32_t CRT_MB_CUR_MAX_OFFSET = CRT_STATE_OFFSET + 12;
+    constexpr uint32_t CRT_ACMDLN_OFFSET = CRT_STATE_OFFSET + 16;
+    constexpr uint32_t CRT_INITENV_OFFSET = CRT_STATE_OFFSET + 24;
+    constexpr uint32_t CRT_ARGC = 32;
+    constexpr uint32_t CRT_ARGV = 0x40;
+    constexpr uint32_t CRT_ENV = 0x600;
+    constexpr uint32_t CRT_CMD = 0x640;
+    constexpr uint32_t CRT_ARGS = 0x800;
+    constexpr size_t CRT_MAX_ARGS = 161;
+    static_assert(CRT_ARGV + (CRT_MAX_ARGS + 1) * 8 <= CRT_ENV, "CRT argv capacity");
+    static_assert(CRT_CMD + COMMAND_LINE_MAX_CHARS + 1 <= CRT_ARGS, "CRT command capacity");
+    static_assert(CRT_ARGS + COMMAND_LINE_MAX_CHARS + 1 <= STUB_PAGE_SIZE, "CRT strings capacity");
+    bool build_crt_state_page(uint8_t* page, size_t page_size,
+                              const uint8_t* command_line, size_t command_line_size,
+                              uint64_t guest_base);
+    bool build_crt_code_page(uint8_t* page, size_t page_size);
+
     enum class Error : uint8_t
     {
         None,

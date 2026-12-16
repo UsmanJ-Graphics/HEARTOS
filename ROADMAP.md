@@ -181,7 +181,11 @@ checked only by the boot self-tests (`make run-uefi`).
 - [x] Correct consolidated WinAPI host-test DLL-name buffer overflow (fortified host rerun passes; Ubuntu repeat pending)
 - [ ] Optional Unicorn execution of LOCTEST.EXE
 - [x] Opt-in QEMU q35 UTC RTC and bounded `GetSystemTimeAsFileTime` (host calendar/snapshot/user-copy contract, stub layout, disk integration and freestanding objects verified)
-- [ ] CLOCKTST.EXE QEMU acceptance, host UTC comparison and full fixture reproducibility repeat; physical-hardware UTC clock remains unsupported
+- [x] CLOCKTST.EXE QEMU acceptance and full fixture reproducibility repeat (supplied serial/Ubuntu log; exit zero and UTC sample decoded)
+- [ ] Independent simultaneous host UTC comparison; physical-hardware UTC clock remains unsupported
+- [x] Initial-thread MSVCRT startup argv, private errno/DOS errno, and four CRT data exports (host, native synthetic, loader W^X and disk integration verified)
+- [x] CRTTEST.EXE first QEMU acceptance (supplied log: startup argv/process-local state success, exit zero)
+- [ ] Repeat CRTTEST launch and full B2 fixture reproducibility repeat
 - [x] Fixed-base initial-thread static TLS allocation, index/vector, minimal TEB, GS context and RX process-attach trampoline (host mapping/metadata/region tests, freestanding compilation and TLSINIT guest exit zero)
 - [x] TLSINIT.EXE initial guest acceptance (supplied serial log, exit zero)
 - [ ] TLSINIT.EXE repeat launch and oversized TLSREJ rejection on Patch A or later

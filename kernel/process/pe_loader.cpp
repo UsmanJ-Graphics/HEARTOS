@@ -24,9 +24,10 @@ namespace
         PE_MAX_FILE_SIZE / Memory::Virtual::PAGE_SIZE;
     constexpr size_t PE_MIN_FREE_PAGES_RESERVE = 64;
     constexpr size_t PE_STACK_PAGES = 4;
+    constexpr size_t PE_CRT_PAGES = 2; // state RW, extension RX
     constexpr size_t PE_TLS_PAGES = 3; // template, TEB/vector, startup RX
     constexpr size_t PE_MAX_OWNED_PAGES =
-        PE_MAX_IMAGE_PAGES + 2 + PE_STACK_PAGES + PE_TLS_PAGES;
+        PE_MAX_IMAGE_PAGES + 2 + PE_STACK_PAGES + PE_CRT_PAGES + PE_TLS_PAGES;
     constexpr size_t PE_MAX_BASE_CANDIDATES = 128;
     constexpr uint64_t USER_ADDRESS_LIMIT = 0x0000008000000000ULL;
 
@@ -425,7 +426,7 @@ namespace
             return false;
 
         const uint64_t extra_bytes =
-            (2 + PE_STACK_PAGES + tls_extra_pages()) * Memory::Virtual::PAGE_SIZE;
+            (2 + PE_STACK_PAGES + PE_CRT_PAGES + tls_extra_pages()) * Memory::Virtual::PAGE_SIZE;
         const bool low_window =
             image_base >= Process::PE64::LOW_USER_MIN_ADDRESS &&
             image_base < Process::PE64::LOW_USER_MAX_ADDRESS;
@@ -447,7 +448,7 @@ namespace
         *stack_base = *command_line_page_base + Memory::Virtual::PAGE_SIZE;
         *stack_top = *stack_base + PE_STACK_PAGES *
             Memory::Virtual::PAGE_SIZE;
-        return *stack_top <= range_limit - tls_extra_pages() * Memory::Virtual::PAGE_SIZE;
+        return *stack_top <= range_limit - (PE_CRT_PAGES + tls_extra_pages()) * Memory::Virtual::PAGE_SIZE;
     }
 
     bool layout_is_free(Memory::Virtual::AddressSpace* address_space,
@@ -459,7 +460,7 @@ namespace
         {
             const uint64_t total_span =
                 static_cast<uint64_t>(image_size) +
-                (2 + PE_STACK_PAGES + tls_extra_pages()) * Memory::Virtual::PAGE_SIZE;
+                (2 + PE_STACK_PAGES + PE_CRT_PAGES + tls_extra_pages()) * Memory::Virtual::PAGE_SIZE;
             if (!Memory::Physical::is_low_user_range_safe(image_base,
                                                           total_span))
                 return false;
@@ -481,7 +482,7 @@ namespace
                 address_space, command_line_page_base, &ignored_physical,
                 false))
             return false;
-        for (size_t index = 0; index < PE_STACK_PAGES + tls_extra_pages(); ++index)
+        for (size_t index = 0; index < PE_STACK_PAGES + PE_CRT_PAGES + tls_extra_pages(); ++index)
         {
             if (Memory::Virtual::translate_user_in_address_space(
                     address_space,
@@ -504,7 +505,7 @@ namespace
             return false;
 
         const uint64_t span = static_cast<uint64_t>(plan.image_size) +
-            (2 + PE_STACK_PAGES + tls_extra_pages()) * Memory::Virtual::PAGE_SIZE;
+            (2 + PE_STACK_PAGES + PE_CRT_PAGES + tls_extra_pages()) * Memory::Virtual::PAGE_SIZE;
         const uint64_t candidate_stride = (span + 0xFFFFULL) & ~0xFFFFULL;
         if (candidate_stride < span)
             return false;
@@ -842,6 +843,24 @@ namespace PE64
             release_image(&address_space, owned_count);
             return launch_error("PE launcher could not install KERNEL32 stubs.");
         }
+        // CRT state is always present for MSVCRT data exports and dynamic
+        // procedure lookup, even in an image with no static CRT imports.
+        const uint64_t crt_state = stub_base + WinAPI::CRT_STATE_OFFSET;
+        const uint64_t crt_code = stub_base + WinAPI::CRT_CODE_OFFSET;
+        if (crt_state != stack_top || crt_code != stack_top + Memory::Virtual::PAGE_SIZE ||
+            !map_owned_page(&address_space, &owned_count, crt_state,
+                            Memory::Virtual::USER_PAGE_READ_WRITE) ||
+            !map_owned_page(&address_space, &owned_count, crt_code,
+                            Memory::Virtual::USER_PAGE_READ_EXECUTE) ||
+            !WinAPI::build_crt_state_page(pe_stub_page, sizeof(pe_stub_page),
+                                         pe_command_line_page, sizeof(pe_command_line_page), crt_state) ||
+            !copy_to_child(&address_space, crt_state, pe_stub_page, sizeof(pe_stub_page)) ||
+            !WinAPI::build_crt_code_page(pe_stub_page, sizeof(pe_stub_page)) ||
+            !copy_to_child(&address_space, crt_code, pe_stub_page, sizeof(pe_stub_page)))
+        {
+            release_image(&address_space, owned_count);
+            return launch_error("PE launcher could not initialize CRT startup state.");
+        }
         for (size_t i = 0; i < pe_plan.import_count; ++i)
         {
             const Import& import = pe_plan.imports[i];
@@ -875,7 +894,7 @@ namespace PE64
         if (pe_plan.static_tls.present)
         {
             constexpr uint64_t PAGE = Memory::Virtual::PAGE_SIZE;
-            const uint64_t tls_data = stack_top;
+            const uint64_t tls_data = stack_top + PE_CRT_PAGES * PAGE;
             const uint64_t teb = tls_data + PAGE;
             const uint64_t startup = teb + PAGE;
             if (image_base != pe_plan.preferred_base ||
@@ -995,6 +1014,12 @@ namespace PE64
                             stack_base +
                                 PE_STACK_PAGES * Memory::Virtual::PAGE_SIZE,
                             Process::WinAPI::PAGE_READWRITE,
+                            Process::WinAPI::MEM_PRIVATE) &&
+                    add_run(crt_state, crt_state + Memory::Virtual::PAGE_SIZE,
+                            Process::WinAPI::PAGE_READWRITE,
+                            Process::WinAPI::MEM_PRIVATE) &&
+                    add_run(crt_code, crt_code + Memory::Virtual::PAGE_SIZE,
+                            Process::WinAPI::PAGE_EXECUTE_READ,
                             Process::WinAPI::MEM_PRIVATE);
         }
         if (regions_prepared && user_gs_base)
@@ -1006,9 +1031,9 @@ namespace PE64
                 regions_prepared = false;
             else
             {
-                pending[pending_count++] = {stack_top, image_base, 2 * PAGE,
+                pending[pending_count++] = {stack_top + PE_CRT_PAGES * PAGE, image_base, 2 * PAGE,
                     Process::WinAPI::PAGE_READWRITE, Process::WinAPI::MEM_PRIVATE};
-                pending[pending_count++] = {stack_top + 2 * PAGE, image_base, PAGE,
+                pending[pending_count++] = {stack_top + (PE_CRT_PAGES + 2) * PAGE, image_base, PAGE,
                     Process::WinAPI::PAGE_EXECUTE_READ, Process::WinAPI::MEM_PRIVATE};
             }
         }

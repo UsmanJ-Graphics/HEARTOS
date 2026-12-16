@@ -54,7 +54,7 @@ int main(int argc, char** argv)
 
     char root_names[512]{};
     constexpr char expected_root_names[] =
-        "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0REALLOC.EXE\0ATOMTEST.EXE\0TLSTEST.EXE\0CRITSECT.EXE\0STRTEST.EXE\0DBCSTEST.EXE\0WIDETEST.EXE\0MODULETEST.EXE\0VIRTUALQUERY.EXE\0VPROTECT.EXE\0TERMTEST.EXE\0TLSREJ.EXE\0LOCTEST.EXE\0TLSINIT.EXE\0CLOCKTST.EXE\0";
+        "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0REALLOC.EXE\0ATOMTEST.EXE\0TLSTEST.EXE\0CRITSECT.EXE\0STRTEST.EXE\0DBCSTEST.EXE\0WIDETEST.EXE\0MODULETEST.EXE\0VIRTUALQUERY.EXE\0VPROTECT.EXE\0TERMTEST.EXE\0TLSREJ.EXE\0LOCTEST.EXE\0TLSINIT.EXE\0CLOCKTST.EXE\0CRTTEST.EXE\0";
     const int64_t root_bytes = VFS::list_root(root_names, sizeof(root_names));
     if (root_bytes != static_cast<int64_t>(sizeof(expected_root_names) - 1))
     {
@@ -785,6 +785,26 @@ int main(int argc, char** argv)
             return std::cerr << "FAIL: CLOCKTST.EXE import binding\n",1;
     }
     std::cout << "PASS: CLOCKTST.EXE FAT32/VFS and clock imports\n";
+    image_size = 0;
+    Process::PE64::ImagePlan crt_plan{};
+    if (VFS::load_file("/CRTTEST.EXE", image, sizeof(image), &image_size) != VFS::FileLoadResult::Loaded ||
+        image_size != 3072 || !Process::PE64::inspect(image,image_size,&crt_plan) ||
+        crt_plan.import_count != 15 || crt_plan.import_module_count != 2)
+        return std::cerr << "FAIL: CRTTEST.EXE metadata\n",1;
+    size_t data_exports = 0;
+    for (size_t i=0;i<crt_plan.import_count;++i)
+    {
+        uint64_t address=0;
+        const auto& imp=crt_plan.imports[i];
+        constexpr uint64_t stub=0x140003000ULL;
+        if (!Process::WinAPI::resolve_import(crt_plan.import_modules[imp.module_index],imp,stub,&address))
+            return std::cerr << "FAIL: CRTTEST.EXE import binding\n",1;
+        if (address >= stub + Process::WinAPI::CRT_STATE_OFFSET &&
+            address < stub + Process::WinAPI::CRT_CODE_OFFSET) ++data_exports;
+    }
+    if (data_exports != 4) return std::cerr << "FAIL: CRTTEST.EXE data export bindings\n",1;
+    std::cout << "PASS: CRTTEST.EXE FAT32/VFS and CRT code/data imports\n";
+
 
 
 

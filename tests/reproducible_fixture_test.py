@@ -35,6 +35,7 @@ FIXTURE_SCRIPTS = (
     ("build_crt_locale_pe64.py", "LOCTEST.EXE", ()),
     ("build_static_tls_pe64.py", "TLSINIT.EXE", ()),
     ("build_clock_pe64.py", "CLOCKTST.EXE", ()),
+    ("build_crt_startup_pe64.py", "CRTTEST.EXE", ()),
 )
 
 
@@ -72,6 +73,7 @@ def build_fixture_set(directory):
         "LOCTEST.EXE": directory / "LOCTEST.EXE",
         "TLSINIT.EXE": directory / "TLSINIT.EXE",
         "CLOCKTST.EXE": directory / "CLOCKTST.EXE",
+        "CRTTEST.EXE": directory / "CRTTEST.EXE",
     }
     for script, name, extra_args in FIXTURE_SCRIPTS:
         subprocess.run(
@@ -111,6 +113,7 @@ def build_fixture_set(directory):
             str(outputs["LOCTEST.EXE"]),
             str(outputs["TLSINIT.EXE"]),
             str(outputs["CLOCKTST.EXE"]),
+            str(outputs["CRTTEST.EXE"]),
         ],
         cwd=ROOT,
         check=True,
@@ -427,6 +430,10 @@ def main() -> int:
         clock = first["CLOCKTST.EXE"].read_bytes()
         if not 0 < len(clock) <= 4096 or b"GetSystemTimeAsFileTime\0" not in clock:
             print("FAIL: CLOCKTST.EXE fixture contract")
+            return 1
+        crt = first["CRTTEST.EXE"].read_bytes()
+        if len(crt) != 3072 or b"Win64 CRT startup argv and process-local state passed.\r\n" not in crt:
+            print("FAIL: CRTTEST.EXE fixture contract")
             return 1
         positive_tls = first["TLSINIT.EXE"].read_bytes()
         if (len(positive_tls) != 4096 or

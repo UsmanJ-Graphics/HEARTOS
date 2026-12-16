@@ -300,7 +300,14 @@ namespace WinAPI
             equal_ascii_case_insensitive(import.name, "wcsxfrm") ||
             equal_ascii_case_insensitive(import.name, "towlower") ||
             equal_ascii_case_insensitive(import.name, "towupper") ||
-            equal_ascii_case_insensitive(import.name, "_initterm");
+            equal_ascii_case_insensitive(import.name, "_initterm") ||
+            equal_ascii_case_insensitive(import.name, "_errno") ||
+            equal_ascii_case_insensitive(import.name, "__doserrno") ||
+            equal_ascii_case_insensitive(import.name, "__getmainargs") ||
+            equal_ascii_case_insensitive(import.name, "_fmode") ||
+            equal_ascii_case_insensitive(import.name, "__mb_cur_max") ||
+            equal_ascii_case_insensitive(import.name, "_acmdln") ||
+            equal_ascii_case_insensitive(import.name, "__initenv");
         if (crt_module != crt_export)
         {
             if (error)
@@ -555,6 +562,27 @@ namespace WinAPI
             }
             offset = CRT_INITTERM_OFFSET;
         }
+        else if (equal_ascii_case_insensitive(import.name, "_errno") ||
+                 equal_ascii_case_insensitive(import.name, "__doserrno") ||
+                 equal_ascii_case_insensitive(import.name, "__getmainargs") ||
+                 equal_ascii_case_insensitive(import.name, "_fmode") ||
+                 equal_ascii_case_insensitive(import.name, "__mb_cur_max") ||
+                 equal_ascii_case_insensitive(import.name, "_acmdln") ||
+                 equal_ascii_case_insensitive(import.name, "__initenv"))
+        {
+            if (!equal_ascii_case_insensitive(module.name, "MSVCRT.dll"))
+            {
+                if (error) *error = Error::UnsupportedImport;
+                return false;
+            }
+            if (equal_ascii_case_insensitive(import.name, "_errno")) offset = CRT_ERRNO_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "__doserrno")) offset = CRT_DOSERRNO_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "__getmainargs")) offset = CRT_GETMAINARGS_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "_fmode")) offset = CRT_FMODE_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "__mb_cur_max")) offset = CRT_MB_CUR_MAX_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "_acmdln")) offset = CRT_ACMDLN_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "__initenv")) offset = CRT_INITENV_OFFSET;
+        }
         else if (equal_ascii_case_insensitive(import.name, "wcslen"))
             offset = CRT_WCSLEN_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetModuleHandleA"))
@@ -701,7 +729,14 @@ namespace WinAPI
             offset == CRT_TOWUPPER_OFFSET ||
             offset == CRT_STRXFRM_OFFSET ||
             offset == CRT_WCSXFRM_OFFSET ||
-            offset == CRT_INITTERM_OFFSET;
+            offset == CRT_INITTERM_OFFSET ||
+            offset == CRT_ERRNO_OFFSET ||
+            offset == CRT_DOSERRNO_OFFSET ||
+            offset == CRT_GETMAINARGS_OFFSET ||
+            offset == CRT_FMODE_OFFSET ||
+            offset == CRT_MB_CUR_MAX_OFFSET ||
+            offset == CRT_ACMDLN_OFFSET ||
+            offset == CRT_INITENV_OFFSET;
         if (crt_module != crt_export)
         {
             if (error)
@@ -3020,6 +3055,118 @@ namespace WinAPI
                                     RETURN_TO_EXIT_JMP_OFFSET,
                                 5, EXIT_PROCESS_OFFSET))
             return false;
+        return true;
+    }
+
+    bool build_crt_code_page(uint8_t* page, size_t page_size)
+    {
+        if (!page || page_size < STUB_PAGE_SIZE) return false;
+        for (size_t i = 0; i < STUB_PAGE_SIZE; ++i) page[i] = 0;
+        // All code executes in ring 3. RIP-relative references point exactly
+        // one page backwards to this process's RW state. No kernel user-copy
+        // or syscall is needed; inaccessible non-null outputs fault only the guest.
+        // 0x00: lea rax,[errno]; ret. 0x10: lea rax,[doserrno]; ret.
+        // 0x20: __getmainargs(int*,char***,char***,int,_startupinfo*).
+        // Reject null arguments, wildcard expansion and nonzero newmode;
+        // return -1 and set errno=EINVAL without writing any outputs.
+        // Otherwise publish argc, argv and the empty env vector, return 0.
+        static const uint8_t code[] = {
+            0x48, 0x8d, 0x05, 0xf9, 0xef, 0xff, 0xff, 0xc3,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x48, 0x8d, 0x05, 0xed, 0xef, 0xff, 0xff, 0xc3,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x45, 0x85, 0xc9, 0x75, 0x3f, 0x48, 0x85, 0xc9,
+            0x74, 0x3a, 0x48, 0x85, 0xd2, 0x74, 0x35, 0x4d,
+            0x85, 0xc0, 0x74, 0x30, 0x48, 0x8b, 0x44, 0x24,
+            0x28, 0x48, 0x85, 0xc0, 0x74, 0x26, 0x83, 0x38,
+            0x00, 0x75, 0x21, 0x4c, 0x8d, 0x15, 0xb6, 0xef,
+            0xff, 0xff, 0x41, 0x8b, 0x42, 0x20, 0x89, 0x01,
+            0x49, 0x8d, 0x42, 0x40, 0x48, 0x89, 0x02, 0x49,
+            0x8d, 0x82, 0x00, 0x06, 0x00, 0x00, 0x49, 0x89,
+            0x00, 0x31, 0xc0, 0xc3, 0x4c, 0x8d, 0x15, 0x95,
+            0xef, 0xff, 0xff, 0x41, 0xc7, 0x02, 0x16, 0x00,
+            0x00, 0x00, 0xb8, 0xff, 0xff, 0xff, 0xff, 0xc3,
+        };
+        static_assert(sizeof(code) <= STUB_PAGE_SIZE, "CRT extension bounds");
+        copy_code(page, 0, code, sizeof(code));
+        return true;
+    }
+
+    bool build_crt_state_page(uint8_t* page, size_t page_size,
+                              const uint8_t* command_line, size_t command_line_size,
+                              uint64_t guest_base)
+    {
+        if (!page || page_size < STUB_PAGE_SIZE || !command_line ||
+            (guest_base & (STUB_PAGE_SIZE - 1)) ||
+            guest_base > UINT64_MAX - STUB_PAGE_SIZE)
+            return false;
+        size_t length = 0;
+        while (length < command_line_size && length <= COMMAND_LINE_MAX_CHARS &&
+               command_line[length])
+        {
+            if (command_line[length] < 0x20 || command_line[length] > 0x7e)
+                return false;
+            ++length;
+        }
+        if (!length || length >= command_line_size || length > COMMAND_LINE_MAX_CHARS)
+            return false;
+        for (size_t i = 0; i < STUB_PAGE_SIZE; ++i) page[i] = 0;
+        auto store = [&](size_t off, uint64_t value, size_t width) {
+            for (size_t i = 0; i < width; ++i)
+                page[off+i] = static_cast<uint8_t>(value >> (8*i));
+        };
+        store(8, 0x4000, 4); // _O_TEXT
+        store(12, 1, 4); // fixed C locale
+        store(16, guest_base + CRT_CMD, 8);
+        store(24, guest_base + CRT_ENV, 8);
+        for (size_t i = 0; i <= length; ++i) page[CRT_CMD+i] = command_line[i];
+        size_t input = 0, output = CRT_ARGS, argc = 0;
+        // The first token is the executable path; quotes group spaces but
+        // backslashes are literal. Subsequent tokens follow CRT quote/escape rules.
+        while (input < length)
+        {
+            while (input < length && command_line[input] == ' ') ++input;
+            if (input == length) break;
+            if (argc >= CRT_MAX_ARGS) return false;
+            store(CRT_ARGV + argc * 8, guest_base + output, 8);
+            bool quoted = false;
+            while (input < length)
+            {
+                const uint8_t c = command_line[input];
+                if (c == ' ' && !quoted) break;
+                if (argc == 0)
+                {
+                    ++input;
+                    if (c == '"') quoted = !quoted;
+                    else page[output++] = c;
+                    continue;
+                }
+                size_t slashes = 0;
+                while (input < length && command_line[input] == '\\')
+                { ++input; ++slashes; }
+                if (input < length && command_line[input] == '"')
+                {
+                    for (size_t i = 0; i < slashes / 2; ++i) page[output++] = '\\';
+                    ++input;
+                    if (slashes & 1) page[output++] = '"';
+                    else if (quoted && input < length && command_line[input] == '"')
+                    { page[output++] = '"'; ++input; }
+                    else quoted = !quoted;
+                }
+                else
+                {
+                    for (size_t i = 0; i < slashes; ++i) page[output++] = '\\';
+                    if (input < length && (quoted || command_line[input] != ' '))
+                        page[output++] = command_line[input++];
+                }
+            }
+            page[output++] = 0;
+            ++argc;
+        }
+        // Parsing consumes delimiters or escapes and cannot expand the input.
+        // At most one extra terminator and one pointer per token are needed.
+        if (!argc || output > CRT_ARGS + COMMAND_LINE_MAX_CHARS + 1) return false;
+        store(CRT_ARGC, argc, 4);
         return true;
     }
 

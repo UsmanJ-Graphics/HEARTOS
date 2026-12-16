@@ -619,6 +619,35 @@ namespace Process
             g_child.verified_child = guards_ok && extra_ok &&
                 (bound == stub_base + Process::WinAPI::EXIT_PROCESS_OFFSET);
         }
+        // Verify fresh private CRT state and distinct executable extension.
+        {
+            using namespace Process::WinAPI;
+            const uint64_t crt = stub_base + CRT_STATE_OFFSET;
+            const uint64_t ext = stub_base + CRT_CODE_OFFSET;
+            uint64_t data_pa = 0, code_pa = 0, cmd_pa = 0;
+            V::UserPagePermissions data_perms = 0, code_perms = 0;
+            const bool mapped = V::translate_user_in_address_space(&g_child.space,crt,&data_pa,true) &&
+                V::translate_user_in_address_space(&g_child.space,ext,&code_pa,false) &&
+                V::translate_user_in_address_space(&g_child.space,stub_base+PAGE,&cmd_pa,false) &&
+                V::user_page_permissions_in_address_space(&g_child.space,crt,&data_perms) &&
+                V::user_page_permissions_in_address_space(&g_child.space,ext,&code_perms);
+            CHECK(mapped && data_perms == V::USER_PAGE_READ_WRITE && code_perms == V::USER_PAGE_READ_EXECUTE);
+            if (mapped)
+            {
+                const auto* state = Memory::phys_to_ptr(data_pa);
+                uint64_t raw_cmd=0, env=0, initial_errors=1, env_end=1;
+                uint32_t argc=0, fmode=0, mb=0;
+                std::memcpy(&raw_cmd,state+16,8); std::memcpy(&env,state+24,8);
+                std::memcpy(&argc,state+CRT_ARGC,4); std::memcpy(&fmode,state+8,4);
+                std::memcpy(&mb,state+12,4);
+                std::memcpy(&initial_errors,state,8); std::memcpy(&env_end,state+CRT_ENV,8);
+                CHECK(raw_cmd==crt+CRT_CMD && env==crt+CRT_ENV && env_end==0 && initial_errors==0);
+                CHECK(argc>=1 && argc<=CRT_MAX_ARGS && fmode==0x4000 && mb==1);
+                CHECK(std::strcmp(reinterpret_cast<const char*>(state+CRT_CMD),
+                                  reinterpret_cast<const char*>(Memory::phys_to_ptr(cmd_pa)))==0);
+                CHECK(Memory::phys_to_ptr(code_pa)[0]==0x48 && Memory::phys_to_ptr(code_pa)[7]==0xc3);
+            }
+        }
         if (user_gs_base)
         {
             auto read = [&](uint64_t va, void* dst, size_t len) {
@@ -634,7 +663,7 @@ namespace Process
             uint8_t startup[80]{};
             const uint8_t expected[16] = {1,2,3,4,5,6,7,8,0,0,0,0,0,0,0,0};
             uint64_t callback1 = 0, callback2 = 0, entry = 0;
-            bool ok = user_gs_base == user_stack_top + 40 + PAGE &&
+            bool ok = user_gs_base == user_stack_top + 40 + 3 * PAGE &&
                 user_entry == user_gs_base + PAGE &&
                 read(image_base + 0x20f0, &index, 4) && index == 0 &&
                 read(user_gs_base + 0x30, &self, 8) && self == user_gs_base &&
@@ -678,7 +707,7 @@ namespace Process
             const uint64_t image_base = g_child.gs_base ?
                 g_child.stack_top + 40 - (g_child.image_pages + 6) * PAGE : g_child.entry - PAGE;
             const uint64_t image_end = image_base + g_child.image_pages * PAGE;
-            const uint64_t end = g_child.stack_top + 40 + (g_child.gs_base ? 3 * PAGE : 0);
+            const uint64_t end = g_child.stack_top + 40 + (g_child.gs_base ? 5 * PAGE : 2 * PAGE);
             const bool range_ok = g_child.active && process_id == 42 &&
                 allocation_base == image_base && base == g_child.tracked_end &&
                 size != 0 && (base % PAGE) == 0 && (size % PAGE) == 0 &&
@@ -718,7 +747,7 @@ namespace Process
         if (!g_child.active || process_id != 42)
             return false;
         CHECK(g_child.tracked_count > 0);
-        CHECK(g_child.tracked_end == g_child.stack_top + 40 + (g_child.gs_base ? 3 * PAGE : 0));
+        CHECK(g_child.tracked_end == g_child.stack_top + 40 + (g_child.gs_base ? 5 * PAGE : 2 * PAGE));
         if (exit_code)
             *exit_code = 77;
         const bool destroyed = V::destroy_address_space(&g_child.space);
@@ -1180,6 +1209,24 @@ int main()
             CHECK(avail() == free_diag && !g_child.active);
         }
         std::puts("PASS: fixed-base static TLS mapped template, TEB/vector, RX callbacks and cleanup");
+
+        // Real PE IAT binding for a data export and an extension-page
+        // function; launch twice with fresh state and no leaked pages.
+        for (const auto& name : {"_acmdln", "__getmainargs"})
+        {
+            g_child = {};
+            g_child.pre_launch_free = free_diag;
+            g_child.image_pages = 3;
+            g_child.min_used_pages = 9;
+            g_child.max_used_pages = 22;
+            g_child.extra_iat_rva = 0x2060;
+            g_child.extra_stub_offset = std::strcmp(name,"_acmdln")==0 ?
+                Process::WinAPI::CRT_ACMDLN_OFFSET : Process::WinAPI::CRT_GETMAINARGS_OFFSET;
+            g_diag_pe = build_diag_pe("MSVCRT.dll",name,0,false,true,true);
+            CHECK(Process::PE64::launch("/DIAG.EXE", "alpha \"two words\"", &exit_code));
+            CHECK(exit_code == 77 && g_child.verified_child && avail()==free_diag);
+        }
+        std::puts("PASS: CRT startup private RW/RX pages, code/data IAT bindings and cleanup");
 
         // Missing named import in supported DLL (after a valid ExitProcess).
         g_child = {};

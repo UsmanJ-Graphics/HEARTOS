@@ -1069,3 +1069,33 @@ reproducibility repeat timed out; new UEFI build and QEMU clock acceptance
 remain pending. Potential static binding coverage is 68/145 with clock
 opt-in (default 67/145); not application support. Remaining CRT startup,
 thread/exception handling, PEB and target execution remain open.
+
+## Phase 17 — Patch B1 guest acceptance and Patch B2: bounded CRT startup
+
+The supplied Ubuntu/QEMU log confirms CLOCKTST.EXE exit zero, the exact
+`Win64 UTC FILETIME clock passed. Sample=0x01DD8D14E4E41C80` line (decoded
+2026-12-16 04:21:17 UTC), boot errors/warnings zero, and all listed host
+regressions plus full fixture reproducibility passed. No independent
+simultaneous host UTC reading was supplied; physical RTC remains unsupported.
+
+Patch B2 adds initial-thread MSVCRT `_errno`, `__doserrno`, `__getmainargs`
+and data exports `_acmdln`, `__initenv`, `_fmode`, `__mb_cur_max`. Every PE
+gets a separate private RW state page and RX extension after its original
+stack; the earlier stub, command-line and stack addresses are unchanged,
+static TLS pages move two pages higher. No syscall additions or old stub
+byte changes. The loader parses the bounded ASCII command line into mutable
+argv and a null-terminated empty environment before scheduling. Wildcards
+and nonzero startup newmode fail with -1/EINVAL; no fake environment or file
+I/O support. Storage is for the initial thread only. See process README.
+
+Focused CRT startup host and native synthetic tests, PE64/loader (including
+actual code/data IAT and W^X mapping), WinAPI, RTC, VirtualQuery layout/query,
+VirtualProtect, realloc, local atoms, VFS seek, FAT32/disk integration, 29
+Python inspection tests and three changed freestanding objects pass.
+CRTTEST.EXE is 3072 bytes, independently regenerated identically. Full
+fixture/disk reproducibility repeat timed out locally. The supplied QEMU
+output confirms one `CRTTEST.EXE` run printed
+`Win64 CRT startup argv and process-local state passed.` and exited zero.
+Repeat-launch acceptance remains pending. Static target inspection with clock enabled matches
+75/145 entries (default 74/145), first unresolved KERNEL32!GetThreadContext
+(with clock enabled). The target was never executed. Phase 17 remains open.

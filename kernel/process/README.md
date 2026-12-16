@@ -970,3 +970,62 @@ seconds) with `date -u` on the QEMU host. Host tests cannot establish actual
 RTC hardware behavior. QEMU acceptance is pending. This only addresses one
 of the remaining target imports; CRT startup, PEB, exception and thread
 support remain incomplete. Target never executed.
+
+### Phase 17 — Patch B2: bounded MSVCRT startup state
+
+The supplied CLOCKTST log records exit zero and FILETIME 0x01DD8D14E4E41C80
+(2026-12-16 04:21:17 UTC), zero recorded boot errors/warnings and a full
+fixture reproducibility pass for B1. A simultaneous independent host UTC
+comparison remains pending; no new physical RTC support is claimed.
+
+Only MSVCRT.dll exports the following initial-thread CRT subset (static IAT
+and bounded built-in procedure lookup). Existing 4 KiB shim offsets, the
+immutable command-line page and stack layout are preserved. An extra RW
+state page at stub base + 0x6000 and separate RX extension at +0x7000 are
+loader-owned and tracked before scheduling; TLS pages, if present, follow
+these two pages. They are destroyed with the address space on failure/exit.
+The extension uses only guest instructions and RIP-relative references to
+this process's own state. No kernel dereferencing of CRT pointers, no new
+syscall, no kernel-global guest state. Ordinary invalid non-null guest
+pointers can fault the guest; this is not Windows structured exception
+handling. Success preserves Win32 last-error.
+
+- `int* _errno(void)` and `unsigned long* __doserrno(void)` return distinct
+  writable, zero-initialized 32-bit storage in the initial thread's private
+  runtime page. No automatic errno translation for existing APIs or general
+  Windows thread support. DOS errno is a Win64 32-bit unsigned long.
+- `int __getmainargs(int*, char***, char***, int, _startupinfo*)` publishes
+  argc, argv and the empty environment vector; returns 0 for wildcard=0 and
+  newmode=0. Null parameters, nonzero wildcard or nonzero newmode return -1,
+  set errno=22 and do not write outputs. No wildcard expansion, wide argv,
+  environment mutation, locale change, allocation retry or CRT shutdown.
+  The loader's existing ASCII command line (max 320 bytes) is parsed before
+  entry: executable token uses quote grouping and literal backslashes;
+  subsequent tokens use spaces, quotes, doubled quotes and backslash/quote
+  parity. argv is writable, has at most 161 pointers plus NULL, and keeps
+  empty quoted arguments. No host environment is inherited.
+- `_acmdln` is a writable `char*` variable pointing to a private copy of the
+  full original command line. `__initenv` is a writable `char**` variable
+  initialized to the empty env vector. `_fmode` is a writable 32-bit int
+  initialized to `_O_TEXT` (0x4000); no CRT file APIs are implied.
+  `__mb_cur_max` is a writable 32-bit int initialized to 1 for the C locale.
+  These are data exports: their IAT entries point to RW variables, not code.
+  Runtime mutation is confined to the guest; the kernel does not consult them.
+
+`make BUILD=build-linux-crt-startup test-crt-startup` checks argument rules,
+bounds, data/function binding and extension displacements without executing
+machine code. On Linux x86-64 the optional synthetic native repeat is:
+`g++ -std=c++17 -O2 -Wall -Wextra -D_FORTIFY_SOURCE=2 -DHEARTOS_NATIVE_CRT_TEST -I. tests/crt_startup_host_test.cpp kernel/process/winapi_compat.cpp -o /tmp/crt_startup_native && /tmp/crt_startup_native`.
+The PE loader host test checks private RW/RX pages, IAT data and code binding,
+initial state and rollback; FAT32/VFS binds all 15 CRTTEST imports.
+`CRTTEST.EXE` (3072 bytes) must be launched with exactly the test arguments:
+`hrun crttest.exe alpha "two words" ""`. It checks argc/argv, data exports,
+errno persistence across Sleep, rejected wildcard expansion and unchanged
+last-error, then prints `Win64 CRT startup argv and process-local state passed.`
+and exits zero. The supplied QEMU output confirms one successful CRTTEST run;
+repeat launch for process-initialization evidence remains pending. Re-run
+TLSINIT and TLSREJ because the extra pages move the TLS layout. The full
+reproducibility repeat remains pending. Target has 75/145
+potential matching imports with clock enabled (74/145 default); this is not
+application execution. CRT I/O, remaining startup and shutdown, PEB, threads,
+SEH/unwind and target acceptance remain incomplete.
