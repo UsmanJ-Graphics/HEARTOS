@@ -22,18 +22,37 @@ fopen:
  cmp eax,'r'
  je mode_read
  cmp eax,'w'
+ je mode_write
+ cmp eax,'a'
  jne invalid
+ mov r8d,22 /* WRITE|CREATE|APPEND */
+ jmp mode_tail
+mode_write:
  mov r8d,14 /* WRITE|CREATE|TRUNCATE */
  jmp mode_tail
 mode_read:
  mov r8d,1
 mode_tail:
- cmp byte ptr [rdx+1],0
- je find_slot
- cmp byte ptr [rdx+1],'b'
+ xor r9d,r9d /* seen modifiers */
+mode_next:
+ inc rdx
+ movzx eax,byte ptr [rdx]
+ test eax,eax
+ jz find_slot
+ cmp eax,'b'
+ je mode_binary
+ cmp eax,'+'
  jne invalid
- cmp byte ptr [rdx+2],0
- jne invalid
+ test r9d,2
+ jnz invalid
+ or r9d,2
+ or r8d,3 /* READ|WRITE */
+ jmp mode_next
+mode_binary:
+ test r9d,1
+ jnz invalid
+ or r9d,1
+ jmp mode_next
 find_slot:
  lea r10,[rip+slots]
  mov r11d,8

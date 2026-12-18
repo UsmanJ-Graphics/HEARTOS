@@ -46,6 +46,27 @@ int main()
 
     if (!check(VFS::close(handle) == 0, "close seek.bin"))
         return 1;
-    std::puts("PASS: VFS seek origins, limits, and past-EOF safety");
+    VFS::Handle append = 0, other = 0;
+    if (!check(VFS::open("/seek.bin", VFS::READ | VFS::WRITE | VFS::APPEND,
+                         &append) == 0, "open append update") ||
+        !check(VFS::open("/seek.bin", VFS::WRITE | VFS::APPEND, &other) == 0,
+               "open second append handle"))
+        return 1;
+    okay = VFS::seek_from(append, 0, VFS::SeekOrigin::Current) == 0;
+    okay &= VFS::seek_from(other, 0, VFS::SeekOrigin::Current) == 624;
+    okay &= VFS::write(other, "X", 1) == 1;
+    okay &= VFS::seek_from(append, 2, VFS::SeekOrigin::Begin) == 2;
+    okay &= VFS::write(append, "YZ", 2) == 2;
+    okay &= VFS::seek_from(append, -3, VFS::SeekOrigin::End) == 624;
+    uint8_t tail[3] = {};
+    okay &= VFS::read(append, tail, 3) == 3;
+    okay &= tail[0]=='X' && tail[1]=='Y' && tail[2]=='Z';
+    okay &= VFS::file_size(append) == 627;
+    okay &= VFS::close(append) == 0 && VFS::close(other) == 0;
+    okay &= VFS::open("/seek.bin", VFS::READ | VFS::APPEND, &append) == -22;
+    okay &= VFS::open("/seek.bin", VFS::WRITE | VFS::APPEND | VFS::TRUNCATE, &append) == -22;
+    if (!check(okay, "append after seek, independent handles and flag validation"))
+        return 1;
+    std::puts("PASS: VFS seek, append, limits, and past-EOF safety");
     return 0;
 }

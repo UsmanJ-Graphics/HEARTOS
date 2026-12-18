@@ -8,14 +8,15 @@
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#x); std::exit(1); } } while (0)
 static unsigned char contents[4096];
 static size_t length, position;
-static bool opened, fail_io, fail_close;
+static bool opened, fail_io, fail_close, append_mode;
 extern "C" __attribute__((ms_abi)) int64_t fake_syscall(
     uint64_t a, uint64_t b, uint64_t c, uint64_t n)
 {
     if (n==7) {
         if (std::strcmp(reinterpret_cast<const char*>(a),"/TEST.TXT")) return -2;
         if (opened) return -24;
-        opened=true; position=0;
+        opened=true; append_mode=(b & 16)!=0;
+        position=append_mode && !(b & 1) ? length : 0;
         if (b & 8) length=0;
         return 3;
     }
@@ -37,6 +38,7 @@ extern "C" __attribute__((ms_abi)) int64_t fake_syscall(
         position+=k; return k;
     }
     if (n==9) {
+        if (append_mode) position=length;
         if (c>sizeof(contents)-position) return -22;
         std::memcpy(contents+position,reinterpret_cast<void*>(b),c);
         position+=c; if (position>length) length=position;
@@ -68,7 +70,7 @@ int main(int argc,char** argv)
     auto flush=reinterpret_cast<Flush>(code+0xfc0);
     CHECK(flush(nullptr)==0);
     CHECK(flush(mem+0x100)==-1);
-    CHECK(!open("/TEST.TXT","a"));
+    CHECK(!open("/TEST.TXT","x"));
     CHECK(!open("/MISSING","r"));
     void* stream=open("/TEST.TXT","wb"); CHECK(stream);
     char data[600]; for (size_t i=0;i<sizeof(data);++i) data[i]=char(i);
@@ -145,6 +147,24 @@ int main(int argc,char** argv)
     CHECK(get(stream)==static_cast<unsigned char>(data[0]));
     CHECK(close(stream)==0);
     CHECK(read(output,1,1,stream)==0);
+    CHECK(!open("/TEST.TXT","r++") && !open("/TEST.TXT","wbb") && !open("/TEST.TXT","at"));
+    stream=open("/TEST.TXT","a+b"); CHECK(stream);
+    CHECK(tell(stream)==0);
+    CHECK(seek(stream,0,0)==0 && put('A',stream)=='A');
+    CHECK(tell(stream)==604);
+    CHECK(seek(stream,0,0)==0 && put('B',stream)=='B');
+    CHECK(tell(stream)==605);
+    CHECK(seek(stream,-2,2)==0 && get(stream)=='A' && get(stream)=='B');
+    CHECK(close(stream)==0);
+    stream=open("/TEST.TXT","ab"); CHECK(stream && tell(stream)==605);
+    CHECK(close(stream)==0);
+    stream=open("/TEST.TXT","r+b"); CHECK(stream);
+    CHECK(seek(stream,0,0)==0 && put('R',stream)=='R');
+    rewind_file(stream); CHECK(get(stream)=='R');
+    CHECK(close(stream)==0);
+    stream=open("/TEST.TXT","wb+"); CHECK(stream && tell(stream)==0);
+    CHECK(put('W',stream)=='W'); rewind_file(stream); CHECK(get(stream)=='W');
+    CHECK(close(stream)==0);
     CHECK(munmap(mem,8192)==0);
     std::puts("PASS: Win64 file streams, mode validation, chunking, overflow, EOF and stale slots");
 }

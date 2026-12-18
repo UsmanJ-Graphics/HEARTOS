@@ -11,7 +11,7 @@ namespace
     constexpr int32_t EIO_VALUE = -5;
     constexpr int32_t EFBIG_VALUE = -27;
     constexpr uint32_t VALID_FLAGS = VFS::READ | VFS::WRITE |
-                                     VFS::CREATE | VFS::TRUNCATE;
+                                     VFS::CREATE | VFS::TRUNCATE | VFS::APPEND;
     constexpr unsigned int HANDLE_INDEX_BITS = 8;
     constexpr uint32_t HANDLE_INDEX_MASK = (1u << HANDLE_INDEX_BITS) - 1;
 
@@ -192,7 +192,8 @@ namespace
             next_generation = 2;
         }
         handles[handle_index] = {
-            true, static_cast<uint8_t>(file_index), flags, generation, 0
+            true, static_cast<uint8_t>(file_index), flags, generation,
+            (flags & VFS::APPEND) && !(flags & VFS::READ) ? files[file_index].size : 0
         };
         *handle = encode_handle(handle_index, generation);
         return 0;
@@ -442,7 +443,8 @@ namespace VFS
         size_t path_length = 0;
         if (!handle || !valid_path(path, &path_length) ||
             (flags & ~VALID_FLAGS) || !(flags & (READ | WRITE)) ||
-            ((flags & TRUNCATE) && !(flags & WRITE)))
+            ((flags & (TRUNCATE | APPEND)) && !(flags & WRITE)) ||
+            ((flags & TRUNCATE) && (flags & APPEND)))
             return EINVAL_VALUE;
 
         uint64_t saved_flags = save_and_disable_interrupts();
@@ -771,25 +773,28 @@ namespace VFS
             restore_interrupts(saved_flags);
             return EACCES_VALUE;
         }
+        /* Append under the same lock as the write, even after a seek. */
+        const size_t position = (open_file.flags & APPEND) && length
+            ? file.size : open_file.position;
         /* Check position before subtraction; it may be beyond MAX_FILE_SIZE. */
-        if (open_file.position > MAX_FILE_SIZE ||
-            length > MAX_FILE_SIZE - open_file.position)
+        if (position > MAX_FILE_SIZE ||
+            length > MAX_FILE_SIZE - position)
         {
             restore_interrupts(saved_flags);
             return ENOSPC_VALUE;
         }
         /* Do not expose stale arena bytes in the gap left by a seek. */
-        if (length && open_file.position > file.size)
+        if (length && position > file.size)
         {
-            for (size_t index = file.size; index < open_file.position; ++index)
+            for (size_t index = file.size; index < position; ++index)
                 file.bytes[index] = 0;
-            file.size = open_file.position;
+            file.size = position;
         }
         const uint8_t* input = static_cast<const uint8_t*>(buffer);
         for (size_t index = 0; index < length; ++index)
-            file.bytes[open_file.position + index] = input[index];
-        open_file.position += length;
-        if (open_file.position > file.size)
+            file.bytes[position + index] = input[index];
+        open_file.position = position + length;
+        if (length && open_file.position > file.size)
             file.size = open_file.position;
         restore_interrupts(saved_flags);
         return static_cast<int64_t>(length);

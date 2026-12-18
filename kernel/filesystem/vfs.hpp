@@ -18,7 +18,8 @@ namespace VFS
         READ = 1u << 0,
         WRITE = 1u << 1,
         CREATE = 1u << 2,
-        TRUNCATE = 1u << 3
+        TRUNCATE = 1u << 3,
+        APPEND = 1u << 4
     };
 
     enum class ReadOnlyLoadResult : uint8_t
