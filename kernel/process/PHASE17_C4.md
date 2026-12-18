@@ -8,7 +8,7 @@ elements. Existing stdout/stderr fwrite behavior is retained.
 
 Files created with w live in the RAM VFS. The mounted FAT32 volume remains
 read-only. Existing disk files cannot be overwritten through these streams.
-Append, update, text conversion, file-backed fflush, fseek, fgetc, and
+Append, update, text conversion, file-backed fflush, fgetc, and
 concurrent stream synchronization are outside this increment. FILE pointers
 are private implementation details. Closing a stream releases its VFS
 descriptor. Process teardown closes remaining descriptors.

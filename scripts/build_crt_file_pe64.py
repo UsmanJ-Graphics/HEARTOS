@@ -43,7 +43,7 @@ def build(path):
     iats = {}
     for i,(dll,names) in enumerate((
         ('KERNEL32.dll',('ExitProcess','SetLastError','GetLastError')),
-        ('MSVCRT.dll',('fopen','fclose','fread','fwrite','printf')),
+        ('MSVCRT.dll',('fopen','fclose','fread','fwrite','printf','fseek','ftell','rewind','feof','ferror','clearerr')),
     )):
         mod=alloc(dll.encode()+b'\0')
         ilt=alloc(bytes((len(names)+1)*8),8)
@@ -77,7 +77,21 @@ def build(path):
         emit(b'\x4c\x89\xe1'); call('fclose'); emit(b'\x85\xc0'); branch()
     emit(b'\x48\x83\xec\x38')
     opened(wm); io('fwrite',payload); close()
-    opened(rm); io('fread',output); close()
+    opened(rm); io('fread',output)
+    # Reading past EOF sets the indicator; seeking clears it.
+    rel(b'\x48\x8d\x0d',output) # scratch buffer
+    imm(b'\xba',1); imm(b'\x41\xb8',1); emit(b'\x4d\x89\xe1'); call('fread')
+    emit(b'\x85\xc0'); branch()
+    emit(b'\x4c\x89\xe1'); call('feof'); emit(b'\x85\xc0'); branch(0x84)
+    emit(b'\x4c\x89\xe1'); imm(b'\xba',-4); imm(b'\x41\xb8',2); call('fseek')
+    emit(b'\x85\xc0'); branch()
+    emit(b'\x4c\x89\xe1'); call('ftell'); imm(b'\x3d',10); branch()
+    emit(b'\x4c\x89\xe1'); call('feof'); emit(b'\x85\xc0'); branch()
+    emit(b'\x4c\x89\xe1'); call('rewind')
+    emit(b'\x4c\x89\xe1'); call('ftell'); emit(b'\x85\xc0'); branch()
+    emit(b'\x4c\x89\xe1'); call('ferror'); emit(b'\x85\xc0'); branch()
+    emit(b'\x4c\x89\xe1'); call('clearerr')
+    close()
     rel(b'\x48\x8d\x0d',payload); rel(b'\x48\x8d\x15',output)
     imm(b'\x41\xb8',14)
     loop=len(code)

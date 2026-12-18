@@ -8,7 +8,7 @@
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#x); std::exit(1); } } while (0)
 static unsigned char contents[4096];
 static size_t length, position;
-static bool opened;
+static bool opened, fail_io;
 extern "C" __attribute__((ms_abi)) int64_t fake_syscall(
     uint64_t a, uint64_t b, uint64_t c, uint64_t n)
 {
@@ -20,10 +20,19 @@ extern "C" __attribute__((ms_abi)) int64_t fake_syscall(
         return 3;
     }
     if (!opened || a!=3) return -9;
+    if (n==40) {
+        if (c>2) return -22;
+        int64_t base=c==0?0:c==1?static_cast<int64_t>(position):static_cast<int64_t>(length);
+        int64_t target=base+static_cast<int64_t>(b);
+        if (target<0 || target>4096) return -22;
+        position=static_cast<size_t>(target); return target;
+    }
     if (n==11) { opened=false; return 0; }
     if (c>256) return -22;
+    if (fail_io && (n==8 || n==9)) return -14;
     if (n==8) {
-        size_t k=c<length-position?c:length-position;
+        size_t available=position<length?length-position:0;
+        size_t k=c<available?c:available;
         std::memcpy(reinterpret_cast<void*>(b),contents+position,k);
         position+=k; return k;
     }
@@ -45,7 +54,7 @@ int main(int argc,char** argv)
     FILE* f=std::fopen(argv[1],"rb"); CHECK(f);
     CHECK(Process::WinAPI::build_crt_code_page(code,4096));
     CHECK(std::fseek(f,0x800,SEEK_SET)==0);
-    CHECK(std::fread(code+0x800,1,0x352,f)==0x352); std::fclose(f);
+    CHECK(std::fread(code+0x800,1,0x800,f)>0x500); std::fclose(f);
     auto hook=&fake_syscall;
     std::memcpy(mem+0xe00,&hook,sizeof(hook));
     using Open=void* (__attribute__((ms_abi)) *)(const char*,const char*);
@@ -67,7 +76,29 @@ int main(int argc,char** argv)
     char output[602]{};
     CHECK(read(output,7,86,stream)==85);
     CHECK(!std::memcmp(output,data,600));
-    CHECK(read(output,1,1,stream)==0);
+    using Seek=int (__attribute__((ms_abi)) *)(void*,int32_t,int);
+    using Tell=int32_t (__attribute__((ms_abi)) *)(void*);
+    using Status=int (__attribute__((ms_abi)) *)(void*);
+    using Clear=void (__attribute__((ms_abi)) *)(void*);
+    auto seek=reinterpret_cast<Seek>(code+0xb60);
+    auto tell=reinterpret_cast<Tell>(code+0xbe0);
+    auto rewind_file=reinterpret_cast<Clear>(code+0xc40);
+    auto eof=reinterpret_cast<Status>(code+0xc80);
+    auto error=reinterpret_cast<Status>(code+0xca0);
+    auto clear=reinterpret_cast<Clear>(code+0xcc0);
+    CHECK(read(output,1,1,stream)==0 && eof(stream) && !error(stream));
+    CHECK(tell(stream)==600);
+    CHECK(seek(stream,-4,2)==0 && !eof(stream) && tell(stream)==596);
+    CHECK(read(output,1,4,stream)==4 && !std::memcmp(output,data+596,4));
+    CHECK(seek(stream,-1,0)==-1);
+    rewind_file(stream); CHECK(tell(stream)==0 && !eof(stream) && !error(stream));
+    CHECK(seek(stream,12,0)==0 && tell(stream)==12);
+    CHECK(seek(stream,3,1)==0 && tell(stream)==15);
+    CHECK(seek(stream,0,99)==-1);
+    fail_io=true;
+    CHECK(read(output,1,1,stream)==0 && error(stream));
+    fail_io=false;
+    clear(stream); CHECK(!eof(stream) && !error(stream));
     CHECK(close(stream)==0);
     CHECK(read(output,1,1,stream)==0);
     CHECK(munmap(mem,8192)==0);

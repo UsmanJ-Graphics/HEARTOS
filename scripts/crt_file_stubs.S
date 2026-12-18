@@ -121,11 +121,12 @@ transfer:
  jz zero
  test r8,r8
  jz zero
- sub rsp,0x58
+ sub rsp,0x68
  mov [rsp+0x20],rcx /* buffer */
  mov [rsp+0x28],rdx /* element size */
  mov [rsp+0x30],r8  /* count */
  mov [rsp+0x38],r10 /* direction */
+ mov [rsp+0x58],r9 /* FILE* */
  mov rcx,r9
  call lookup
  test eax,eax
@@ -159,17 +160,25 @@ perform:
  call syscall
  test rax,rax
  js transfer_error
- jz transfer_done
+ jz transfer_end
  add [rsp+0x50],rax
  jmp transfer_loop
+transfer_end:
+ cmp qword ptr [rsp+0x38],0
+ jne transfer_done
+ mov r10,[rsp+0x58]
+ or dword ptr [r10+24],0x10 /* _IOEOF */
+ jmp transfer_done
 transfer_invalid:
  mov eax,-22
 transfer_error:
+ mov r10,[rsp+0x58]
+ or dword ptr [r10+24],0x20 /* _IOERR */
  call fail
  jmp transfer_done
 transfer_bad:
  call fail
- add rsp,0x58
+ add rsp,0x68
 zero:
  xor eax,eax
  ret
@@ -177,7 +186,7 @@ transfer_done:
  mov rax,[rsp+0x50]
  xor edx,edx
  div qword ptr [rsp+0x28]
- add rsp,0x58
+ add rsp,0x68
  ret
 .org 0xae0
 lookup:
@@ -217,3 +226,112 @@ syscall:
  pop rdi
  ret
 .endif
+
+/* File positioning and status. Offsets are relative to the CRT code page. */
+.org 0xb60
+fseek:
+ sub rsp,0x38
+ mov [rsp+0x20],rcx
+ mov [rsp+0x28],edx
+ mov [rsp+0x30],r8d
+ call lookup
+ test eax,eax
+ js seek_fail
+ mov ecx,eax
+ movsxd rdx,dword ptr [rsp+0x28]
+ mov r8d,[rsp+0x30]
+ mov eax,40
+ call syscall
+ test rax,rax
+ js seek_fail
+ mov r10,[rsp+0x20]
+ and dword ptr [r10+24],-17 /* clear EOF on successful seek */
+ xor eax,eax
+ add rsp,0x38
+ ret
+seek_fail:
+ call fail
+ mov eax,-1
+ add rsp,0x38
+ ret
+.org 0xbe0
+ftell:
+ sub rsp,0x28
+ call lookup
+ test eax,eax
+ js tell_fail
+ mov ecx,eax
+ xor edx,edx
+ mov r8d,1
+ mov eax,40
+ call syscall
+ test rax,rax
+ js tell_fail
+ cmp rax,0x7fffffff
+ ja tell_overflow
+ add rsp,0x28
+ ret
+tell_overflow:
+ mov eax,-22
+tell_fail:
+ call fail
+ mov eax,-1
+ add rsp,0x28
+ ret
+.org 0xc40
+rewind:
+ sub rsp,0x28
+ mov [rsp+0x20],rcx
+ xor edx,edx
+ xor r8d,r8d
+ call fseek
+ mov rcx,[rsp+0x20]
+ call clearerr
+ add rsp,0x28
+ ret
+.org 0xc80
+feof:
+ call status_slot
+ test rax,rax
+ jz status_zero
+ mov eax,[rax+24]
+ and eax,0x10
+ ret
+.org 0xca0
+ferror:
+ call status_slot
+ test rax,rax
+ jz status_zero
+ mov eax,[rax+24]
+ and eax,0x20
+ ret
+.org 0xcc0
+clearerr:
+ call status_slot
+ test rax,rax
+ jz status_zero
+ and dword ptr [rax+24],-49
+status_zero:
+ xor eax,eax
+ ret
+.org 0xd00
+status_slot:
+ /* Accept standard FILE identities and live file slots. */
+ lea rax,[rip+state+0xa00]
+ cmp rcx,rax
+ je status_ret
+ add rax,48
+ cmp rcx,rax
+ je status_ret
+ add rax,48
+ cmp rcx,rax
+ je status_ret
+ call lookup
+ test eax,eax
+ js status_missing
+ mov rax,rcx
+ ret
+status_missing:
+ xor eax,eax
+status_ret:
+ ret

@@ -642,6 +642,25 @@ namespace WinAPI
             else if (equal_ascii_case_insensitive(import.name, "vfprintf")) offset = CRT_VFPRINTF_OFFSET;
             else offset = CRT_SPRINTF_OFFSET;
         }
+        else if (equal_ascii_case_insensitive(import.name, "fseek") ||
+                 equal_ascii_case_insensitive(import.name, "ftell") ||
+                 equal_ascii_case_insensitive(import.name, "rewind") ||
+                 equal_ascii_case_insensitive(import.name, "feof") ||
+                 equal_ascii_case_insensitive(import.name, "ferror") ||
+                 equal_ascii_case_insensitive(import.name, "clearerr"))
+        {
+            if (!equal_ascii_case_insensitive(module.name, "MSVCRT.dll"))
+            {
+                if (error) *error = Error::UnsupportedImport;
+                return false;
+            }
+            if (equal_ascii_case_insensitive(import.name, "fseek")) offset = CRT_FSEEK_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "ftell")) offset = CRT_FTELL_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "rewind")) offset = CRT_REWIND_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "feof")) offset = CRT_FEOF_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "ferror")) offset = CRT_FERROR_OFFSET;
+            else offset = CRT_CLEARERR_OFFSET;
+        }
         else if (equal_ascii_case_insensitive(import.name, "fopen") ||
                  equal_ascii_case_insensitive(import.name, "fclose") ||
                  equal_ascii_case_insensitive(import.name, "fread"))
@@ -829,6 +848,8 @@ namespace WinAPI
             offset == CRT_FPUTS_OFFSET || offset == CRT_FWRITE_OFFSET ||
             offset == CRT_FFLUSH_OFFSET || offset == CRT_PRINTF_OFFSET ||
             offset == CRT_FPRINTF_OFFSET || offset == CRT_VFPRINTF_OFFSET || offset == CRT_SPRINTF_OFFSET ||
+            offset == CRT_FSEEK_OFFSET || offset == CRT_FTELL_OFFSET || offset == CRT_REWIND_OFFSET ||
+            offset == CRT_FEOF_OFFSET || offset == CRT_FERROR_OFFSET || offset == CRT_CLEARERR_OFFSET ||
             offset == CRT_FOPEN_OFFSET || offset == CRT_FCLOSE_OFFSET || offset == CRT_FREAD_OFFSET || offset == CRT_FILE_FWRITE_OFFSET ||
             offset == CRT_READ_OFFSET || offset == CRT_GETC_OFFSET || offset == CRT_UNGETC_OFFSET || offset == CRT_FGETS_OFFSET;
         if (crt_module != crt_export)
