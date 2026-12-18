@@ -98,7 +98,7 @@ def make_long_name_entries(name: str, short_name: bytes):
 
 
 def main() -> None:
-    if len(sys.argv) not in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29):
+    if len(sys.argv) not in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30):
         raise SystemExit(
             f"usage: {sys.argv[0]} OUTPUT.img [HELLO.ELF [PROBE.ELF [CAPABILITY.ELF [HELLO.EXE [MEMTEST.EXE [BADWRITE.ELF [BADPTR.ELF [LOWBASE.EXE [REALLOC.EXE [ATOMTEST.EXE [TLSTEST.EXE [CRITSECT.EXE [STRTEST.EXE [DBCSTEST.EXE [WIDETEST.EXE [MODULETEST.EXE [VIRTUALQUERY.EXE [VPROTECT.EXE [TERMTEST.EXE [TLSREJ.EXE [LOCTEST.EXE [TLSINIT.EXE [CLOCKTST.EXE [CRTTEST.EXE [COUTTEST.EXE [CINTEST.EXE [LINETEST.EXE]]]]]]]]]]]]]]]]]]]]]]]]]]]]]"
         )
@@ -135,6 +135,9 @@ def main() -> None:
     line_pe = pathlib.Path(sys.argv[28]).read_bytes() if len(sys.argv) >= 29 else None
     if line_pe is not None and (not line_pe or len(line_pe) > 4096):
         raise SystemExit("LINETEST.EXE must fit within the 4096-byte VFS file limit")
+    file_pe = pathlib.Path(sys.argv[29]).read_bytes() if len(sys.argv) >= 30 else None
+    if file_pe is not None and (not file_pe or len(file_pe) > 4096):
+        raise SystemExit("FILETEST.EXE must fit within the 4096-byte VFS file limit")
     if console_pe is not None and (not console_pe or len(console_pe) > 4096):
         raise SystemExit("COUTTEST.EXE must fit within the 4096-byte VFS file limit")
     if crt_pe is not None and (not crt_pe or len(crt_pe) > 4096):
@@ -285,7 +288,9 @@ def main() -> None:
     input_cluster_count = ((len(input_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE if input_pe is not None else 0)
     line_first_cluster = input_first_cluster + input_cluster_count
     line_cluster_count = ((len(line_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE if line_pe is not None else 0)
-    root_extra_cluster = line_first_cluster + line_cluster_count
+    file_first_cluster = line_first_cluster + line_cluster_count
+    file_cluster_count = (len(file_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE if file_pe is not None else 0
+    root_extra_cluster = file_first_cluster + file_cluster_count
     image_path.parent.mkdir(parents=True, exist_ok=True)
 
     entries = bytearray(ENTRY_COUNT * ENTRY_SIZE)
@@ -513,6 +518,10 @@ def main() -> None:
             struct.pack_into("<I", fat, (input_first_cluster + index) * 4, next_cluster)
         struct.pack_into("<I", fat, (root_extra_cluster + 1) * 4, 0x0FFFFFFF)
 
+    if file_pe is not None:
+        for index in range(file_cluster_count):
+            nxt = file_first_cluster + index + 1 if index + 1 < file_cluster_count else 0x0FFFFFFF
+            struct.pack_into("<I", fat, (file_first_cluster + index) * 4, nxt)
     if line_pe is not None:
         for index in range(line_cluster_count):
             next_cluster = (line_first_cluster + index + 1
@@ -675,6 +684,11 @@ def main() -> None:
             root_extra_directory[start:start + 32] = make_directory_entry(
                 b"LINETESTEXE", 0x20, line_first_cluster, len(line_pe))
             directory_slot += 1
+        if file_pe is not None:
+            start = directory_slot * 32
+            root_extra_directory[start:start + 32] = make_directory_entry(
+                b"FILETESTEXE", 0x20, file_first_cluster, len(file_pe))
+            directory_slot += 1
         if directory_slot * 32 > len(root_extra_directory):
             raise SystemExit("extra root directory entries exceed allocated clusters")
 
@@ -828,6 +842,9 @@ def main() -> None:
         if input_pe is not None:
             image.seek((first_data_lba + input_first_cluster - 2) * SECTOR_SIZE)
             image.write(input_pe)
+        if file_pe is not None:
+            image.seek((first_data_lba + file_first_cluster - 2) * SECTOR_SIZE)
+            image.write(file_pe)
         if line_pe is not None:
             image.seek((first_data_lba + line_first_cluster - 2) * SECTOR_SIZE)
             image.write(line_pe)

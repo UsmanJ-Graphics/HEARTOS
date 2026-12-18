@@ -54,7 +54,7 @@ int main(int argc, char** argv)
 
     char root_names[512]{};
     constexpr char expected_root_names[] =
-        "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0REALLOC.EXE\0ATOMTEST.EXE\0TLSTEST.EXE\0CRITSECT.EXE\0STRTEST.EXE\0DBCSTEST.EXE\0WIDETEST.EXE\0MODULETEST.EXE\0VIRTUALQUERY.EXE\0VPROTECT.EXE\0TERMTEST.EXE\0TLSREJ.EXE\0LOCTEST.EXE\0TLSINIT.EXE\0CLOCKTST.EXE\0CRTTEST.EXE\0COUTTEST.EXE\0CINTEST.EXE\0LINETEST.EXE\0";
+        "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0REALLOC.EXE\0ATOMTEST.EXE\0TLSTEST.EXE\0CRITSECT.EXE\0STRTEST.EXE\0DBCSTEST.EXE\0WIDETEST.EXE\0MODULETEST.EXE\0VIRTUALQUERY.EXE\0VPROTECT.EXE\0TERMTEST.EXE\0TLSREJ.EXE\0LOCTEST.EXE\0TLSINIT.EXE\0CLOCKTST.EXE\0CRTTEST.EXE\0COUTTEST.EXE\0CINTEST.EXE\0LINETEST.EXE\0FILETEST.EXE\0";
     const int64_t root_bytes = VFS::list_root(root_names, sizeof(root_names));
     if (root_bytes != static_cast<int64_t>(sizeof(expected_root_names) - 1))
     {
@@ -846,6 +846,20 @@ int main(int argc, char** argv)
             return std::cerr << "FAIL: LINETEST.EXE import binding\n",1;
     }
     std::cout << "PASS: LINETEST.EXE FAT32/VFS and CRT cooked input imports\n";
+    image_size = 0;
+    Process::PE64::ImagePlan file_plan{};
+    if (VFS::load_file("/FILETEST.EXE", image, sizeof(image), &image_size) != VFS::FileLoadResult::Loaded ||
+        image_size != 3072 || !Process::PE64::inspect(image,image_size,&file_plan) ||
+        file_plan.import_count != 8 || file_plan.import_module_count != 2)
+        return std::cerr << "FAIL: FILETEST.EXE metadata\n",1;
+    for (size_t i=0;i<file_plan.import_count;++i)
+    {
+        uint64_t address=0;
+        const auto& imp=file_plan.imports[i];
+        if (!Process::WinAPI::resolve_import(file_plan.import_modules[imp.module_index],imp,0x140003000ULL,&address))
+            return std::cerr << "FAIL: FILETEST.EXE import binding\n",1;
+    }
+    std::cout << "PASS: FILETEST.EXE FAT32/VFS and CRT file imports\n";
 
 
 

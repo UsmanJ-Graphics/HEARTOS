@@ -88,7 +88,7 @@ int main()
     struct Export { const char* name; uint32_t offset; } exports[]={
         {"_write",CRT_WRITE_OFFSET},{"__iob_func",CRT_IOB_OFFSET},{"_fileno",CRT_FILENO_OFFSET},
         {"fputc",CRT_FPUTC_OFFSET},{"putc",CRT_FPUTC_OFFSET},{"fputs",CRT_FPUTS_OFFSET},
-        {"fwrite",CRT_FWRITE_OFFSET},{"fflush",CRT_FFLUSH_OFFSET}};
+        {"fwrite",CRT_FILE_FWRITE_OFFSET},{"fflush",CRT_FFLUSH_OFFSET}};
     for (auto e:exports)
     {
         uint64_t address=0;
