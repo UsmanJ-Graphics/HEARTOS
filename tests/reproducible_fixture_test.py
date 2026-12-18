@@ -38,6 +38,7 @@ FIXTURE_SCRIPTS = (
     ("build_crt_startup_pe64.py", "CRTTEST.EXE", ()),
     ("build_crt_console_pe64.py", "COUTTEST.EXE", ()),
     ("build_crt_input_pe64.py", "CINTEST.EXE", ()),
+    ("build_crt_line_pe64.py", "LINETEST.EXE", ()),
 )
 
 
@@ -78,6 +79,7 @@ def build_fixture_set(directory):
         "CRTTEST.EXE": directory / "CRTTEST.EXE",
         "COUTTEST.EXE": directory / "COUTTEST.EXE",
         "CINTEST.EXE": directory / "CINTEST.EXE",
+        "LINETEST.EXE": directory / "LINETEST.EXE",
     }
     for script, name, extra_args in FIXTURE_SCRIPTS:
         subprocess.run(
@@ -120,6 +122,7 @@ def build_fixture_set(directory):
             str(outputs["CRTTEST.EXE"]),
             str(outputs["COUTTEST.EXE"]),
             str(outputs["CINTEST.EXE"]),
+            str(outputs["LINETEST.EXE"]),
         ],
         cwd=ROOT,
         check=True,
@@ -449,6 +452,10 @@ def main() -> int:
         input_pe = first["CINTEST.EXE"].read_bytes()
         if len(input_pe) != 3072 or b"Win64 CRT raw console input and pushback passed.\n" not in input_pe:
             print("FAIL: CINTEST.EXE fixture contract")
+            return 1
+        line_pe = first["LINETEST.EXE"].read_bytes()
+        if len(line_pe) != 3072 or b"Win64 CRT cooked console lines passed.\n" not in line_pe:
+            print("FAIL: LINETEST.EXE fixture contract")
             return 1
         positive_tls = first["TLSINIT.EXE"].read_bytes()
         if (len(positive_tls) != 4096 or

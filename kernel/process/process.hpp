@@ -14,7 +14,9 @@ namespace Memory { namespace Virtual { struct AddressSpace; } }
 
 namespace Process
 {
-    namespace WinAPI { struct TrackedRegion; }
+    namespace WinAPI { struct TrackedRegion; struct CookedLine; }
+    // Current user process only; valid while its single guest thread runs.
+    WinAPI::CookedLine* current_cooked_line();
     constexpr size_t MAX_PROCESSES = 16;
     constexpr uint32_t FIRST_FILE_DESCRIPTOR = 3;
     constexpr size_t MAX_LOCAL_ATOMS = 32;

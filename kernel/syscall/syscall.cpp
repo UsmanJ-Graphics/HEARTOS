@@ -741,25 +741,34 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         return 0;
     }
 
-    if (number == Syscall::CRT_CONSOLE_READ)
+    if (number == Syscall::CRT_CONSOLE_READ || number == Syscall::CRT_CONSOLE_FGETS)
     {
-        number = static_cast<uint64_t>(Process::WinAPI::crt_console_read(
-            saved_rcx, argument3, argument5,
-            [](uint64_t dest, size_t len) {
-                return Memory::Virtual::user_range_writable(dest, len);
-            },
-            [](uint16_t& key, bool wait) {
-                while (!Keyboard::read_key(&key))
-                {
-                    if (!wait) return false;
-                    if (Scheduler::block_current_if(keyboard_queue_empty)) continue;
-                    __asm__ __volatile__("sti; hlt; cli" ::: "memory");
-                }
-                return true;
-            },
-            [](uint64_t dest, const void* src, size_t len) {
-                return Memory::Virtual::copy_to_user(dest, src, len);
-            }));
+        auto writable = [](uint64_t dest, size_t len) {
+            return Memory::Virtual::user_range_writable(dest, len);
+        };
+        auto next = [](uint16_t& key, bool wait) {
+            while (!Keyboard::read_key(&key))
+            {
+                if (!wait) return false;
+                if (Scheduler::block_current_if(keyboard_queue_empty)) continue;
+                __asm__ __volatile__("sti; hlt; cli" ::: "memory");
+            }
+            return true;
+        };
+        auto copy = [](uint64_t dest, const void* src, size_t len) {
+            return Memory::Virtual::copy_to_user(dest, src, len);
+        };
+        auto* line = Process::current_cooked_line();
+        if (number == Syscall::CRT_CONSOLE_FGETS)
+            number = line ? static_cast<uint64_t>(Process::WinAPI::crt_console_fgets(
+                *line, saved_rcx, argument3, argument5, writable, next, copy,
+                [](char c) { VGA::putc(c); Serial::putc(c); })) : EBADF_VALUE;
+        else if (saved_rcx == 0 && line && line->begin < line->end)
+            number = static_cast<uint64_t>(Process::WinAPI::crt_console_pending_read(
+                *line, argument3, argument5, writable, copy));
+        else
+            number = static_cast<uint64_t>(Process::WinAPI::crt_console_read(
+                saved_rcx, argument3, argument5, writable, next, copy));
         return 0;
     }
 

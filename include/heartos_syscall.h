@@ -117,6 +117,8 @@
 #define HEARTOS_SYSCALL_CRT_FORMAT 82
 /* CRT_CONSOLE_READ: RCX=fd (0), RDX=destination, R8=count. */
 #define HEARTOS_SYSCALL_CRT_CONSOLE_READ 83
+/* RCX=destination, RDX=capacity (1..256), R8=pushback byte+1 or 0. */
+#define HEARTOS_SYSCALL_CRT_CONSOLE_FGETS 84
 /* Bounded module-name and built-in export lookup for the current process. */
 #define HEARTOS_SYSCALL_GET_BUILTIN_MODULE_HANDLE 76
 #define HEARTOS_SYSCALL_GET_BUILTIN_PROC_ADDRESS 77

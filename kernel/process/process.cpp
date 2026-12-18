@@ -1,6 +1,7 @@
 #include "process.hpp"
 
 #include "virtual_query.hpp"
+#include "crt_input.hpp"
 
 #include "scheduler.hpp"
 #include "../memory/virtual.hpp"
@@ -104,6 +105,7 @@ namespace
         ProcessSyncObject local_events[Process::MAX_PROCESS_EVENTS];
         ProcessSyncHandle local_event_handles[Process::MAX_PROCESS_EVENTS];
         uint64_t allocated_tls_indexes;
+        Process::WinAPI::CookedLine cooked_line;
         Process::WinAPI::TrackedRegion tracked_regions[
             Process::WinAPI::MAX_TRACKED_REGIONS];
         size_t tracked_region_count;
@@ -406,6 +408,7 @@ namespace
         process->user_stack_top = 0;
         process->wait_claimed = false;
         process->allocated_tls_indexes = 0;
+        process->cooked_line = {};
         process->tracked_region_count = 0;
         for (size_t index = 0; index < Process::WinAPI::MAX_TRACKED_REGIONS;
              ++index)
@@ -2098,6 +2101,13 @@ namespace Process
             process->mailbox.try_receive(message);
         restore_interrupts(flags);
         return received;
+    }
+
+    WinAPI::CookedLine* current_cooked_line()
+    {
+        auto* process = find_process(Scheduler::current_process_id());
+        return process && process->user_mode && process->state != State::Exited
+            ? &process->cooked_line : nullptr;
     }
 
     int32_t open_file(const char* path, uint32_t flags)

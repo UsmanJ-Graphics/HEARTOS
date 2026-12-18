@@ -2,6 +2,7 @@
 #include "crt_console_stubs.hpp"
 #include "crt_format_stubs.hpp"
 #include "crt_input_stubs.hpp"
+#include "crt_line_stubs.hpp"
 
 namespace
 {
@@ -325,7 +326,8 @@ namespace WinAPI
             equal_ascii_case_insensitive(import.name, "sprintf") ||
             equal_ascii_case_insensitive(import.name, "_read") ||
             equal_ascii_case_insensitive(import.name, "getc") ||
-            equal_ascii_case_insensitive(import.name, "ungetc");
+            equal_ascii_case_insensitive(import.name, "ungetc") ||
+            equal_ascii_case_insensitive(import.name, "fgets");
         if (crt_module != crt_export)
         {
             if (error)
@@ -641,7 +643,8 @@ namespace WinAPI
         }
         else if (equal_ascii_case_insensitive(import.name, "_read") ||
                  equal_ascii_case_insensitive(import.name, "getc") ||
-                 equal_ascii_case_insensitive(import.name, "ungetc"))
+                 equal_ascii_case_insensitive(import.name, "ungetc") ||
+                 equal_ascii_case_insensitive(import.name, "fgets"))
         {
             if (!equal_ascii_case_insensitive(module.name, "MSVCRT.dll"))
             {
@@ -650,7 +653,8 @@ namespace WinAPI
             }
             if (equal_ascii_case_insensitive(import.name, "_read")) offset = CRT_READ_OFFSET;
             else if (equal_ascii_case_insensitive(import.name, "getc")) offset = CRT_GETC_OFFSET;
-            else offset = CRT_UNGETC_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "ungetc")) offset = CRT_UNGETC_OFFSET;
+            else offset = CRT_FGETS_OFFSET;
         }
         else if (equal_ascii_case_insensitive(import.name, "wcslen"))
             offset = CRT_WCSLEN_OFFSET;
@@ -811,7 +815,7 @@ namespace WinAPI
             offset == CRT_FPUTS_OFFSET || offset == CRT_FWRITE_OFFSET ||
             offset == CRT_FFLUSH_OFFSET || offset == CRT_PRINTF_OFFSET ||
             offset == CRT_FPRINTF_OFFSET || offset == CRT_VFPRINTF_OFFSET || offset == CRT_SPRINTF_OFFSET ||
-            offset == CRT_READ_OFFSET || offset == CRT_GETC_OFFSET || offset == CRT_UNGETC_OFFSET;
+            offset == CRT_READ_OFFSET || offset == CRT_GETC_OFFSET || offset == CRT_UNGETC_OFFSET || offset == CRT_FGETS_OFFSET;
         if (crt_module != crt_export)
         {
             if (error)
@@ -3168,10 +3172,12 @@ namespace WinAPI
         copy_code(page, 0, code, sizeof(code));
         static_assert(CRT_WRITE_OFFSET - CRT_CODE_OFFSET + sizeof(crt_console_stubs) <= 0x400, "CRT extension overlap");
         static_assert(0x400 + sizeof(crt_format_stubs) <= 0x580, "format extension overlap");
-        static_assert(0x580 + sizeof(crt_input_stubs) <= STUB_PAGE_SIZE, "input extension bounds");
+        static_assert(0x580 + sizeof(crt_input_stubs) <= 0x700, "input extension overlap");
+        static_assert(0x700 + sizeof(crt_line_stubs) <= STUB_PAGE_SIZE, "line extension bounds");
         copy_code(page, CRT_WRITE_OFFSET - CRT_CODE_OFFSET, crt_console_stubs, sizeof(crt_console_stubs));
         copy_code(page, 0x400, crt_format_stubs, sizeof(crt_format_stubs));
         copy_code(page, 0x580, crt_input_stubs, sizeof(crt_input_stubs));
+        copy_code(page, 0x700, crt_line_stubs, sizeof(crt_line_stubs));
         return true;
     }
 
