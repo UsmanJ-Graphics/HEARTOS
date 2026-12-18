@@ -11,6 +11,7 @@ base:
 .set old_fgets,base+0x700
 .set old_fputs,base+0x1c0
 .set old_putc,base+0x160
+.set old_fflush,base+0x2a0
 .org 0x800
 fopen:
  test rcx,rcx
@@ -54,6 +55,7 @@ open_slot:
  test eax,eax
  js open_fail
  mov r10,[rsp+0x20]
+ mov dword ptr [r10],0 /* discard stale pushback on slot reuse */
  inc eax
  mov [r10+28],eax
  mov r8d,[rsp+0x28]
@@ -90,11 +92,12 @@ fclose:
  xor r8d,r8d
  mov eax,11
  call syscall
- mov r10,[rsp+0x20]
- mov dword ptr [r10+28],0
- mov dword ptr [r10+24],0
  test eax,eax
  js close_bad
+ mov r10,[rsp+0x20]
+ mov dword ptr [r10],0
+ mov dword ptr [r10+28],0
+ mov dword ptr [r10+24],0
  xor eax,eax
  add rsp,0x28
  ret
@@ -534,3 +537,18 @@ puts_bad:
 puts_fail:
  mov eax,-1
  ret
+
+/* Streams are unbuffered. VFS writes complete synchronously in RAM.
+   fflush(NULL) and standard streams use the existing console handler. */
+.org 0xfc0
+file_fflush:
+ sub rsp,0x28
+ call lookup
+ test eax,eax
+ js flush_fallback
+ xor eax,eax
+ add rsp,0x28
+ ret
+flush_fallback:
+ add rsp,0x28
+ jmp old_fflush

@@ -155,6 +155,7 @@ constexpr uint32_t SET_LAST_ERROR_OFFSET = 0x680;
     constexpr uint32_t CRT_FILE_PUTC_OFFSET = CRT_CODE_OFFSET + 0xe20;
     constexpr uint32_t CRT_FILE_FGETS_OFFSET = CRT_CODE_OFFSET + 0xe80;
     constexpr uint32_t CRT_FILE_FPUTS_OFFSET = CRT_CODE_OFFSET + 0xf20;
+    constexpr uint32_t CRT_FILE_FFLUSH_OFFSET = CRT_CODE_OFFSET + 0xfc0;
     constexpr uint32_t CRT_FILE_SLOTS = 0xc00;
     static_assert(CRT_FILE_SLOTS + 8 * 48 <= STUB_PAGE_SIZE, "file slots bounds");
     constexpr uint32_t CRT_LINE_THUNK = 0x780;

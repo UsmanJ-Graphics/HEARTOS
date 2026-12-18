@@ -8,7 +8,7 @@
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#x); std::exit(1); } } while (0)
 static unsigned char contents[4096];
 static size_t length, position;
-static bool opened, fail_io;
+static bool opened, fail_io, fail_close;
 extern "C" __attribute__((ms_abi)) int64_t fake_syscall(
     uint64_t a, uint64_t b, uint64_t c, uint64_t n)
 {
@@ -27,7 +27,7 @@ extern "C" __attribute__((ms_abi)) int64_t fake_syscall(
         if (target<0 || target>4096) return -22;
         position=static_cast<size_t>(target); return target;
     }
-    if (n==11) { opened=false; return 0; }
+    if (n==11) { if (fail_close) return -5; opened=false; return 0; }
     if (c>256) return -22;
     if (fail_io && (n==8 || n==9)) return -14;
     if (n==8) {
@@ -64,11 +64,16 @@ int main(int argc,char** argv)
     auto close=reinterpret_cast<Close>(code+0x920);
     auto read=reinterpret_cast<IO>(code+0x980);
     auto write=reinterpret_cast<IO>(code+0x990);
+    using Flush=int (__attribute__((ms_abi)) *)(void*);
+    auto flush=reinterpret_cast<Flush>(code+0xfc0);
+    CHECK(flush(nullptr)==0);
+    CHECK(flush(mem+0x100)==-1);
     CHECK(!open("/TEST.TXT","a"));
     CHECK(!open("/MISSING","r"));
     void* stream=open("/TEST.TXT","wb"); CHECK(stream);
     char data[600]; for (size_t i=0;i<sizeof(data);++i) data[i]=char(i);
     CHECK(write(data,2,300,stream)==300);
+    CHECK(flush(stream)==0);
     using Get=int (__attribute__((ms_abi)) *)(void*);
     using Push=int (__attribute__((ms_abi)) *)(int,void*);
     using Put=int (__attribute__((ms_abi)) *)(int,void*);
@@ -82,7 +87,11 @@ int main(int argc,char** argv)
     CHECK(put('X',stream)=='X');
     CHECK(puts_file("!\n",stream)==0);
     CHECK(write(data,UINT64_MAX,2,stream)==0);
+    fail_close=true;
+    CHECK(close(stream)==-1 && flush(stream)==0);
+    fail_close=false;
     CHECK(close(stream)==0);
+    CHECK(flush(stream)==-1);
     CHECK(close(stream)==-1);
     stream=open("/TEST.TXT","r"); CHECK(stream);
     char output[602]{};
@@ -129,6 +138,11 @@ int main(int argc,char** argv)
     CHECK(read(output,1,1,stream)==0 && error(stream));
     fail_io=false;
     clear(stream); CHECK(!eof(stream) && !error(stream));
+    CHECK(push('P',stream)=='P');
+    CHECK(close(stream)==0);
+    CHECK(flush(stream)==-1);
+    stream=open("/TEST.TXT","r"); CHECK(stream);
+    CHECK(get(stream)==static_cast<unsigned char>(data[0]));
     CHECK(close(stream)==0);
     CHECK(read(output,1,1,stream)==0);
     CHECK(munmap(mem,8192)==0);

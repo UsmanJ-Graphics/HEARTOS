@@ -43,7 +43,7 @@ def build(path):
     iats = {}
     for i,(dll,names) in enumerate((
         ('KERNEL32.dll',('ExitProcess','SetLastError','GetLastError')),
-        ('MSVCRT.dll',('fopen','fclose','fread','fwrite','printf','fseek','ftell','rewind','feof','ferror','clearerr','fgetc','ungetc','fputc','fgets','fputs')),
+        ('MSVCRT.dll',('fopen','fclose','fread','fwrite','printf','fseek','ftell','rewind','feof','ferror','clearerr','fgetc','ungetc','fputc','fgets','fputs','fflush')),
     )):
         mod=alloc(dll.encode()+b'\0')
         ilt=alloc(bytes((len(names)+1)*8),8)
@@ -81,7 +81,10 @@ def build(path):
     imm(b'\x3d',33); branch()
     rel(b'\x48\x8d\x0d',suffix); emit(b'\x4c\x89\xe2'); call('fputs')
     emit(b'\x85\xc0'); branch()
+    emit(b'\x4c\x89\xe1'); call('fflush'); emit(b'\x85\xc0'); branch()
+    emit(b'\x31\xc9'); call('fflush'); emit(b'\x85\xc0'); branch()
     close()
+    emit(b'\x4c\x89\xe1'); call('fflush'); imm(b'\x3d',-1); branch()
     opened(rm); io('fread',output)
     # Seek to the end of the appended suffix before testing EOF.
     emit(b'\x4c\x89\xe1'); imm(b'\xba',0); imm(b'\x41\xb8',2); call('fseek')

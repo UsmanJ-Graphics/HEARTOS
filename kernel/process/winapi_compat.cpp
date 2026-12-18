@@ -626,7 +626,7 @@ namespace WinAPI
                      equal_ascii_case_insensitive(import.name, "putc")) offset = CRT_FILE_PUTC_OFFSET;
             else if (equal_ascii_case_insensitive(import.name, "fputs")) offset = CRT_FILE_FPUTS_OFFSET;
             else if (equal_ascii_case_insensitive(import.name, "fwrite")) offset = CRT_FILE_FWRITE_OFFSET;
-            else offset = CRT_FFLUSH_OFFSET;
+            else offset = CRT_FILE_FFLUSH_OFFSET;
         }
         else if (equal_ascii_case_insensitive(import.name, "printf") ||
                  equal_ascii_case_insensitive(import.name, "fprintf") ||
@@ -850,7 +850,7 @@ namespace WinAPI
             offset == CRT_FPUTS_OFFSET || offset == CRT_FWRITE_OFFSET ||
             offset == CRT_FFLUSH_OFFSET || offset == CRT_PRINTF_OFFSET ||
             offset == CRT_FPRINTF_OFFSET || offset == CRT_VFPRINTF_OFFSET || offset == CRT_SPRINTF_OFFSET ||
-            offset == CRT_FILE_GETC_OFFSET || offset == CRT_FILE_UNGETC_OFFSET ||
+            offset == CRT_FILE_FFLUSH_OFFSET || offset == CRT_FILE_GETC_OFFSET || offset == CRT_FILE_UNGETC_OFFSET ||
             offset == CRT_FILE_PUTC_OFFSET || offset == CRT_FILE_FGETS_OFFSET || offset == CRT_FILE_FPUTS_OFFSET ||
             offset == CRT_FSEEK_OFFSET || offset == CRT_FTELL_OFFSET || offset == CRT_REWIND_OFFSET ||
             offset == CRT_FEOF_OFFSET || offset == CRT_FERROR_OFFSET || offset == CRT_CLEARERR_OFFSET ||
