@@ -34,7 +34,7 @@ int main(){
     CHECK(crt_console_read(0,ptr,1,writable,next,[](uint64_t,const void*,size_t){return false;})==-14 && pos==1);
     uint8_t code[4097]{};code[4096]=42;CHECK(build_crt_code_page(code,4096)&&code[4096]==42);
     CHECK(code[CRT_INPUT_THUNK]==0xb8 && code[CRT_INPUT_THUNK+1]==HEARTOS_SYSCALL_CRT_CONSOLE_READ && code[CRT_INPUT_THUNK+5]==0xcd);
-    const char* names[]={"_read","getc","ungetc"};uint32_t offsets[]={CRT_READ_OFFSET,CRT_GETC_OFFSET,CRT_UNGETC_OFFSET};
+    const char* names[]={"_read","getc","ungetc"};uint32_t offsets[]={CRT_READ_OFFSET,CRT_FILE_GETC_OFFSET,CRT_FILE_UNGETC_OFFSET};
     for(unsigned i=0;i<3;++i){uint64_t a=0;CHECK(resolve_export("MSVCRT.dll",names[i],0x10000,&a)&&a==0x10000+offsets[i]);CHECK(!resolve_export("KERNEL32.dll",names[i],0x10000,&a));CHECK(!resolve_export("UCRTBASE.dll",names[i],0x10000,&a));}
     std::puts("PASS: raw stdin bounds, preflight, short reads, special keys, newline, copy failures and exports");
 #ifdef HEARTOS_NATIVE_CRT_TEST

@@ -43,7 +43,7 @@ def build(path):
     iats = {}
     for i,(dll,names) in enumerate((
         ('KERNEL32.dll',('ExitProcess','SetLastError','GetLastError')),
-        ('MSVCRT.dll',('fopen','fclose','fread','fwrite','printf','fseek','ftell','rewind','feof','ferror','clearerr')),
+        ('MSVCRT.dll',('fopen','fclose','fread','fwrite','printf','fseek','ftell','rewind','feof','ferror','clearerr','fgetc','ungetc','fputc','fgets','fputs')),
     )):
         mod=alloc(dll.encode()+b'\0')
         ilt=alloc(bytes((len(names)+1)*8),8)
@@ -57,7 +57,7 @@ def build(path):
     path_rva=alloc(b'/CRTFILE.TXT\0')
     wm=alloc(b'wb\0'); rm=alloc(b'rb\0')
     payload=alloc(b'Hello HeartOS!\0')
-    output=alloc(bytes(15))
+    output=alloc(bytes(15)); linebuf=alloc(bytes(32)); suffix=alloc(b'\n\0')
     success=alloc(b'Win64 CRT file stream round trip passed.\n\0')
     code=bytearray(); failures=[]
     def emit(b): code.extend(b)
@@ -76,14 +76,22 @@ def build(path):
     def close():
         emit(b'\x4c\x89\xe1'); call('fclose'); emit(b'\x85\xc0'); branch()
     emit(b'\x48\x83\xec\x38')
-    opened(wm); io('fwrite',payload); close()
+    opened(wm); io('fwrite',payload)
+    imm(b'\xb9',33); emit(b'\x4c\x89\xe2'); call('fputc')
+    imm(b'\x3d',33); branch()
+    rel(b'\x48\x8d\x0d',suffix); emit(b'\x4c\x89\xe2'); call('fputs')
+    emit(b'\x85\xc0'); branch()
+    close()
     opened(rm); io('fread',output)
+    # Seek to the end of the appended suffix before testing EOF.
+    emit(b'\x4c\x89\xe1'); imm(b'\xba',0); imm(b'\x41\xb8',2); call('fseek')
+    emit(b'\x85\xc0'); branch()
     # Reading past EOF sets the indicator; seeking clears it.
     rel(b'\x48\x8d\x0d',output) # scratch buffer
     imm(b'\xba',1); imm(b'\x41\xb8',1); emit(b'\x4d\x89\xe1'); call('fread')
     emit(b'\x85\xc0'); branch()
     emit(b'\x4c\x89\xe1'); call('feof'); emit(b'\x85\xc0'); branch(0x84)
-    emit(b'\x4c\x89\xe1'); imm(b'\xba',-4); imm(b'\x41\xb8',2); call('fseek')
+    emit(b'\x4c\x89\xe1'); imm(b'\xba',-6); imm(b'\x41\xb8',2); call('fseek')
     emit(b'\x85\xc0'); branch()
     emit(b'\x4c\x89\xe1'); call('ftell'); imm(b'\x3d',10); branch()
     emit(b'\x4c\x89\xe1'); call('feof'); emit(b'\x85\xc0'); branch()
@@ -91,6 +99,12 @@ def build(path):
     emit(b'\x4c\x89\xe1'); call('ftell'); emit(b'\x85\xc0'); branch()
     emit(b'\x4c\x89\xe1'); call('ferror'); emit(b'\x85\xc0'); branch()
     emit(b'\x4c\x89\xe1'); call('clearerr')
+    emit(b'\x4c\x89\xe1'); call('fgetc'); imm(b'\x3d',ord('H')); branch()
+    imm(b'\xb9',ord('Z')); emit(b'\x4c\x89\xe2'); call('ungetc')
+    imm(b'\x3d',ord('Z')); branch()
+    rel(b'\x48\x8d\x0d',linebuf); imm(b'\xba',32); emit(b'\x4d\x89\xe0'); call('fgets')
+    rel(b'\x48\x8d\x15',linebuf); emit(b'\x48\x39\xd0'); branch()
+    emit(b'\x80\x3a\x5a'); branch()
     close()
     rel(b'\x48\x8d\x0d',payload); rel(b'\x48\x8d\x15',output)
     imm(b'\x41\xb8',14)

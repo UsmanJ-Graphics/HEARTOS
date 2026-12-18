@@ -6,6 +6,11 @@ base:
 .set slots,state+0xc00
 .set fail,base+0x365
 .set old_fwrite,base+0x220
+.set old_getc,base+0x5c0
+.set old_ungetc,base+0x640
+.set old_fgets,base+0x700
+.set old_fputs,base+0x1c0
+.set old_putc,base+0x160
 .org 0x800
 fopen:
  test rcx,rcx
@@ -140,6 +145,19 @@ transfer:
  ja transfer_invalid
  mov [rsp+0x48],rax /* total */
  mov qword ptr [rsp+0x50],0
+ /* A pushed byte is shared by all file reads. */
+ cmp qword ptr [rsp+0x38],0
+ jne transfer_loop
+ mov r10,[rsp+0x58]
+ mov eax,[r10]
+ test eax,eax
+ jz transfer_loop
+ mov rdx,[rsp+0x20]
+ mov eax,[r10]
+ dec eax
+ mov [rdx],al
+ mov dword ptr [r10],0
+ mov qword ptr [rsp+0x50],1
 transfer_loop:
  mov r8,[rsp+0x48]
  sub r8,[rsp+0x50]
@@ -188,7 +206,7 @@ transfer_done:
  div qword ptr [rsp+0x28]
  add rsp,0x68
  ret
-.org 0xae0
+.org 0xb00
 lookup:
  lea r10,[rip+slots]
  mov r11d,8
@@ -239,12 +257,20 @@ fseek:
  js seek_fail
  mov ecx,eax
  movsxd rdx,dword ptr [rsp+0x28]
+ mov r10,[rsp+0x20]
+ cmp dword ptr [r10],0
+ je seek_displacement
+ cmp dword ptr [rsp+0x30],1
+ jne seek_displacement
+ dec rdx
+seek_displacement:
  mov r8d,[rsp+0x30]
  mov eax,40
  call syscall
  test rax,rax
  js seek_fail
  mov r10,[rsp+0x20]
+ mov dword ptr [r10],0 /* discard pushback */
  and dword ptr [r10+24],-17 /* clear EOF on successful seek */
  xor eax,eax
  add rsp,0x38
@@ -256,7 +282,8 @@ seek_fail:
  ret
 .org 0xbe0
 ftell:
- sub rsp,0x28
+ sub rsp,0x38
+ mov [rsp+0x20],rcx
  call lookup
  test eax,eax
  js tell_fail
@@ -267,16 +294,21 @@ ftell:
  call syscall
  test rax,rax
  js tell_fail
+ mov r10,[rsp+0x20]
+ cmp dword ptr [r10],0
+ je tell_check
+ dec rax
+tell_check:
  cmp rax,0x7fffffff
  ja tell_overflow
- add rsp,0x28
+ add rsp,0x38
  ret
 tell_overflow:
  mov eax,-22
 tell_fail:
  call fail
  mov eax,-1
- add rsp,0x28
+ add rsp,0x38
  ret
 .org 0xc40
 rewind:
@@ -334,4 +366,171 @@ status_slot:
 status_missing:
  xor eax,eax
 status_ret:
+ ret
+
+/* Character and line operations. Standard streams retain the C3/C4 paths. */
+.org 0xd40
+file_getc:
+ lea rax,[rip+state+0xa00]
+ cmp rcx,rax
+ je old_getc
+ sub rsp,0x38
+ mov [rsp+0x20],rcx
+ lea rcx,[rsp+0x30]
+ mov edx,1
+ mov r8d,1
+ mov r9,[rsp+0x20]
+ call fread
+ cmp eax,1
+ jne getc_eof
+ movzx eax,byte ptr [rsp+0x30]
+ jmp getc_done
+getc_eof:
+ mov eax,-1
+getc_done:
+ add rsp,0x38
+ ret
+.org 0xd90
+file_ungetc:
+ lea rax,[rip+state+0xa00]
+ cmp rdx,rax
+ je old_ungetc
+ cmp ecx,-1
+ je push_fail
+ sub rsp,0x38
+ mov [rsp+0x20],ecx
+ mov [rsp+0x28],rdx
+ mov rcx,rdx
+ call lookup
+ test eax,eax
+ js push_bad
+ cmp dword ptr [r10],0
+ jne push_bad
+ test dword ptr [r10+24],1
+ jz push_bad
+ movzx eax,byte ptr [rsp+0x20]
+ lea edx,[rax+1]
+ mov [r10],edx
+ and dword ptr [r10+24],-17
+ add rsp,0x38
+ ret
+push_bad:
+ add rsp,0x38
+push_fail:
+ mov eax,-1
+ ret
+.org 0xe20
+file_putc:
+ lea rax,[rip+state+0xa00]
+ add rax,48
+ cmp rdx,rax
+ je old_putc
+ add rax,48
+ cmp rdx,rax
+ je old_putc
+ sub rsp,0x38
+ mov [rsp+0x20],cl
+ mov r9,rdx
+ lea rcx,[rsp+0x20]
+ mov edx,1
+ mov r8d,1
+ call fwrite
+ cmp eax,1
+ jne putc_fail
+ movzx eax,byte ptr [rsp+0x20]
+ jmp putc_done
+putc_fail:
+ mov eax,-1
+putc_done:
+ add rsp,0x38
+ ret
+.org 0xe80
+file_fgets:
+ lea rax,[rip+state+0xa00]
+ cmp r8,rax
+ je old_fgets
+ test rcx,rcx
+ jz gets_fail
+ cmp edx,1
+ jl gets_fail
+ cmp edx,256
+ jg gets_fail
+ sub rsp,0x48
+ mov [rsp+0x20],rcx /* destination */
+ mov [rsp+0x28],edx /* capacity */
+ mov [rsp+0x30],r8  /* stream */
+ mov dword ptr [rsp+0x38],0
+gets_loop:
+ mov eax,[rsp+0x38]
+ inc eax
+ cmp eax,[rsp+0x28]
+ jae gets_finish
+ mov rcx,[rsp+0x30]
+ call file_getc
+ cmp eax,-1
+ je gets_end
+ mov r10,[rsp+0x20]
+ mov edx,[rsp+0x38]
+ mov [r10+rdx],al
+ inc dword ptr [rsp+0x38]
+ cmp al,10
+ jne gets_loop
+ jmp gets_finish
+gets_end:
+ cmp dword ptr [rsp+0x38],0
+ je gets_empty
+gets_finish:
+ mov rax,[rsp+0x20]
+ mov edx,[rsp+0x38]
+ mov byte ptr [rax+rdx],0
+ add rsp,0x48
+ ret
+gets_empty:
+ add rsp,0x48
+gets_fail:
+ xor eax,eax
+ ret
+.org 0xf20
+file_fputs:
+ lea rax,[rip+state+0xa00]
+ add rax,48
+ cmp rdx,rax
+ je old_fputs
+ add rax,48
+ cmp rdx,rax
+ je old_fputs
+ test rcx,rcx
+ jz puts_fail
+ mov r8,rcx
+ mov rcx,rdx
+ call lookup
+ test eax,eax
+ js puts_fail
+ mov rcx,r8
+ xor r8d,r8d
+puts_length:
+ cmp byte ptr [rcx+r8],0
+ je puts_write
+ inc r8d
+ cmp r8d,4096
+ jbe puts_length
+ jmp puts_fail
+puts_write:
+ test r8d,r8d
+ jz puts_ok
+ sub rsp,0x28
+ mov r9,rdx
+ mov edx,1
+ mov [rsp+0x20],r8
+ call fwrite
+ cmp rax,[rsp+0x20]
+ jne puts_bad
+ add rsp,0x28
+puts_ok:
+ xor eax,eax
+ ret
+puts_bad:
+ add rsp,0x28
+puts_fail:
+ mov eax,-1
  ret

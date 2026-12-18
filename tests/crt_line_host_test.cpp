@@ -44,7 +44,7 @@ int main(){
     reset({});CHECK(mock(ptr,8,0)==-5);
     uint8_t code[4097]{};code[4096]=42;CHECK(build_crt_code_page(code,4096)&&code[4096]==42);
     CHECK(code[CRT_LINE_THUNK]==0xb8 && code[CRT_LINE_THUNK+1]==HEARTOS_SYSCALL_CRT_CONSOLE_FGETS && code[CRT_LINE_THUNK+5]==0xcd);
-    uint64_t addr=0;CHECK(resolve_export("MSVCRT.dll","fgets",0x10000,&addr)&&addr==0x10000+CRT_FGETS_OFFSET);
+    uint64_t addr=0;CHECK(resolve_export("MSVCRT.dll","fgets",0x10000,&addr)&&addr==0x10000+CRT_FILE_FGETS_OFFSET);
     CHECK(!resolve_export("KERNEL32.dll","fgets",0x10000,&addr));CHECK(!resolve_export("UCRTBASE.dll","fgets",0x10000,&addr));
     std::puts("PASS: cooked line editing, echo, partial reads, process isolation, pushback, overflow, errors and export layout");
 #ifdef HEARTOS_NATIVE_CRT_TEST
