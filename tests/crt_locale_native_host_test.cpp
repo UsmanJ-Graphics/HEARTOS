@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 #include <sys/mman.h>
 
 namespace {
@@ -70,6 +71,25 @@ int main()
         }
         for (size_t i = 0; i < 8; ++i) if (lc[80+i] != 127) ok = false;
     }
+    using Classify = int (__attribute__((ms_abi)) *)(uint16_t, uint16_t);
+    auto classify = reinterpret_cast<Classify>(ext_bytes + CRT_ISWCTYPE_OFFSET - CRT_CODE_OFFSET);
+    for (unsigned c = 0; c < 65536; ++c) {
+        unsigned flags = 0;
+        if (c < 32 || c == 127) flags |= 0x20;
+        if (c == 32 || (c >= 9 && c <= 13)) flags |= 8;
+        if (c == 32) flags |= 0x40;
+        if (c >= '0' && c <= '9') flags |= 0x84;
+        if (c >= 'A' && c <= 'Z') flags |= 0x101;
+        if (c >= 'a' && c <= 'z') flags |= 0x102;
+        if ((c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f')) flags |= 0x80;
+        if (c > 32 && c < 127 && !(flags & 0x107)) flags |= 0x10;
+        for (unsigned mask : {0xffffu, 0x107u, 8u, 0x80u, 0u})
+            if (classify(c, mask) != int(flags & mask)) ok = false;
+    }
+    if (!resolve_export("MSVCRT.dll", "iswctype", 0x50000000, &address) ||
+        address != 0x50000000 + CRT_ISWCTYPE_OFFSET ||
+        resolve_export("UCRTBASE.dll", "iswctype", 0x50000000, &address) ||
+        resolve_export("KERNEL32.dll", "iswctype", 0x50000000, &address)) ok = false;
     munmap(ext, 2 * STUB_PAGE_SIZE);
     for (uint32_t c = 0; c < 65536; ++c)
     {

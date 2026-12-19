@@ -123,6 +123,7 @@ constexpr uint32_t SET_LAST_ERROR_OFFSET = 0x680;
     constexpr uint32_t CRT_ERRNO_OFFSET = CRT_CODE_OFFSET;
     constexpr uint32_t CRT_DOSERRNO_OFFSET = CRT_CODE_OFFSET + 0x10;
     constexpr uint32_t CRT_GETMAINARGS_OFFSET = CRT_CODE_OFFSET + 0x20;
+    constexpr uint32_t CRT_ISWCTYPE_OFFSET = CRT_CODE_OFFSET + 0x80;
     constexpr uint32_t CRT_LC_CODEPAGE_OFFSET = CRT_CODE_OFFSET + 0xe0;
     constexpr uint32_t CRT_GETENV_OFFSET = CRT_CODE_OFFSET + 0xf0;
     constexpr uint32_t CRT_WRITE_OFFSET = CRT_CODE_OFFSET + 0x100;

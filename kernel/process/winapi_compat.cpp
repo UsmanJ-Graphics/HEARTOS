@@ -302,6 +302,7 @@ namespace WinAPI
             equal_ascii_case_insensitive(import.name, "getenv") ||
             equal_ascii_case_insensitive(import.name, "setlocale") ||
             equal_ascii_case_insensitive(import.name, "localeconv") ||
+            equal_ascii_case_insensitive(import.name, "iswctype") ||
             equal_ascii_case_insensitive(import.name, "isspace") ||
             equal_ascii_case_insensitive(import.name, "strcoll") ||
             equal_ascii_case_insensitive(import.name, "wcscoll") ||
@@ -581,6 +582,15 @@ namespace WinAPI
                 return false;
             }
             offset = CRT_LC_CODEPAGE_OFFSET;
+        }
+        else if (equal_ascii_case_insensitive(import.name, "iswctype"))
+        {
+            if (!equal_ascii_case_insensitive(module.name, "MSVCRT.dll"))
+            {
+                if (error) *error = Error::UnsupportedImport;
+                return false;
+            }
+            offset = CRT_ISWCTYPE_OFFSET;
         }
         else if (equal_ascii_case_insensitive(import.name, "isspace"))
         {
@@ -894,6 +904,7 @@ namespace WinAPI
             offset == CRT_WCSXFRM_OFFSET ||
             offset == CRT_LC_CODEPAGE_OFFSET ||
             offset == CRT_GETENV_OFFSET ||
+            offset == CRT_ISWCTYPE_OFFSET ||
             offset == CRT_SETLOCALE_OFFSET || offset == CRT_LOCALECONV_OFFSET ||
             offset == CRT_INITTERM_OFFSET ||
             offset == CRT_ERRNO_OFFSET ||
@@ -3264,6 +3275,20 @@ namespace WinAPI
             0xef, 0xff, 0xff, 0x41, 0xc7, 0x02, 0x16, 0x00,
             0x00, 0x00, 0xb8, 0xff, 0xff, 0xff, 0xff, 0xc3,
         };
+        // iswctype: fixed ASCII C-locale classification, 16-bit wint_t.
+        static const uint8_t iswctype_code[] = {
+            0x0f, 0xb7, 0xc9, 0x31, 0xc0, 0x83, 0xf9, 0x7f, 0x77, 0x4e, 0xb0, 0x20,
+            0x83, 0xf9, 0x20, 0x72, 0x3d, 0x74, 0x37, 0x83, 0xf9, 0x7f, 0x74, 0x40,
+            0xb0, 0x84, 0x44, 0x8d, 0x41, 0xd0, 0x41, 0x83, 0xf8, 0x09, 0x76, 0x34,
+            0xb0, 0x10, 0x41, 0x89, 0xc8, 0x83, 0xc9, 0x20, 0x83, 0xe9, 0x61, 0x83,
+            0xf9, 0x19, 0x77, 0x24, 0xb8, 0x02, 0x01, 0x00, 0x00, 0x41, 0xf6, 0xc0,
+            0x20, 0x75, 0x02, 0xff, 0xc8, 0x83, 0xf9, 0x05, 0x77, 0x12, 0x0c, 0x80,
+            0xeb, 0x0e, 0xb0, 0x48, 0xeb, 0x0a, 0x83, 0xe9, 0x09, 0x83, 0xf9, 0x04,
+            0x77, 0x02, 0x0c, 0x08, 0x21, 0xd0, 0xc3,
+        };
+        static_assert(sizeof(code) <= CRT_ISWCTYPE_OFFSET - CRT_CODE_OFFSET, "startup/classification overlap");
+        static_assert(CRT_ISWCTYPE_OFFSET + sizeof(iswctype_code) <= CRT_LC_CODEPAGE_OFFSET, "classification/codepage overlap");
+        copy_code(page, CRT_ISWCTYPE_OFFSET - CRT_CODE_OFFSET, iswctype_code, sizeof(iswctype_code));
         // MSVCRT C locale uses code page zero (no locale-specific code page).
         static const uint8_t lc_codepage[] = {0x31, 0xc0, 0xc3};
         static_assert(sizeof(code) <= CRT_LC_CODEPAGE_OFFSET - CRT_CODE_OFFSET, "CRT locale overlap");
