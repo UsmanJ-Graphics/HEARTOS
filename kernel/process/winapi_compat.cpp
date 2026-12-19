@@ -298,6 +298,7 @@ namespace WinAPI
             equal_ascii_case_insensitive(import.name, "strncmp") ||
             equal_ascii_case_insensitive(import.name, "_strnicmp") ||
             equal_ascii_case_insensitive(import.name, "wcslen") ||
+            equal_ascii_case_insensitive(import.name, "___lc_codepage_func") ||
             equal_ascii_case_insensitive(import.name, "isspace") ||
             equal_ascii_case_insensitive(import.name, "strcoll") ||
             equal_ascii_case_insensitive(import.name, "wcscoll") ||
@@ -549,6 +550,15 @@ namespace WinAPI
             offset = CRT_STRNCMP_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "_strnicmp"))
             offset = CRT_STRNICMP_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "___lc_codepage_func"))
+        {
+            if (!equal_ascii_case_insensitive(module.name, "MSVCRT.dll"))
+            {
+                if (error) *error = Error::UnsupportedImport;
+                return false;
+            }
+            offset = CRT_LC_CODEPAGE_OFFSET;
+        }
         else if (equal_ascii_case_insensitive(import.name, "isspace"))
         {
             if (!equal_ascii_case_insensitive(module.name, "MSVCRT.dll"))
@@ -859,6 +869,7 @@ namespace WinAPI
             offset == CRT_TOWUPPER_OFFSET ||
             offset == CRT_STRXFRM_OFFSET ||
             offset == CRT_WCSXFRM_OFFSET ||
+            offset == CRT_LC_CODEPAGE_OFFSET ||
             offset == CRT_INITTERM_OFFSET ||
             offset == CRT_ERRNO_OFFSET ||
             offset == CRT_DOSERRNO_OFFSET ||
@@ -3228,7 +3239,11 @@ namespace WinAPI
             0xef, 0xff, 0xff, 0x41, 0xc7, 0x02, 0x16, 0x00,
             0x00, 0x00, 0xb8, 0xff, 0xff, 0xff, 0xff, 0xc3,
         };
-        static_assert(sizeof(code) <= CRT_WRITE_OFFSET - CRT_CODE_OFFSET, "CRT extension bounds");
+        // MSVCRT C locale uses code page zero (no locale-specific code page).
+        static const uint8_t lc_codepage[] = {0x31, 0xc0, 0xc3};
+        static_assert(sizeof(code) <= CRT_LC_CODEPAGE_OFFSET - CRT_CODE_OFFSET, "CRT locale overlap");
+        static_assert(CRT_LC_CODEPAGE_OFFSET + sizeof(lc_codepage) <= CRT_WRITE_OFFSET, "CRT locale bounds");
+        copy_code(page, CRT_LC_CODEPAGE_OFFSET - CRT_CODE_OFFSET, lc_codepage, sizeof(lc_codepage));
         static_assert(CRT_WRITE_OFFSET - CRT_CODE_OFFSET + sizeof(crt_console_stubs) <= STUB_PAGE_SIZE,
                       "CRT console extension bounds");
         copy_code(page, 0, code, sizeof(code));

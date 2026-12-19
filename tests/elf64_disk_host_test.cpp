@@ -731,7 +731,7 @@ int main(int argc, char** argv)
     Process::PE64::ImagePlan locale_plan{};
     const char* locale_imports[] = {"ExitProcess", "GetStdHandle", "WriteFile",
         "SetLastError", "GetLastError", "strcoll", "wcscoll", "strxfrm",
-        "wcsxfrm", "towlower", "towupper", "_initterm"};
+        "wcsxfrm", "towlower", "towupper", "_initterm", "___lc_codepage_func"};
     if (VFS::load_file("/LOCTEST.EXE", image, sizeof(image), &image_size) !=
             VFS::FileLoadResult::Loaded || image_size != 4096 ||
         !Process::PE64::inspect(image, image_size, &locale_plan) ||

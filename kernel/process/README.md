@@ -1061,3 +1061,13 @@ QEMU log confirms `hrun couttest.exe` printed `CRT output: ABCD!` and
 with zero errors and warnings. This does not implement CRT input, formatted
 I/O, writable files, general FILE semantics, or make the target application
 runnable.
+
+### Phase 17 C12a — fixed C-locale code page
+
+`MSVCRT.dll!___lc_codepage_func(void)` returns unsigned zero for the
+fixed C locale. It is a ring-3 leaf in the existing RX CRT extension at
+stub base + 0x70e0, with no pointer arguments, writes, syscalls or last-error
+changes. Static and built-in dynamic lookup are MSVCRT-only. Non-C locale
+selection and other locale data exports remain unsupported. LOCTEST now
+checks the return value and preserves its existing last-error check and
+4096-byte size. QEMU acceptance is pending.

@@ -30,10 +30,10 @@ def build(path):
         struct.pack_into('<I', out, off + 36, flags)
 
     modules = (
-        ('KERNEL32.dll', ('ExitProcess', 'GetStdHandle', 'WriteFile', 'SetLastError', 'GetLastError'), 0x2040, 0x2080, 0x2140),
-        ('MSVCRT.dll', ('strcoll', 'wcscoll', 'strxfrm', 'wcsxfrm', 'towlower', 'towupper', '_initterm'), 0x20c0, 0x2100, 0x2150),
+        ('KERNEL32.dll', ('ExitProcess', 'GetStdHandle', 'WriteFile', 'SetLastError', 'GetLastError'), 0x2040, 0x2080, 0x2160),
+        ('MSVCRT.dll', ('strcoll', 'wcscoll', 'strxfrm', 'wcsxfrm', 'towlower', 'towupper', '_initterm', '___lc_codepage_func'), 0x20c0, 0x2110, 0x2170),
     )
-    cursor = 0x2160
+    cursor = 0x2180
     iats = {}
     def put(rva, data):
         assert 0x2000 <= rva and rva + len(data) <= 0x2600
@@ -91,6 +91,7 @@ def build(path):
     for name, arg, result in (('towlower', 65, 97), ('towupper', 122, 90),
                               ('towlower', 0xffff, 0xffff), ('towupper', 0x03c9, 0x03c9)):
         imm('ecx', arg); call(name); expect(result)
+    call('___lc_codepage_func'); expect(0)
     lea('rcx', 'a'); lea('rdx', 'b'); call('strcoll'); expect(1)
     lea('rcx', 'wa'); lea('rdx', 'wb'); call('wcscoll'); expect(1)
     for name, src, dst, expected, sentinel in (

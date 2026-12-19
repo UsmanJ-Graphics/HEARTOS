@@ -32,6 +32,21 @@ int main()
     const auto xfrm = reinterpret_cast<Xfrm>(bytes + CRT_STRXFRM_OFFSET);
     const auto wxfrm = reinterpret_cast<Xfrm>(bytes + CRT_WCSXFRM_OFFSET);
     bool ok = true;
+    uint64_t address = 0;
+    if (!resolve_export("MSVCRT.dll", "___lc_codepage_func", 0x50000000, &address) ||
+        address != 0x50000000 + CRT_LC_CODEPAGE_OFFSET ||
+        resolve_export("UCRTBASE.dll", "___lc_codepage_func", 0x50000000, &address) ||
+        resolve_export("KERNEL32.dll", "___lc_codepage_func", 0x50000000, &address)) ok = false;
+    void* ext = mmap(nullptr, STUB_PAGE_SIZE, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (ext == MAP_FAILED) return 1;
+    auto* ext_bytes = static_cast<uint8_t*>(ext);
+    if (!build_crt_code_page(ext_bytes, STUB_PAGE_SIZE) ||
+        mprotect(ext, STUB_PAGE_SIZE, PROT_READ | PROT_EXEC) != 0) return 1;
+    using Codepage = unsigned (__attribute__((ms_abi)) *)();
+    auto codepage = reinterpret_cast<Codepage>(ext_bytes + CRT_LC_CODEPAGE_OFFSET - CRT_CODE_OFFSET);
+    if (codepage() != 0) ok = false;
+    munmap(ext, STUB_PAGE_SIZE);
     for (uint32_t c = 0; c < 65536; ++c)
     {
         const uint32_t l = c >= 'A' && c <= 'Z' ? c + 32 : c;
