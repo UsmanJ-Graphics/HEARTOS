@@ -43,7 +43,7 @@ def build(path):
     iats = {}
     for i,(dll,names) in enumerate((
         ('KERNEL32.dll',('GetStdHandle','WriteFile','ExitProcess','SetLastError','GetLastError','GetCommandLineA','Sleep')),
-        ('MSVCRT.dll',('_errno','__doserrno','__getmainargs','_acmdln','__initenv','_fmode','__mb_cur_max','strcmp')),
+        ('MSVCRT.dll',('_errno','__doserrno','__getmainargs','_acmdln','__initenv','_fmode','__mb_cur_max','strcmp','getenv')),
     )):
         mod=alloc(dll.encode()+b'\0')
         ilt=alloc(bytes((len(names)+1)*8),8)
@@ -56,6 +56,7 @@ def build(path):
             iats[name]=iat+8*n
     argc=alloc(bytes(4),4); argv=alloc(bytes(8),8); env=alloc(bytes(8),8); mode=alloc(bytes(4),4)
     values=[alloc(x+b'\0') for x in (b'C:\\crttest.exe',b'alpha',b'two words',b'')]
+    env_name=alloc(b'PATH\0')
     message=b'Win64 CRT startup argv and process-local state passed.\r\n'
     message_rva=alloc(message)
     code=bytearray(); failures=[]
@@ -86,6 +87,7 @@ def build(path):
     rel(b'\x48\x8b\x05',argv); emit(b'\x48\x83\x78\x20\x00'); branch()
     load_iat('__initenv'); emit(b'\x48\x8b\x00'); rel(b'\x48\x3b\x05',env); branch()
     emit(b'\x48\x83\x38\x00'); branch()
+    rel(b'\x48\x8d\x0d',env_name); call('getenv'); emit(b'\x48\x85\xc0'); branch()
     call('GetCommandLineA'); emit(b'\x48\x89\xc2'); rel(b'\x48\x8b\x0d',iats['_acmdln'])
     emit(b'\x48\x8b\x09'); call('strcmp'); eax(0)
     imm(b'\xb9',20); call('Sleep')

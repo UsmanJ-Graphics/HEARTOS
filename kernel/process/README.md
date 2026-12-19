@@ -1071,3 +1071,23 @@ changes. Static and built-in dynamic lookup are MSVCRT-only. Non-C locale
 selection and other locale data exports remain unsupported. LOCTEST now
 checks the return value and preserves its existing last-error check and
 4096-byte size. QEMU acceptance is pending.
+
+### Fixed empty CRT environment lookup
+
+MSVCRT `char *getenv(const char *name)` returns NULL for every valid name
+because the supported process environment is empty. No environment mutation,
+host inheritance or arbitrary environment-vector edits are supported. The leaf
+at CRT extension offset 0xf0 does not access memory or change errno or last error.
+Static and built-in dynamic resolution are restricted to MSVCRT.dll.
+
+### 17-A.2 fixed C locale queries
+
+MSVCRT `setlocale(int, const char*)` supports categories 0–5, NULL queries
+and exact `C` only; returns a nonmodifiable C string or NULL for unsupported
+requests. Empty-string and non-C locale selection remain unsupported.
+`localeconv(void)` returns the process-local legacy Win64 lconv (ten 64-bit
+string pointers and eight char fields): decimal point `.`, other strings
+empty, monetary fields 127. The RX entries are 0x7790 and 0x77c0; state
+starts at CRT state + 0xb10. No syscall or last-error change. Earlier
+unsupported-locale notes describe earlier increments. Other locale exports
+remain unsupported.

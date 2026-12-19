@@ -156,6 +156,11 @@ checked only by the boot self-tests (`make run-uefi`).
 - Persistent records await a safe writable storage design; richer cardiac data remain
 
 ## Phase 17 — Windows application compatibility
+- [x] C12a fixed C-locale codepage guest acceptance (supplied LOCTEST log, exit zero)
+- [x] Bounded MSVCRT getenv for empty environment (host and disk checks)
+- [x] Updated CRTTEST guest acceptance and repeat launch (supplied QEMU log)
+- [x] Fixed C setlocale query/explicit C and localeconv (host checks)
+- [ ] Updated LOCTEST locale-data guest acceptance
 - [x] Bounded PE32+ x86-64 executable header/section inspection and malformed-image rejection
 - [x] PE image mapping into a separate ring-3 process at its preferred base
 - [x] Windows x64 entry stack and process-return handling

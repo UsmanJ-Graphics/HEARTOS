@@ -37,16 +37,40 @@ int main()
         address != 0x50000000 + CRT_LC_CODEPAGE_OFFSET ||
         resolve_export("UCRTBASE.dll", "___lc_codepage_func", 0x50000000, &address) ||
         resolve_export("KERNEL32.dll", "___lc_codepage_func", 0x50000000, &address)) ok = false;
-    void* ext = mmap(nullptr, STUB_PAGE_SIZE, PROT_READ | PROT_WRITE,
+    void* ext = mmap(nullptr, 2 * STUB_PAGE_SIZE, PROT_READ | PROT_WRITE,
                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (ext == MAP_FAILED) return 1;
-    auto* ext_bytes = static_cast<uint8_t*>(ext);
+    auto* state = static_cast<uint8_t*>(ext);
+    auto* ext_bytes = state + STUB_PAGE_SIZE;
+    const uint8_t cmd[] = "LOCTEST.EXE";
+    if (!build_crt_state_page(state, STUB_PAGE_SIZE, cmd, sizeof(cmd), reinterpret_cast<uint64_t>(state))) return 1;
     if (!build_crt_code_page(ext_bytes, STUB_PAGE_SIZE) ||
-        mprotect(ext, STUB_PAGE_SIZE, PROT_READ | PROT_EXEC) != 0) return 1;
+        mprotect(ext_bytes, STUB_PAGE_SIZE, PROT_READ | PROT_EXEC) != 0) return 1;
     using Codepage = unsigned (__attribute__((ms_abi)) *)();
     auto codepage = reinterpret_cast<Codepage>(ext_bytes + CRT_LC_CODEPAGE_OFFSET - CRT_CODE_OFFSET);
     if (codepage() != 0) ok = false;
-    munmap(ext, STUB_PAGE_SIZE);
+    using SetLocale = const char* (__attribute__((ms_abi)) *)(int, const char*);
+    using LocaleConv = const uint8_t* (__attribute__((ms_abi)) *)();
+    auto setlocale = reinterpret_cast<SetLocale>(ext_bytes + CRT_SETLOCALE_OFFSET - CRT_CODE_OFFSET);
+    auto localeconv = reinterpret_cast<LocaleConv>(ext_bytes + CRT_LOCALECONV_OFFSET - CRT_CODE_OFFSET);
+    for (int category = 0; category <= 5; ++category) {
+        auto q = setlocale(category, nullptr);
+        auto c = setlocale(category, "C");
+        if (!q || !c || std::strcmp(q,"C") || std::strcmp(c,"C")) ok = false;
+    }
+    if (setlocale(-1,nullptr) || setlocale(6,"C") || setlocale(0,"") ||
+        setlocale(0,"C.UTF-8") || setlocale(0,"en-US")) ok = false;
+    const auto* lc = localeconv();
+    if (lc != state + CRT_LCONV) ok = false;
+    else {
+        for (size_t i = 0; i < 10; ++i) {
+            const char* value; std::memcpy(&value, lc + i*8, 8);
+            if (value != reinterpret_cast<char*>(state + CRT_LCONV_STRINGS + (i ? 2 : 0)) ||
+                std::strcmp(value, i ? "" : ".")) ok = false;
+        }
+        for (size_t i = 0; i < 8; ++i) if (lc[80+i] != 127) ok = false;
+    }
+    munmap(ext, 2 * STUB_PAGE_SIZE);
     for (uint32_t c = 0; c < 65536; ++c)
     {
         const uint32_t l = c >= 'A' && c <= 'Z' ? c + 32 : c;

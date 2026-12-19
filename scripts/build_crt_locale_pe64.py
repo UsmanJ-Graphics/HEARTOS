@@ -30,10 +30,10 @@ def build(path):
         struct.pack_into('<I', out, off + 36, flags)
 
     modules = (
-        ('KERNEL32.dll', ('ExitProcess', 'GetStdHandle', 'WriteFile', 'SetLastError', 'GetLastError'), 0x2040, 0x2080, 0x2160),
-        ('MSVCRT.dll', ('strcoll', 'wcscoll', 'strxfrm', 'wcsxfrm', 'towlower', 'towupper', '_initterm', '___lc_codepage_func'), 0x20c0, 0x2110, 0x2170),
+        ('KERNEL32.dll', ('ExitProcess', 'GetStdHandle', 'WriteFile', 'SetLastError', 'GetLastError'), 0x2040, 0x2080, 0x2180),
+        ('MSVCRT.dll', ('strcoll', 'wcscoll', 'strxfrm', 'wcsxfrm', 'towlower', 'towupper', '_initterm', '___lc_codepage_func', 'setlocale', 'localeconv'), 0x20c0, 0x2120, 0x2190),
     )
-    cursor = 0x2180
+    cursor = 0x21a0
     iats = {}
     def put(rva, data):
         assert 0x2000 <= rva and rva + len(data) <= 0x2600
@@ -52,7 +52,7 @@ def build(path):
     cursor = (cursor + 7) & ~7
     data = {}
     for name, value in (
-        ('a', b'\x80\0'), ('b', b'\x7f\0'),
+        ('locale_c', b'C\0'), ('locale_bad', b'en-US\0'), ('a', b'\x80\0'), ('b', b'\x7f\0'),
         ('wa', struct.pack('<3H', 0x8000, 1, 0)),
         ('wb', struct.pack('<2H', 0x7fff, 0)),
         ('dst', b'XXXXXX'), ('wdst', struct.pack('<5H', 9, 9, 9, 9, 9)),
@@ -92,6 +92,20 @@ def build(path):
                               ('towlower', 0xffff, 0xffff), ('towupper', 0x03c9, 0x03c9)):
         imm('ecx', arg); call(name); expect(result)
     call('___lc_codepage_func'); expect(0)
+    for category in range(6):
+        imm('ecx', category); emit(b'\x31\xd2'); call('setlocale')
+        emit(b'\x48\x85\xc0'); fails.append(len(code)); emit(b'\x0f\x84\0\0\0\0')
+        emit(b'\x66\x81\x38\x43\x00'); jne()
+    imm('ecx', 0); lea('rdx', 'locale_c'); call('setlocale')
+    emit(b'\x48\x85\xc0'); fails.append(len(code)); emit(b'\x0f\x84\0\0\0\0')
+    emit(b'\x66\x81\x38\x43\x00'); jne()
+    imm('ecx', 0); lea('rdx', 'locale_bad'); call('setlocale')
+    emit(b'\x48\x85\xc0'); jne()
+    call('localeconv'); emit(b'\x48\x85\xc0'); fails.append(len(code)); emit(b'\x0f\x84\0\0\0\0')
+    emit(b'\x48\x8b\x10\x66\x81\x3a\x2e\x00'); jne()
+    emit(b'\x48\x8b\x50\x08\x80\x3a\x00'); jne()
+    emit(b'\x80\x78\x50\x7f'); jne()
+    call('GetLastError'); expect(0x13572468)
     lea('rcx', 'a'); lea('rdx', 'b'); call('strcoll'); expect(1)
     lea('rcx', 'wa'); lea('rdx', 'wb'); call('wcscoll'); expect(1)
     for name, src, dst, expected, sentinel in (

@@ -513,6 +513,7 @@ int main()
             {"strxfrm", CRT_STRXFRM_OFFSET}, {"wcsxfrm", CRT_WCSXFRM_OFFSET},
             {"towlower", CRT_TOWLOWER_OFFSET}, {"towupper", CRT_TOWUPPER_OFFSET},
             {"_initterm", CRT_INITTERM_OFFSET},
+            {"setlocale", CRT_SETLOCALE_OFFSET}, {"localeconv", CRT_LOCALECONV_OFFSET},
             {"fopen", CRT_FOPEN_OFFSET},
             {"fclose", CRT_FCLOSE_OFFSET},
             {"fread", CRT_FREAD_OFFSET},

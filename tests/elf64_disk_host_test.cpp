@@ -731,7 +731,7 @@ int main(int argc, char** argv)
     Process::PE64::ImagePlan locale_plan{};
     const char* locale_imports[] = {"ExitProcess", "GetStdHandle", "WriteFile",
         "SetLastError", "GetLastError", "strcoll", "wcscoll", "strxfrm",
-        "wcsxfrm", "towlower", "towupper", "_initterm", "___lc_codepage_func"};
+        "wcsxfrm", "towlower", "towupper", "_initterm", "___lc_codepage_func", "setlocale", "localeconv"};
     if (VFS::load_file("/LOCTEST.EXE", image, sizeof(image), &image_size) !=
             VFS::FileLoadResult::Loaded || image_size != 4096 ||
         !Process::PE64::inspect(image, image_size, &locale_plan) ||
@@ -789,7 +789,7 @@ int main(int argc, char** argv)
     Process::PE64::ImagePlan crt_plan{};
     if (VFS::load_file("/CRTTEST.EXE", image, sizeof(image), &image_size) != VFS::FileLoadResult::Loaded ||
         image_size != 3072 || !Process::PE64::inspect(image,image_size,&crt_plan) ||
-        crt_plan.import_count != 15 || crt_plan.import_module_count != 2)
+        crt_plan.import_count != 16 || crt_plan.import_module_count != 2)
         return std::cerr << "FAIL: CRTTEST.EXE metadata\n",1;
     size_t data_exports = 0;
     for (size_t i=0;i<crt_plan.import_count;++i)

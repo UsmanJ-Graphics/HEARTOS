@@ -1,4 +1,5 @@
 #include "kernel/process/winapi_compat.hpp"
+#include "kernel/process/pe64.hpp"
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
@@ -69,10 +70,14 @@ int main()
         {"_errno",CRT_ERRNO_OFFSET},{"__doserrno",CRT_DOSERRNO_OFFSET},
         {"__getmainargs",CRT_GETMAINARGS_OFFSET},{"_acmdln",CRT_ACMDLN_OFFSET},
         {"__initenv",CRT_INITENV_OFFSET},{"_fmode",CRT_FMODE_OFFSET},
-        {"__mb_cur_max",CRT_MB_CUR_MAX_OFFSET}};
+        {"__mb_cur_max",CRT_MB_CUR_MAX_OFFSET},{"getenv",CRT_GETENV_OFFSET}};
     for (auto e:exports)
     {
         uint64_t address=0;
+        Process::PE64::ImportModule module{}; Process::PE64::Import imp{};
+        std::strcpy(module.name,"MSVCRT.dll"); std::strcpy(imp.name,e.name);
+        CHECK(resolve_import(module,imp,0x140003000,&address));
+        CHECK(address==0x140003000ULL+e.offset);
         CHECK(resolve_export("MSVCRT.dll",e.name,0x140003000,&address));
         CHECK(address==0x140003000ULL+e.offset);
         CHECK(!resolve_export("KERNEL32.dll",e.name,0x140003000,&address));
@@ -96,7 +101,11 @@ int main()
     auto err=reinterpret_cast<GetInt>(p+4096), dos=reinterpret_cast<GetInt>(p+4096+0x10);
     auto err2=reinterpret_cast<GetInt>(q+4096), dos2=reinterpret_cast<GetInt>(q+4096+0x10);
     CHECK(err()==reinterpret_cast<int*>(p) && dos()==reinterpret_cast<int*>(p+4));
-    *err()=17; *dos()=51; CHECK(*err2()==0 && *dos2()==0);
+    *err()=17; *dos()=51;
+    using GetEnv = char* (__attribute__((ms_abi)) *)(const char*);
+    auto getenv_empty = reinterpret_cast<GetEnv>(p+4096+CRT_GETENV_OFFSET-CRT_CODE_OFFSET);
+    CHECK(getenv_empty("PATH")==nullptr && getenv_empty("TEMP")==nullptr && getenv_empty("")==nullptr);
+    CHECK(*err()==17 && *dos()==51); CHECK(*err2()==0 && *dos2()==0);
     auto args=reinterpret_cast<GetArgs>(p+4096+0x20);
     int argc=-1, mode=0; char** argv=nullptr; char** env=nullptr;
     CHECK(args(&argc,&argv,&env,0,&mode)==0 && argc==4 && argv && env);

@@ -299,6 +299,9 @@ namespace WinAPI
             equal_ascii_case_insensitive(import.name, "_strnicmp") ||
             equal_ascii_case_insensitive(import.name, "wcslen") ||
             equal_ascii_case_insensitive(import.name, "___lc_codepage_func") ||
+            equal_ascii_case_insensitive(import.name, "getenv") ||
+            equal_ascii_case_insensitive(import.name, "setlocale") ||
+            equal_ascii_case_insensitive(import.name, "localeconv") ||
             equal_ascii_case_insensitive(import.name, "isspace") ||
             equal_ascii_case_insensitive(import.name, "strcoll") ||
             equal_ascii_case_insensitive(import.name, "wcscoll") ||
@@ -550,6 +553,26 @@ namespace WinAPI
             offset = CRT_STRNCMP_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "_strnicmp"))
             offset = CRT_STRNICMP_OFFSET;
+        else if (equal_ascii_case_insensitive(import.name, "setlocale") ||
+                 equal_ascii_case_insensitive(import.name, "localeconv"))
+        {
+            if (!equal_ascii_case_insensitive(module.name, "MSVCRT.dll"))
+            {
+                if (error) *error = Error::UnsupportedImport;
+                return false;
+            }
+            offset = equal_ascii_case_insensitive(import.name, "setlocale")
+                ? CRT_SETLOCALE_OFFSET : CRT_LOCALECONV_OFFSET;
+        }
+        else if (equal_ascii_case_insensitive(import.name, "getenv"))
+        {
+            if (!equal_ascii_case_insensitive(module.name, "MSVCRT.dll"))
+            {
+                if (error) *error = Error::UnsupportedImport;
+                return false;
+            }
+            offset = CRT_GETENV_OFFSET;
+        }
         else if (equal_ascii_case_insensitive(import.name, "___lc_codepage_func"))
         {
             if (!equal_ascii_case_insensitive(module.name, "MSVCRT.dll"))
@@ -870,6 +893,8 @@ namespace WinAPI
             offset == CRT_STRXFRM_OFFSET ||
             offset == CRT_WCSXFRM_OFFSET ||
             offset == CRT_LC_CODEPAGE_OFFSET ||
+            offset == CRT_GETENV_OFFSET ||
+            offset == CRT_SETLOCALE_OFFSET || offset == CRT_LOCALECONV_OFFSET ||
             offset == CRT_INITTERM_OFFSET ||
             offset == CRT_ERRNO_OFFSET ||
             offset == CRT_DOSERRNO_OFFSET ||
@@ -3242,7 +3267,11 @@ namespace WinAPI
         // MSVCRT C locale uses code page zero (no locale-specific code page).
         static const uint8_t lc_codepage[] = {0x31, 0xc0, 0xc3};
         static_assert(sizeof(code) <= CRT_LC_CODEPAGE_OFFSET - CRT_CODE_OFFSET, "CRT locale overlap");
-        static_assert(CRT_LC_CODEPAGE_OFFSET + sizeof(lc_codepage) <= CRT_WRITE_OFFSET, "CRT locale bounds");
+        static_assert(CRT_LC_CODEPAGE_OFFSET + sizeof(lc_codepage) <= CRT_GETENV_OFFSET, "CRT locale bounds");
+        // The supported process environment is permanently empty.
+        static const uint8_t getenv_empty[] = {0x31, 0xc0, 0xc3};
+        static_assert(CRT_GETENV_OFFSET + sizeof(getenv_empty) <= CRT_WRITE_OFFSET, "CRT getenv bounds");
+        copy_code(page, CRT_GETENV_OFFSET - CRT_CODE_OFFSET, getenv_empty, sizeof(getenv_empty));
         copy_code(page, CRT_LC_CODEPAGE_OFFSET - CRT_CODE_OFFSET, lc_codepage, sizeof(lc_codepage));
         static_assert(CRT_WRITE_OFFSET - CRT_CODE_OFFSET + sizeof(crt_console_stubs) <= STUB_PAGE_SIZE,
                       "CRT console extension bounds");
@@ -3255,6 +3284,20 @@ namespace WinAPI
         copy_code(page, 0x400, crt_format_stubs, sizeof(crt_format_stubs));
         copy_code(page, 0x580, crt_input_stubs, sizeof(crt_input_stubs));
         copy_code(page, 0x700, crt_line_stubs, sizeof(crt_line_stubs));
+        // Fixed C locale: category 0..5, query or exact "C" only.
+        // localeconv returns the process-local legacy MSVCRT lconv at state+b10.
+        static const uint8_t locale_stubs[] = {
+            0x83, 0xf9, 0x05, 0x77, 0x18, 0x48, 0x85, 0xd2, 0x74, 0x0b, 0x80, 0x3a,
+            0x43, 0x75, 0x0e, 0x80, 0x7a, 0x01, 0x00, 0x75, 0x08, 0x48, 0x8d, 0x05,
+            0x04, 0x00, 0x00, 0x00, 0xc3, 0x31, 0xc0, 0xc3, 0x43, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x48, 0x8d, 0x05, 0x49, 0xf3, 0xff, 0xff, 0xc3,
+        };
+        static_assert(0x700 + sizeof(crt_line_stubs) <= CRT_SETLOCALE_OFFSET - CRT_CODE_OFFSET, "locale/line overlap");
+        static_assert(CRT_LOCALECONV_OFFSET == CRT_SETLOCALE_OFFSET + 0x30, "locale entry layout");
+        static_assert(CRT_SETLOCALE_OFFSET - CRT_CODE_OFFSET + sizeof(locale_stubs) <= 0x800, "locale/file overlap");
+        static_assert(CRT_LCONV == 0xb10, "localeconv RIP displacement");
+        copy_code(page, CRT_SETLOCALE_OFFSET - CRT_CODE_OFFSET, locale_stubs, sizeof(locale_stubs));
         static_assert(0x800 + sizeof(crt_file_stubs) <= STUB_PAGE_SIZE, "file extension bounds");
         copy_code(page, 0x800, crt_file_stubs, sizeof(crt_file_stubs));
         return true;
@@ -3287,6 +3330,13 @@ namespace WinAPI
         store(12, 1, 4); // fixed C locale
         store(16, guest_base + CRT_CMD, 8);
         store(24, guest_base + CRT_ENV, 8);
+        // Legacy Win64 lconv: ten pointers followed by eight char fields.
+        // Decimal point is "."; all other strings empty; CHAR_MAX (127)
+        // marks unavailable monetary formatting fields.
+        page[CRT_LCONV_STRINGS] = '.';
+        for (size_t i = 0; i < 10; ++i)
+            store(CRT_LCONV + i * 8, guest_base + CRT_LCONV_STRINGS + (i ? 2 : 0), 8);
+        for (size_t i = 0; i < 8; ++i) page[CRT_LCONV + 80 + i] = 127;
         // Legacy 48-byte FILE slots; only address identity and descriptor are
         // supported. No buffering or file-backed streams are constructed.
         for (size_t fd = 0; fd < 3; ++fd)
