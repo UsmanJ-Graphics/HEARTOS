@@ -133,6 +133,7 @@ constexpr uint32_t SET_LAST_ERROR_OFFSET = 0x680;
     constexpr uint32_t CRT_FPUTS_OFFSET = CRT_CODE_OFFSET + 0x1c0;
     constexpr uint32_t CRT_FWRITE_OFFSET = CRT_CODE_OFFSET + 0x220;
     constexpr uint32_t CRT_FFLUSH_OFFSET = CRT_CODE_OFFSET + 0x2a0;
+    constexpr uint32_t CRT_SETVBUF_OFFSET = CRT_CODE_OFFSET + 0x3d0;
     constexpr uint32_t CRT_PRINTF_OFFSET = CRT_CODE_OFFSET + 0x400;
     constexpr uint32_t CRT_FPRINTF_OFFSET = CRT_CODE_OFFSET + 0x440;
     constexpr uint32_t CRT_VFPRINTF_OFFSET = CRT_CODE_OFFSET + 0x480;

@@ -1146,3 +1146,7 @@ entries resolved, 44 unresolved. QEMU acceptance of this increment pending.
 ### Phase 17-A.3 — bounded C-locale classification
 
 Added MSVCRT `iswctype` for the fixed ASCII C locale, with 16-bit input and mask semantics. Existing RX offsets are unchanged. Native synthetic tests cover all 65536 input values and representative masks; guest acceptance remains pending. Non-ASCII locale classification is not implemented.
+
+### Phase 17-A.4 — unbuffered stream configuration
+
+MSVCRT `setvbuf` accepts `_IONBF` (4) on standard streams and live process-local file slots. Streams already perform unbuffered I/O; buffer and size are ignored for this mode. Other modes and invalid stream identities return -1 through the existing CRT error path. No buffered I/O, stream ownership changes or new kernel interfaces are introduced. FILETEST exercises the supported mode and rejection of full buffering; native tests cover invalid identities and DLL resolution. Guest acceptance pending.

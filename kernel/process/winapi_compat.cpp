@@ -303,6 +303,7 @@ namespace WinAPI
             equal_ascii_case_insensitive(import.name, "setlocale") ||
             equal_ascii_case_insensitive(import.name, "localeconv") ||
             equal_ascii_case_insensitive(import.name, "iswctype") ||
+            equal_ascii_case_insensitive(import.name, "setvbuf") ||
             equal_ascii_case_insensitive(import.name, "isspace") ||
             equal_ascii_case_insensitive(import.name, "strcoll") ||
             equal_ascii_case_insensitive(import.name, "wcscoll") ||
@@ -582,6 +583,15 @@ namespace WinAPI
                 return false;
             }
             offset = CRT_LC_CODEPAGE_OFFSET;
+        }
+        else if (equal_ascii_case_insensitive(import.name, "setvbuf"))
+        {
+            if (!equal_ascii_case_insensitive(module.name, "MSVCRT.dll"))
+            {
+                if (error) *error = Error::UnsupportedImport;
+                return false;
+            }
+            offset = CRT_SETVBUF_OFFSET;
         }
         else if (equal_ascii_case_insensitive(import.name, "iswctype"))
         {
@@ -905,6 +915,7 @@ namespace WinAPI
             offset == CRT_LC_CODEPAGE_OFFSET ||
             offset == CRT_GETENV_OFFSET ||
             offset == CRT_ISWCTYPE_OFFSET ||
+            offset == CRT_SETVBUF_OFFSET ||
             offset == CRT_SETLOCALE_OFFSET || offset == CRT_LOCALECONV_OFFSET ||
             offset == CRT_INITTERM_OFFSET ||
             offset == CRT_ERRNO_OFFSET ||
@@ -3306,6 +3317,14 @@ namespace WinAPI
         static_assert(0x580 + sizeof(crt_input_stubs) <= 0x700, "input extension overlap");
         static_assert(0x700 + sizeof(crt_line_stubs) <= STUB_PAGE_SIZE, "line extension bounds");
         copy_code(page, CRT_WRITE_OFFSET - CRT_CODE_OFFSET, crt_console_stubs, sizeof(crt_console_stubs));
+        // setvbuf: existing unbuffered streams only (_IONBF=4).
+        // Calls file status_slot at +0xd00; errors tail-jump to +0x365.
+        static const uint8_t setvbuf_code[] = {
+            0x41, 0x83, 0xf8, 0x04, 0x75, 0x15, 0x48, 0x83, 0xec, 0x28, 0xe8, 0x21, 0x09, 0x00, 0x00, 0x48, 0x83, 0xc4, 0x28, 0x48, 0x85, 0xc0, 0x74, 0x0d, 0x31, 0xc0, 0xc3, 0xb8, 0xea, 0xff, 0xff, 0xff, 0xe9, 0x70, 0xff, 0xff, 0xff, 0xb8, 0xf7, 0xff, 0xff, 0xff, 0xe9, 0x66, 0xff, 0xff, 0xff
+        };
+        static_assert(0x100 + sizeof(crt_console_stubs) <= 0x3d0, "setvbuf console overlap");
+        static_assert(0x3d0 + sizeof(setvbuf_code) <= 0x400, "setvbuf format overlap");
+        copy_code(page, 0x3d0, setvbuf_code, sizeof(setvbuf_code));
         copy_code(page, 0x400, crt_format_stubs, sizeof(crt_format_stubs));
         copy_code(page, 0x580, crt_input_stubs, sizeof(crt_input_stubs));
         copy_code(page, 0x700, crt_line_stubs, sizeof(crt_line_stubs));
