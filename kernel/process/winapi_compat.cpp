@@ -323,6 +323,7 @@ namespace WinAPI
             equal_ascii_case_insensitive(import.name, "__initenv") ||
             equal_ascii_case_insensitive(import.name, "_write") ||
             equal_ascii_case_insensitive(import.name, "__iob_func") ||
+            equal_ascii_case_insensitive(import.name, "_fdopen") ||
             equal_ascii_case_insensitive(import.name, "_fileno") ||
             equal_ascii_case_insensitive(import.name, "fputc") ||
             equal_ascii_case_insensitive(import.name, "putc") ||
@@ -691,6 +692,7 @@ namespace WinAPI
         }
         else if (equal_ascii_case_insensitive(import.name, "_write") ||
                  equal_ascii_case_insensitive(import.name, "__iob_func") ||
+                 equal_ascii_case_insensitive(import.name, "_fdopen") ||
                  equal_ascii_case_insensitive(import.name, "_fileno") ||
                  equal_ascii_case_insensitive(import.name, "fputc") ||
                  equal_ascii_case_insensitive(import.name, "putc") ||
@@ -705,6 +707,7 @@ namespace WinAPI
             }
             if (equal_ascii_case_insensitive(import.name, "_write")) offset = CRT_WRITE_OFFSET;
             else if (equal_ascii_case_insensitive(import.name, "__iob_func")) offset = CRT_IOB_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "_fdopen")) offset = CRT_FDOPEN_OFFSET;
             else if (equal_ascii_case_insensitive(import.name, "_fileno")) offset = CRT_FILENO_OFFSET;
             else if (equal_ascii_case_insensitive(import.name, "fputc") ||
                      equal_ascii_case_insensitive(import.name, "putc")) offset = CRT_FILE_PUTC_OFFSET;
@@ -948,7 +951,7 @@ namespace WinAPI
             offset == CRT_ACMDLN_OFFSET ||
             offset == CRT_INITENV_OFFSET ||
             offset == CRT_WRITE_OFFSET || offset == CRT_IOB_OFFSET ||
-            offset == CRT_FILENO_OFFSET || offset == CRT_FPUTC_OFFSET ||
+            offset == CRT_FDOPEN_OFFSET || offset == CRT_FILENO_OFFSET || offset == CRT_FPUTC_OFFSET ||
             offset == CRT_FPUTS_OFFSET || offset == CRT_FWRITE_OFFSET ||
             offset == CRT_FFLUSH_OFFSET || offset == CRT_PRINTF_OFFSET ||
             offset == CRT_FPRINTF_OFFSET || offset == CRT_VFPRINTF_OFFSET || offset == CRT_SPRINTF_OFFSET ||

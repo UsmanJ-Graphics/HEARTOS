@@ -470,8 +470,17 @@ namespace VFS
         {
             uint8_t source_bytes[MAX_FILE_SIZE];
             size_t source_size = 0;
-            const ReadOnlyLoadResult load_result = loader(
+            ReadOnlyLoadResult load_result = loader(
                 path, source_bytes, sizeof(source_bytes), &source_size);
+            // A transient backing-store read failure must not be treated as
+            // absence. Retry the read-only lookup once; persistent errors
+            // still fail closed, including for CREATE requests.
+            if (load_result == ReadOnlyLoadResult::Error)
+            {
+                source_size = 0;
+                load_result = loader(path, source_bytes, sizeof(source_bytes),
+                                     &source_size);
+            }
             if (load_result == ReadOnlyLoadResult::Error)
                 return EIO_VALUE;
             if (load_result == ReadOnlyLoadResult::TooLarge)

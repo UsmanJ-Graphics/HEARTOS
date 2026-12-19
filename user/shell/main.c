@@ -1276,6 +1276,21 @@ static void execute_tree(const char* directory,
         write_text("No files found.\r\n");
 }
 
+static int file_self_test_result(const char* operation, uint64_t actual,
+                                 uint64_t expected)
+{
+    if (actual == expected)
+        return 1;
+    write_text("[ERROR] File self-test ");
+    write_text(operation);
+    write_text(": actual=");
+    write_hex(actual);
+    write_text(" expected=");
+    write_hex(expected);
+    write_text("\r\n");
+    return 0;
+}
+
 static int file_syscall_self_test(void)
 {
     static const char path[] = "/.syscall-check";
@@ -1285,30 +1300,35 @@ static int file_syscall_self_test(void)
         path, FILE_OPEN_READ | FILE_OPEN_WRITE | FILE_OPEN_CREATE |
                   FILE_OPEN_TRUNCATE);
     if (descriptor < 0)
+    {
+        write_text("[ERROR] File self-test open: result=");
+        write_hex((uint64_t)(int64_t)descriptor);
+        write_text("\r\n");
         return 0;
+    }
 
-    int passed = syscall3(SYS_WRITE_FILE, (uint32_t)descriptor, 0, 1) ==
-                 (uint64_t)-14;
-    const uint64_t written = syscall3(
+    int passed = file_self_test_result("null write", syscall3(
+        SYS_WRITE_FILE, (uint32_t)descriptor, 0, 1), (uint64_t)-14);
+    passed &= file_self_test_result("write", syscall3(
         SYS_WRITE_FILE, (uint32_t)descriptor,
-        (uint64_t)(uintptr_t)expected, sizeof(expected));
-    passed = passed && written == sizeof(expected);
-    passed = passed && syscall2(SYS_SEEK_FILE,
-                                (uint32_t)descriptor, 0) == 0;
-    passed = passed && syscall3(SYS_READ_FILE, (uint32_t)descriptor,
-                                0, 1) == (uint64_t)-14;
+        (uint64_t)(uintptr_t)expected, sizeof(expected)), sizeof(expected));
+    passed &= file_self_test_result("seek", syscall2(
+        SYS_SEEK_FILE, (uint32_t)descriptor, 0), 0);
+    passed &= file_self_test_result("null read", syscall3(
+        SYS_READ_FILE, (uint32_t)descriptor, 0, 1), (uint64_t)-14);
     const uint64_t bytes_read = syscall3(
         SYS_READ_FILE, (uint32_t)descriptor,
         (uint64_t)(uintptr_t)received, sizeof(received));
-    passed = passed && bytes_read == sizeof(expected);
-    for (size_t index = 0; index < sizeof(expected); ++index)
-        passed = passed && received[index] == expected[index];
-
-    const uint64_t close_result = syscall1(
-        SYS_CLOSE_FILE, (uint32_t)descriptor);
-    const uint64_t stale_result = syscall1(
-        SYS_CLOSE_FILE, (uint32_t)descriptor);
-    return passed && close_result == 0 && stale_result == (uint64_t)-9;
+    passed &= file_self_test_result("read", bytes_read, sizeof(expected));
+    if (bytes_read == sizeof(expected))
+        for (size_t index = 0; index < sizeof(expected); ++index)
+            passed &= file_self_test_result("read byte", received[index],
+                                            expected[index]);
+    passed &= file_self_test_result("close", syscall1(
+        SYS_CLOSE_FILE, (uint32_t)descriptor), 0);
+    passed &= file_self_test_result("stale close", syscall1(
+        SYS_CLOSE_FILE, (uint32_t)descriptor), (uint64_t)-9);
+    return passed;
 }
 
 #ifdef HEARTOS_SHELL_HOST_TEST

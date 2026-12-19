@@ -8,6 +8,7 @@
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#x); std::exit(1); } } while (0)
 static unsigned char contents[4096];
 static size_t length, position;
+static uint32_t open_flags;
 static bool opened, fail_io, fail_close, append_mode;
 extern "C" __attribute__((ms_abi)) int64_t fake_syscall(
     uint64_t a, uint64_t b, uint64_t c, uint64_t n)
@@ -15,12 +16,13 @@ extern "C" __attribute__((ms_abi)) int64_t fake_syscall(
     if (n==7) {
         if (std::strcmp(reinterpret_cast<const char*>(a),"/TEST.TXT")) return -2;
         if (opened) return -24;
-        opened=true; append_mode=(b & 16)!=0;
+        opened=true; open_flags=static_cast<uint32_t>(b); append_mode=(b & 16)!=0;
         position=append_mode && !(b & 1) ? length : 0;
         if (b & 8) length=0;
         return 3;
     }
     if (!opened || a!=3) return -9;
+    if (n==85) return (open_flags & 19)==(b & 19) ? 3 : -22;
     if (n==39) { *reinterpret_cast<int64_t*>(b)=static_cast<int64_t>(length); return 0; }
     if (n==40) {
         if (c>2) return -22;
@@ -69,11 +71,35 @@ int main(int argc,char** argv)
     auto write=reinterpret_cast<IO>(code+0x990);
     using Flush=int (__attribute__((ms_abi)) *)(void*);
     auto flush=reinterpret_cast<Flush>(code+0xfc0);
+    using Attach=void* (__attribute__((ms_abi)) *)(int,const char*);
+    auto attach=reinterpret_cast<Attach>(code+0xb2c);
+    uint64_t attach_addr=0;
+    CHECK(Process::WinAPI::resolve_export("MSVCRT.dll","_fdopen",0x50000000,&attach_addr));
+    CHECK(attach_addr==0x50000000+Process::WinAPI::CRT_FDOPEN_OFFSET);
+    CHECK(!Process::WinAPI::resolve_export("KERNEL32.dll","_fdopen",0x50000000,&attach_addr));
+    CHECK(!attach(3,"r") && !attach(-1,"r") && !attach(0,"r"));
+    CHECK(fake_syscall(reinterpret_cast<uint64_t>("/TEST.TXT"),3,0,7)==3);
+    length=12; position=4;
+    CHECK(!attach(3,"w") && !attach(3,"a+") && !attach(3,"r++"));
+    CHECK(!attach(3,nullptr) && opened && length==12 && position==4);
+    void* attached=attach(3,"w+b"); CHECK(attached);
+    CHECK(length==12 && position==4 && opened);
+    CHECK(!attach(3,"r+") && opened);
+    CHECK(close(attached)==0 && !opened && !attach(3,"r+"));
+    CHECK(fake_syscall(reinterpret_cast<uint64_t>("/TEST.TXT"),22,0,7)==3);
+    CHECK(!attach(3,"w"));
+    attached=attach(3,"ab"); CHECK(attached && close(attached)==0);
+    CHECK(fake_syscall(reinterpret_cast<uint64_t>("/TEST.TXT"),1,0,7)==3);
+    for (int i=0;i<8;++i) { uint32_t occupied=static_cast<uint32_t>(10+i); std::memcpy(mem+0xc00+48*i+28,&occupied,4); }
+    CHECK(!attach(3,"r") && opened);
+    for (int i=0;i<8;++i) std::memset(mem+0xc00+48*i+28,0,4);
+    attached=attach(3,"rb"); CHECK(attached && close(attached)==0);
     CHECK(flush(nullptr)==0);
     CHECK(flush(mem+0x100)==-1);
     CHECK(!open("/TEST.TXT","x"));
     CHECK(!open("/MISSING","r"));
     void* stream=open("/TEST.TXT","wb"); CHECK(stream);
+    CHECK(!attach(3,"wb") && opened);
     using Setvbuf=int (__attribute__((ms_abi)) *)(void*,char*,int,size_t);
     auto setvbuf=reinterpret_cast<Setvbuf>(code+0x3d0);
     uint64_t addr=0;

@@ -35,6 +35,7 @@ namespace
     {
         bool used;
         VFS::Handle handle;
+        uint32_t flags;
     };
 
     struct LocalAtom
@@ -534,7 +535,8 @@ namespace
         IPC::Message message{};
         char parent_file_byte = 0;
         process_test_fd_isolated = Process::read_file(
-            process_test_parent_fd, &parent_file_byte, 1) == EBADF_VALUE;
+            process_test_parent_fd, &parent_file_byte, 1) == EBADF_VALUE &&
+            Process::validate_fdopen(process_test_parent_fd, 3) == EBADF_VALUE;
         message.type = 0x495043;
         message.size = 3;
         message.payload[0] = 'I';
@@ -746,6 +748,10 @@ namespace
         process_test_parent_fd = file_descriptor >=
                 static_cast<int32_t>(Process::FIRST_FILE_DESCRIPTOR)
             ? static_cast<uint32_t>(file_descriptor) : UINT32_MAX;
+        const bool attach_valid = file_descriptor >= 0 &&
+            Process::validate_fdopen(static_cast<uint32_t>(file_descriptor), 3) == file_descriptor &&
+            Process::validate_fdopen(static_cast<uint32_t>(file_descriptor), 1) == -22 &&
+            Process::validate_fdopen(static_cast<uint32_t>(file_descriptor), 23) == -22;
         const bool file_written = file_descriptor >= 0 &&
             Process::write_file(static_cast<uint32_t>(file_descriptor),
                                 file_contents, sizeof(file_contents) - 1) ==
@@ -783,7 +789,8 @@ namespace
         const bool closed_fd_rejected = file_descriptor >= 0 &&
             Process::read_file(static_cast<uint32_t>(file_descriptor),
                                file_copy, 1) == EBADF_VALUE;
-        process_test_fd_round_trip = file_written && file_rewound &&
+        process_test_fd_round_trip = attach_valid && file_written && file_rewound &&
+            Process::validate_fdopen(static_cast<uint32_t>(file_descriptor), 3) == EBADF_VALUE &&
             file_matches && file_closed && closed_fd_rejected;
 
         process_test_user_ipc_passed = process_test_child_identity_valid &&
@@ -2138,7 +2145,7 @@ namespace Process
         const int32_t result = VFS::open(path, flags, &handle);
         if (result == 0)
         {
-            process->file_descriptors[descriptor_index] = {true, handle};
+            process->file_descriptors[descriptor_index] = {true, handle, flags};
             restore_interrupts(interrupt_flags);
             return static_cast<int32_t>(FIRST_FILE_DESCRIPTOR +
                                         descriptor_index);
@@ -2263,6 +2270,31 @@ namespace Process
         const int64_t result = VFS::seek_from(
             file_descriptor.handle, offset, origin);
         restore_interrupts(interrupt_flags);
+        return result;
+    }
+
+    int32_t validate_fdopen(uint32_t descriptor, uint32_t flags)
+    {
+        constexpr uint32_t access = VFS::READ | VFS::WRITE | VFS::APPEND;
+        if (flags != 1 && flags != 3 && flags != 14 && flags != 15 &&
+            flags != 22 && flags != 23)
+            return -22;
+        if (!process_table_initialized)
+            return ESRCH_VALUE;
+        if (descriptor < FIRST_FILE_DESCRIPTOR ||
+            descriptor - FIRST_FILE_DESCRIPTOR >= MAX_PROCESS_FILE_DESCRIPTORS)
+            return EBADF_VALUE;
+        const uint64_t saved = save_and_disable_interrupts();
+        const ProcessControlBlock* process = find_process(Scheduler::current_process_id());
+        int32_t result = ESRCH_VALUE;
+        if (process && process->state != State::Exited)
+        {
+            const auto& entry = process->file_descriptors[descriptor - FIRST_FILE_DESCRIPTOR];
+            result = !entry.used ? EBADF_VALUE :
+                (entry.flags & access) != (flags & access) ? -22 :
+                static_cast<int32_t>(descriptor);
+        }
+        restore_interrupts(saved);
         return result;
     }
 

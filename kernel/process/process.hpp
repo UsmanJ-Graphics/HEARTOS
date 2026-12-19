@@ -113,6 +113,7 @@ namespace Process
                            VFS::SeekOrigin origin);
     /* Size of the file behind one of the current process's descriptors. */
     int64_t get_file_size(uint32_t descriptor);
+    int32_t validate_fdopen(uint32_t descriptor, uint32_t flags);
     int32_t close_file(uint32_t descriptor);
     /* Fixed-capacity per-process local string atom table (0xC000..0xC01F). */
     int32_t add_local_atom(const char* name);

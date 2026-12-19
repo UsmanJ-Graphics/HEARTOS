@@ -1540,6 +1540,14 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         return 0;
     }
 
+    if (number == Syscall::CRT_FDOPEN)
+    {
+        number = argument1 > UINT32_MAX || argument2 > UINT32_MAX
+            ? EINVAL_VALUE : static_cast<uint64_t>(Process::validate_fdopen(
+                static_cast<uint32_t>(argument1), static_cast<uint32_t>(argument2)));
+        return 0;
+    }
+
     if (number == Syscall::GET_FILE_SIZE)
     {
         /* argument1 = descriptor, argument2 = user int64_t* destination.

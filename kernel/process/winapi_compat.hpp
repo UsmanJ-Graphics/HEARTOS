@@ -150,6 +150,7 @@ constexpr uint32_t SET_LAST_ERROR_OFFSET = 0x680;
     constexpr uint32_t CRT_LOCALECONV_OFFSET = CRT_CODE_OFFSET + 0x7c0;
     constexpr uint32_t CRT_LCONV = 0xb10;
     constexpr uint32_t CRT_LCONV_STRINGS = CRT_LCONV + 88;
+    constexpr uint32_t CRT_FDOPEN_OFFSET = CRT_CODE_OFFSET + 0xb2c;
     constexpr uint32_t CRT_FOPEN_OFFSET = CRT_CODE_OFFSET + 0x800;
     constexpr uint32_t CRT_FCLOSE_OFFSET = CRT_CODE_OFFSET + 0x920;
     constexpr uint32_t CRT_FREAD_OFFSET = CRT_CODE_OFFSET + 0x980;

@@ -27,6 +27,19 @@ static int expect_path(const char* input, const char* current_directory,
 
 int main(void)
 {
+    char diagnostic[256] = {};
+    shell_capture_output = diagnostic;
+    shell_capture_capacity = sizeof(diagnostic);
+    shell_capture_length = 0;
+    if (!file_self_test_result("seek", 0, 0) || diagnostic[0] ||
+        file_self_test_result("null read", (uint64_t)-9, (uint64_t)-14) ||
+        strcmp(diagnostic, "[ERROR] File self-test null read: "
+               "actual=0xFFFFFFFFFFFFFFF7 expected=0xFFFFFFFFFFFFFFF2\r\n"))
+        return 1;
+    shell_capture_output = NULL;
+    shell_capture_capacity = 0;
+    shell_capture_length = 0;
+
     char username[USERNAME_CAPACITY] = "guest";
     if (!set_shell_username(username, "usman") ||
         strcmp(username, "usman") != 0 ||

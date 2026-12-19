@@ -31,17 +31,19 @@ length_fail:
  jmp fail
 .org 0x800
 fopen:
+ xor r9d,r9d
+mode_start:
  test rcx,rcx
- jz invalid
+ jz mode_invalid
  test rdx,rdx
- jz invalid
+ jz mode_invalid
  movzx eax,byte ptr [rdx]
  cmp eax,'r'
  je mode_read
  cmp eax,'w'
  je mode_write
  cmp eax,'a'
- jne invalid
+ jne mode_invalid
  mov r8d,22 /* WRITE|CREATE|APPEND */
  jmp mode_tail
 mode_write:
@@ -50,7 +52,7 @@ mode_write:
 mode_read:
  mov r8d,1
 mode_tail:
- xor r9d,r9d /* seen modifiers */
+ /* r9 bits 0/1 track modifiers; bit 2 selects descriptor attach */
 mode_next:
  inc rdx
  movzx eax,byte ptr [rdx]
@@ -59,48 +61,72 @@ mode_next:
  cmp eax,'b'
  je mode_binary
  cmp eax,'+'
- jne invalid
- test r9d,2
- jnz invalid
- or r9d,2
+ jne mode_invalid
+ test r9b,2
+ jnz mode_invalid
+ or r9b,2
  or r8d,3 /* READ|WRITE */
  jmp mode_next
 mode_binary:
- test r9d,1
- jnz invalid
- or r9d,1
+ test r9b,1
+ jnz mode_invalid
+ or r9b,1
  jmp mode_next
+mode_invalid:
+ jmp invalid
 find_slot:
  lea r10,[rip+slots]
- mov r11d,8
+ push 8
+ pop r11
+ xor edx,edx
 slot_loop:
- cmp dword ptr [r10+28],0
- je open_slot
+ mov eax,[r10+28]
+ test eax,eax
+ jnz occupied
+ test rdx,rdx
+ cmovz rdx,r10
+ jmp next_slot
+occupied:
+ test r9b,4
+ jz next_slot
+ dec eax
+ cmp eax,ecx
+ je invalid
+next_slot:
  add r10,48
  dec r11d
  jnz slot_loop
- mov eax,-24
+ mov r10,rdx
+ test r10,r10
+ jnz open_slot
+ push -24
+ pop rax
  jmp failure
 open_slot:
  sub rsp,0x38
  mov [rsp+0x20],r10
  mov [rsp+0x28],r8
  mov edx,r8d
- mov eax,7
+ push 7
+ pop rax
+ test r9b,4
+ jz do_open
+ mov ecx,ecx
+ mov al,85
+do_open:
  call syscall
  test eax,eax
  js open_fail
  mov r10,[rsp+0x20]
- mov dword ptr [r10],0 /* discard stale pushback on slot reuse */
+ xor edx,edx
+ mov [r10],edx /* discard stale pushback on slot reuse */
  inc eax
  mov [r10+28],eax
  mov r8d,[rsp+0x28]
- test r8d,1
- jz open_write
- mov dword ptr [r10+24],5
- jmp open_done
-open_write:
- mov dword ptr [r10+24],6
+ and r8d,1
+ xor r8d,1
+ add r8d,5
+ mov [r10+24],r8d
 open_done:
  mov rax,r10
  add rsp,0x38
@@ -109,7 +135,8 @@ open_fail:
  add rsp,0x38
  jmp failure
 invalid:
- mov eax,-22
+ push -22
+ pop rax
 failure:
  sub rsp,0x28
  call fail
@@ -264,6 +291,11 @@ found:
  jz bad
  dec eax
  ret
+.org 0xb2c
+fdopen:
+ mov ecx,ecx
+ mov r9d,4
+ jmp mode_start
 .org 0xb40
 syscall:
 .ifdef NATIVE_TEST
