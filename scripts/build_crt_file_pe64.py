@@ -43,7 +43,7 @@ def build(path):
     iats = {}
     for i,(dll,names) in enumerate((
         ('KERNEL32.dll',('ExitProcess','SetLastError','GetLastError')),
-        ('MSVCRT.dll',('fopen','fclose','fread','fwrite','printf','fseek','ftell','rewind','feof','ferror','clearerr','fgetc','ungetc','fputc','fgets','fputs','fflush')),
+        ('MSVCRT.dll',('fopen','fclose','fread','fwrite','printf','fseek','ftell','rewind','feof','ferror','clearerr','fgetc','ungetc','fputc','fgets','fputs','fflush','fgetpos','fsetpos')),
     )):
         mod=alloc(dll.encode()+b'\0')
         ilt=alloc(bytes((len(names)+1)*8),8)
@@ -57,7 +57,7 @@ def build(path):
     path_rva=alloc(b'/CRTFILE.TXT\0')
     wm=alloc(b'wb\0'); rm=alloc(b'rb\0'); am=alloc(b'a+b\0')
     payload=alloc(b'Hello HeartOS!\0')
-    output=alloc(bytes(15)); linebuf=alloc(bytes(32)); suffix=alloc(b'\n\0')
+    output=alloc(bytes(15)); linebuf=alloc(bytes(32)); suffix=alloc(b'\n\0'); saved_pos=alloc(bytes(8),8)
     success=alloc(b'Win64 CRT file stream round trip passed.\n\0')
     code=bytearray(); failures=[]
     def emit(b): code.extend(b)
@@ -105,9 +105,14 @@ def build(path):
     emit(b'\x4c\x89\xe1'); call('fgetc'); imm(b'\x3d',ord('H')); branch()
     imm(b'\xb9',ord('Z')); emit(b'\x4c\x89\xe2'); call('ungetc')
     imm(b'\x3d',ord('Z')); branch()
+    emit(b'\x4c\x89\xe1'); rel(b'\x48\x8d\x15',saved_pos); call('fgetpos')
+    emit(b'\x85\xc0'); branch()
     rel(b'\x48\x8d\x0d',linebuf); imm(b'\xba',32); emit(b'\x4d\x89\xe0'); call('fgets')
     rel(b'\x48\x8d\x15',linebuf); emit(b'\x48\x39\xd0'); branch()
     emit(b'\x80\x3a\x5a'); branch()
+    emit(b'\x4c\x89\xe1'); rel(b'\x48\x8d\x15',saved_pos); call('fsetpos')
+    emit(b'\x85\xc0'); branch()
+    emit(b'\x4c\x89\xe1'); call('fgetc'); imm(b'\x3d',ord('H')); branch()
     close()
     rel(b'\x48\x8d\x0d',payload); rel(b'\x48\x8d\x15',output)
     imm(b'\x41\xb8',14)

@@ -513,6 +513,17 @@ int main()
             {"strxfrm", CRT_STRXFRM_OFFSET}, {"wcsxfrm", CRT_WCSXFRM_OFFSET},
             {"towlower", CRT_TOWLOWER_OFFSET}, {"towupper", CRT_TOWUPPER_OFFSET},
             {"_initterm", CRT_INITTERM_OFFSET},
+            {"fopen", CRT_FOPEN_OFFSET},
+            {"fclose", CRT_FCLOSE_OFFSET},
+            {"fread", CRT_FREAD_OFFSET},
+            {"fgetpos", CRT_FGETPOS_OFFSET},
+            {"fsetpos", CRT_FSETPOS_OFFSET},
+            {"fseek", CRT_FSEEK_OFFSET},
+            {"ftell", CRT_FTELL_OFFSET},
+            {"rewind", CRT_REWIND_OFFSET},
+            {"feof", CRT_FEOF_OFFSET},
+            {"ferror", CRT_FERROR_OFFSET},
+            {"clearerr", CRT_CLEARERR_OFFSET},
         };
         for (const auto& item : locale)
         {
@@ -523,7 +534,7 @@ int main()
                 address != 0x50000000 + item.offset ||
                 !resolve_export("MSVCRT.dll", item.name, 0x50000000, &address, &error) ||
                 address != 0x50000000 + item.offset)
-                return std::fputs("FAIL: C-locale resolution\n", stderr), 1;
+                return std::fputs("FAIL: CRT static/dynamic resolution\n", stderr), 1;
             // The fixed import-module field holds at most 31 characters plus NUL.
             // Exercise a representable API-set name through both paths, and
             // the full overlong name only through the bounded string resolver.
@@ -537,7 +548,7 @@ int main()
                     error != Error::UnsupportedImport ||
                     resolve_export(name, item.name, 0x50000000, &address, &error) ||
                     error != Error::UnsupportedImport)
-                    return std::fputs("FAIL: C-locale wrong DLL\n", stderr), 1;
+                    return std::fputs("FAIL: CRT wrong DLL\n", stderr), 1;
             }
             constexpr char overlong_module[] = "api-ms-win-crt-string-l1-1-0.dll";
             static_assert(sizeof(overlong_module) == sizeof(crt.name) + 1,
@@ -546,7 +557,7 @@ int main()
                 error != Error::UnsupportedModule)
                 return std::fputs("FAIL: C-locale overlong DLL\n", stderr), 1;
         }
-        std::puts("PASS: six C-locale imports and MSVCRT _initterm dynamic resolution");
+        std::puts("PASS: C-locale, _initterm and file-stream static/dynamic resolution");
     }
     Process::PE64::ImportModule module{};
     Process::PE64::Import import{};

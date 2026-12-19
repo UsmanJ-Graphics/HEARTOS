@@ -334,14 +334,22 @@ tell_fail:
  ret
 .org 0xc40
 rewind:
- sub rsp,0x28
- mov [rsp+0x20],rcx
- xor edx,edx
- xor r8d,r8d
- call fseek
- mov rcx,[rsp+0x20]
- call clearerr
- add rsp,0x28
+ jmp rewind_impl
+.org 0xc50
+fgetpos:
+ sub rsp,0x38
+ mov [rsp+0x20],rdx
+ test rdx,rdx
+ jz pos_invalid
+ call ftell
+ test eax,eax
+ js getpos_done
+ mov rdx,[rsp+0x20]
+ cdqe
+ mov [rdx],rax
+ xor eax,eax
+getpos_done:
+ add rsp,0x38
  ret
 .org 0xc80
 feof:
@@ -368,6 +376,16 @@ clearerr:
 status_zero:
  xor eax,eax
  ret
+.org 0xcd8
+rewind_impl:
+ sub rsp,0x28
+ mov [rsp+0x20],rcx
+ xor edx,edx
+ xor r8d,r8d
+ call fseek
+ mov rcx,[rsp+0x20]
+ add rsp,0x28
+ jmp clearerr
 .org 0xd00
 status_slot:
  /* Accept standard FILE identities and live file slots. */
@@ -391,6 +409,10 @@ status_ret:
  ret
 
 /* Character and line operations. Standard streams retain the C3/C4 paths. */
+.org 0xd30
+pos_invalid:
+ mov eax,-22
+ jmp seek_fail
 .org 0xd40
 file_getc:
  lea rax,[rip+state+0xa00]
@@ -441,6 +463,17 @@ push_bad:
 push_fail:
  mov eax,-1
  ret
+.org 0xdf0
+fsetpos:
+ sub rsp,0x38
+ test rdx,rdx
+ jz pos_invalid
+ mov rdx,[rdx]
+ cmp rdx,0x7fffffff
+ ja pos_invalid
+ add rsp,0x38
+ xor r8d,r8d
+ jmp fseek
 .org 0xe20
 file_putc:
  lea rax,[rip+state+0xa00]

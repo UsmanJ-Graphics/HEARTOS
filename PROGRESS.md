@@ -1113,3 +1113,13 @@ objects compiled. The supplied QEMU log confirms a clean boot with zero
 errors/warnings, `hrun couttest.exe`, output `CRT output: ABCD!`,
 `Win64 CRT unbuffered console output passed.`, and exit code zero. This
 verifies only COUTTEST's bounded subset; Phase 17 remains open.
+
+## Phase 17 — C10: target import audit and CRT resolver parity
+
+The C9 snapshot target has 145 named import entries (59 KERNEL32, 86
+MSVCRT). Direct host calls to the resolver match 97 entries; 48 remain
+unresolved, first KERNEL32!GetThreadContext. Dynamic resolution previously
+matched 92 entries. Added the eleven existing file-stream names to the
+CRT dynamic allowlist, preserving all stub offsets and module restrictions.
+Both paths now match 97 target entries. Focused WinAPI and CRT file host
+checks passed. No target execution or new runtime semantics; QEMU pending.

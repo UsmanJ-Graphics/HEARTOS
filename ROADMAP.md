@@ -196,3 +196,6 @@ checked only by the boot self-tests (`make run-uefi`).
 - [ ] Broader user-space Windows runtime (file writes, async I/O, threads, and additional Win32 APIs)
 - GUI subsystem and window/message APIs
 - Dynamic linking and broader Win32 compatibility
+
+- [x] C10 target import audit and existing CRT file-stream dynamic resolver parity (host checks; 97/145 static and dynamic matches)
+- [ ] C10 QEMU regression; remaining 48 target import entries and runtime semantics

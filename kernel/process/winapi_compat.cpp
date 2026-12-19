@@ -329,7 +329,18 @@ namespace WinAPI
             equal_ascii_case_insensitive(import.name, "getc") ||
                  equal_ascii_case_insensitive(import.name, "fgetc") ||
             equal_ascii_case_insensitive(import.name, "ungetc") ||
-            equal_ascii_case_insensitive(import.name, "fgets");
+            equal_ascii_case_insensitive(import.name, "fgets") ||
+            equal_ascii_case_insensitive(import.name, "fopen") ||
+            equal_ascii_case_insensitive(import.name, "fclose") ||
+            equal_ascii_case_insensitive(import.name, "fread") ||
+            equal_ascii_case_insensitive(import.name, "fgetpos") ||
+            equal_ascii_case_insensitive(import.name, "fsetpos") ||
+            equal_ascii_case_insensitive(import.name, "fseek") ||
+            equal_ascii_case_insensitive(import.name, "ftell") ||
+            equal_ascii_case_insensitive(import.name, "rewind") ||
+            equal_ascii_case_insensitive(import.name, "feof") ||
+            equal_ascii_case_insensitive(import.name, "ferror") ||
+            equal_ascii_case_insensitive(import.name, "clearerr");
         if (crt_module != crt_export)
         {
             if (error)
@@ -643,6 +654,17 @@ namespace WinAPI
             else if (equal_ascii_case_insensitive(import.name, "vfprintf")) offset = CRT_VFPRINTF_OFFSET;
             else offset = CRT_SPRINTF_OFFSET;
         }
+        else if (equal_ascii_case_insensitive(import.name, "fgetpos") ||
+                 equal_ascii_case_insensitive(import.name, "fsetpos"))
+        {
+            if (!equal_ascii_case_insensitive(module.name, "MSVCRT.dll"))
+            {
+                if (error) *error = Error::UnsupportedImport;
+                return false;
+            }
+            offset = equal_ascii_case_insensitive(import.name, "fgetpos")
+                ? CRT_FGETPOS_OFFSET : CRT_FSETPOS_OFFSET;
+        }
         else if (equal_ascii_case_insensitive(import.name, "fseek") ||
                  equal_ascii_case_insensitive(import.name, "ftell") ||
                  equal_ascii_case_insensitive(import.name, "rewind") ||
@@ -852,7 +874,7 @@ namespace WinAPI
             offset == CRT_FPRINTF_OFFSET || offset == CRT_VFPRINTF_OFFSET || offset == CRT_SPRINTF_OFFSET ||
             offset == CRT_FILE_FFLUSH_OFFSET || offset == CRT_FILE_GETC_OFFSET || offset == CRT_FILE_UNGETC_OFFSET ||
             offset == CRT_FILE_PUTC_OFFSET || offset == CRT_FILE_FGETS_OFFSET || offset == CRT_FILE_FPUTS_OFFSET ||
-            offset == CRT_FSEEK_OFFSET || offset == CRT_FTELL_OFFSET || offset == CRT_REWIND_OFFSET ||
+            offset == CRT_FGETPOS_OFFSET || offset == CRT_FSETPOS_OFFSET || offset == CRT_FSEEK_OFFSET || offset == CRT_FTELL_OFFSET || offset == CRT_REWIND_OFFSET ||
             offset == CRT_FEOF_OFFSET || offset == CRT_FERROR_OFFSET || offset == CRT_CLEARERR_OFFSET ||
             offset == CRT_FOPEN_OFFSET || offset == CRT_FCLOSE_OFFSET || offset == CRT_FREAD_OFFSET || offset == CRT_FILE_FWRITE_OFFSET ||
             offset == CRT_READ_OFFSET || offset == CRT_GETC_OFFSET || offset == CRT_UNGETC_OFFSET || offset == CRT_FGETS_OFFSET;
