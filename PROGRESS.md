@@ -1150,3 +1150,11 @@ Added MSVCRT `iswctype` for the fixed ASCII C locale, with 16-bit input and mask
 ### Phase 17-A.4 — unbuffered stream configuration
 
 MSVCRT `setvbuf` accepts `_IONBF` (4) on standard streams and live process-local file slots. Streams already perform unbuffered I/O; buffer and size are ignored for this mode. Other modes and invalid stream identities return -1 through the existing CRT error path. No buffered I/O, stream ownership changes or new kernel interfaces are introduced. FILETEST exercises the supported mode and rejection of full buffering; native tests cover invalid identities and DLL resolution. Guest acceptance pending.
+
+### Phase 17-A.5: CRT descriptor length
+
+MSVCRT `_filelengthi64` queries the existing process-local GET_FILE_SIZE syscall without moving the cursor; invalid or non-file descriptors return -1 using the existing CRT error mapping. `_fileno` now also recognizes live private FILE slots, preserving standard stream identities and rejecting closed or foreign pointers. No new kernel interface or existing entry offset changes. FILETEST covers the descriptor/length round trip; native tests cover invalid descriptors, closed slots, cursor preservation and a synthetic size above 4 GiB. Actual VFS size limits remain unchanged. Guest acceptance pending.
+
+### Phase 17-A.6 — bounded descriptor seek
+
+MSVCRT `_lseeki64` uses the existing process-local scalar SEEK_FILE_EX syscall. Signed 32-bit displacements and origins 0–2 are supported; wider displacements fail with EINVAL without moving the cursor. The return is signed 64-bit, subject to existing VFS cursor bounds. This is not full 64-bit displacement support. Descriptor seeks do not reset FILE pushback or EOF state. Existing stub entries remain unchanged. FILETEST and native regressions exercise descriptor seeking. Guest acceptance pending.

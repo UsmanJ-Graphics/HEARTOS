@@ -43,7 +43,7 @@ def build(path):
     iats = {}
     for i,(dll,names) in enumerate((
         ('KERNEL32.dll',('ExitProcess','SetLastError','GetLastError')),
-        ('MSVCRT.dll',('fopen','fclose','fread','fwrite','printf','fseek','ftell','rewind','feof','ferror','clearerr','fgetc','ungetc','fputc','fgets','fputs','fflush','fgetpos','fsetpos','setvbuf')),
+        ('MSVCRT.dll',('fopen','fclose','fread','fwrite','printf','fseek','ftell','rewind','feof','ferror','clearerr','fgetc','ungetc','fputc','fgets','fputs','fflush','fgetpos','fsetpos','setvbuf','_fileno','_filelengthi64','_lseeki64')),
     )):
         mod=alloc(dll.encode()+b'\0')
         ilt=alloc(bytes((len(names)+1)*8),8)
@@ -80,6 +80,11 @@ def build(path):
     emit(b'\x4c\x89\xe1\x31\xd2\x41\xb8\x04\x00\x00\x00\x45\x31\xc9'); call('setvbuf'); emit(b'\x85\xc0'); branch()
     emit(b'\x4c\x89\xe1\x31\xd2\x45\x31\xc0\x45\x31\xc9'); call('setvbuf'); imm(b'\x3d',-1); branch()
     io('fwrite',payload)
+    emit(b'\x4c\x89\xe1'); call('_fileno'); emit(b'\x89\xc1'); call('_filelengthi64'); emit(b'\x48\x83\xf8\x0e'); branch()
+    emit(b'\x4c\x89\xe1'); call('ftell'); imm(b'\x3d',14); branch()
+    imm(b'\xb9',-1); call('_filelengthi64'); emit(b'\x48\x83\xf8\xff'); branch()
+    emit(b'\x4c\x89\xe1'); call('_fileno'); emit(b'\x89\xc1\x48\xc7\xc2\xff\xff\xff\xff\x41\xb8\x02\x00\x00\x00'); call('_lseeki64'); emit(b'\x48\x83\xf8\x0d'); branch()
+    emit(b'\x4c\x89\xe1'); call('_fileno'); emit(b'\x89\xc1\x31\xd2\x41\xb8\x02\x00\x00\x00'); call('_lseeki64'); emit(b'\x48\x83\xf8\x0e'); branch()
     imm(b'\xb9',33); emit(b'\x4c\x89\xe2'); call('fputc')
     imm(b'\x3d',33); branch()
     rel(b'\x48\x8d\x0d',suffix); emit(b'\x4c\x89\xe2'); call('fputs')

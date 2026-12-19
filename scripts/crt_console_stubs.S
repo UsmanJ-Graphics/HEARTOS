@@ -21,7 +21,10 @@ fileno:
  call stream_fd
  test eax,eax
  jns fileno_ret
- jmp badfd
+ mov rcx,rdx
+ call base+0xb00
+ test eax,eax
+ js badfd
 fileno_ret:
  ret
 .org 0x160

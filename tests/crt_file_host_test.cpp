@@ -21,6 +21,7 @@ extern "C" __attribute__((ms_abi)) int64_t fake_syscall(
         return 3;
     }
     if (!opened || a!=3) return -9;
+    if (n==39) { *reinterpret_cast<int64_t*>(b)=static_cast<int64_t>(length); return 0; }
     if (n==40) {
         if (c>2) return -22;
         int64_t base=c==0?0:c==1?static_cast<int64_t>(position):static_cast<int64_t>(length);
@@ -89,8 +90,22 @@ int main(int argc,char** argv)
     CHECK(setvbuf(nullptr,nullptr,4,0)==-1);
     CHECK(setvbuf(mem+0xc30,nullptr,4,0)==-1);
     CHECK(setvbuf(static_cast<char*>(stream)+1,nullptr,4,0)==-1);
+    using Fileno=int (__attribute__((ms_abi)) *)(void*);
+    using Length=int64_t (__attribute__((ms_abi)) *)(int);
+    auto fileno=reinterpret_cast<Fileno>(code+0x140);
+    auto filelength=reinterpret_cast<Length>(code+0x7d0);
+    CHECK(Process::WinAPI::resolve_export("MSVCRT.dll","_filelengthi64",0x50000000,&addr));
+    CHECK(addr==0x50000000+Process::WinAPI::CRT_FILELENGTHI64_OFFSET);
+    CHECK(!Process::WinAPI::resolve_export("UCRTBASE.dll","_filelengthi64",0x50000000,&addr));
+    CHECK(!Process::WinAPI::resolve_export("KERNEL32.dll","_filelengthi64",0x50000000,&addr));
+    CHECK(fileno(stream)==3 && fileno(mem+0xa00)==0);
+    CHECK(fileno(static_cast<char*>(stream)+1)==-1);
+    CHECK(filelength(3)==0 && filelength(-1)==-1 && filelength(0)==-1);
     char data[600]; for (size_t i=0;i<sizeof(data);++i) data[i]=char(i);
     CHECK(write(data,2,300,stream)==300);
+    CHECK(filelength(fileno(stream))==600 && position==600);
+    position=17; CHECK(filelength(3)==600 && position==17); position=600;
+    length=UINT64_C(0x100000005); CHECK(filelength(3)==INT64_C(0x100000005)); length=600;
     CHECK(flush(stream)==0);
     using Get=int (__attribute__((ms_abi)) *)(void*);
     using Push=int (__attribute__((ms_abi)) *)(int,void*);
@@ -109,6 +124,7 @@ int main(int argc,char** argv)
     CHECK(close(stream)==-1 && flush(stream)==0);
     fail_close=false;
     CHECK(close(stream)==0);
+    CHECK(fileno(stream)==-1 && filelength(3)==-1);
     CHECK(flush(stream)==-1);
     CHECK(close(stream)==-1);
     stream=open("/TEST.TXT","r"); CHECK(stream);
@@ -128,6 +144,22 @@ int main(int argc,char** argv)
     CHECK(get(stream)=='X'); CHECK(get(stream)=='!'); CHECK(get(stream)=='\n');
     CHECK(get(stream)==-1 && eof(stream) && !error(stream));
     CHECK(tell(stream)==603);
+    using Lseek=int64_t (__attribute__((ms_abi)) *)(int,int64_t,int);
+    auto lseek=reinterpret_cast<Lseek>(code+0xfa8);
+    CHECK(Process::WinAPI::resolve_export("MSVCRT.dll","_lseeki64",0x50000000,&addr));
+    CHECK(addr==0x50000000+Process::WinAPI::CRT_LSEEKI64_OFFSET);
+    CHECK(!Process::WinAPI::resolve_export("KERNEL32.dll","_lseeki64",0x50000000,&addr));
+    CHECK(!Process::WinAPI::resolve_export("UCRTBASE.dll","_lseeki64",0x50000000,&addr));
+    CHECK(lseek(fileno(stream),12,0)==12);
+    CHECK(lseek(fileno(stream),3,1)==15);
+    CHECK(lseek(fileno(stream),-1,2)==602);
+    CHECK(lseek(fileno(stream),INT64_MAX,0)==-1);
+    CHECK(lseek(fileno(stream),INT64_MIN,0)==-1);
+    CHECK(lseek(fileno(stream),0,99)==-1);
+    CHECK(lseek(-1,0,0)==-1);
+    CHECK(lseek(fileno(stream),0,1)==602);
+    CHECK(lseek(fileno(stream),0,2)==603);
+
     using GetPos=int (__attribute__((ms_abi)) *)(void*,int64_t*);
     using SetPos=int (__attribute__((ms_abi)) *)(void*,const int64_t*);
     auto getpos=reinterpret_cast<GetPos>(code+0xc50);

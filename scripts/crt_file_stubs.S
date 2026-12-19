@@ -12,6 +12,23 @@ base:
 .set old_fputs,base+0x1c0
 .set old_putc,base+0x160
 .set old_fflush,base+0x2a0
+/* Copied separately into the preceding RX gap by build_crt_code_page. */
+.org 0x7d0
+filelengthi64:
+ sub rsp,0x38
+ mov ecx,ecx
+ lea rdx,[rsp+0x20]
+ xor r8d,r8d
+ mov eax,39 /* GET_FILE_SIZE */
+ call syscall
+ test rax,rax
+ js length_fail
+ mov rax,[rsp+0x20]
+ add rsp,0x38
+ ret
+length_fail:
+ add rsp,0x38
+ jmp fail
 .org 0x800
 fopen:
  test rcx,rcx
@@ -592,6 +609,22 @@ puts_fail:
 
 /* Streams are unbuffered. VFS writes complete synchronously in RAM.
    fflush(NULL) and standard streams use the existing console handler. */
+/* Descriptor seek: the scalar syscall accepts signed 32-bit displacements.
+ * Sign-extend edx in rax; compare with rdx to verify the value fits:
+ *   if sign-extended edx differs from rdx, the offset exceeds 32 bits.
+ * On inequality jump to lseek_invalid which fails without moving the cursor.
+ * Origins 0–2 are supported; other values are rejected by the syscall.
+ * Descriptor seeks do not reset FILE pushback or EOF state. */
+.org 0xfa8
+lseeki64:
+ movsxd rax,edx
+ cmp rax,rdx
+ jne lseek_invalid
+ jmp lseek_call
+lseek_invalid:
+  push -22
+  pop rax
+  jmp fail
 .org 0xfc0
 file_fflush:
  sub rsp,0x28
@@ -604,3 +637,15 @@ file_fflush:
 flush_fallback:
  add rsp,0x28
  jmp old_fflush
+
+.org 0xfe0
+lseek_call:
+ sub rsp,0x28
+ mov ecx,ecx
+ push 40
+ pop rax
+ call syscall
+ add rsp,0x28
+ test rax,rax
+ js fail
+ ret

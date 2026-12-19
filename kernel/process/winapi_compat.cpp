@@ -303,6 +303,8 @@ namespace WinAPI
             equal_ascii_case_insensitive(import.name, "setlocale") ||
             equal_ascii_case_insensitive(import.name, "localeconv") ||
             equal_ascii_case_insensitive(import.name, "iswctype") ||
+            equal_ascii_case_insensitive(import.name, "_lseeki64") ||
+            equal_ascii_case_insensitive(import.name, "_filelengthi64") ||
             equal_ascii_case_insensitive(import.name, "setvbuf") ||
             equal_ascii_case_insensitive(import.name, "isspace") ||
             equal_ascii_case_insensitive(import.name, "strcoll") ||
@@ -583,6 +585,24 @@ namespace WinAPI
                 return false;
             }
             offset = CRT_LC_CODEPAGE_OFFSET;
+        }
+        else if (equal_ascii_case_insensitive(import.name, "_lseeki64"))
+        {
+            if (!equal_ascii_case_insensitive(module.name, "MSVCRT.dll"))
+            {
+                if (error) *error = Error::UnsupportedImport;
+                return false;
+            }
+            offset = CRT_LSEEKI64_OFFSET;
+        }
+        else if (equal_ascii_case_insensitive(import.name, "_filelengthi64"))
+        {
+            if (!equal_ascii_case_insensitive(module.name, "MSVCRT.dll"))
+            {
+                if (error) *error = Error::UnsupportedImport;
+                return false;
+            }
+            offset = CRT_FILELENGTHI64_OFFSET;
         }
         else if (equal_ascii_case_insensitive(import.name, "setvbuf"))
         {
@@ -916,6 +936,8 @@ namespace WinAPI
             offset == CRT_GETENV_OFFSET ||
             offset == CRT_ISWCTYPE_OFFSET ||
             offset == CRT_SETVBUF_OFFSET ||
+            offset == CRT_LSEEKI64_OFFSET ||
+            offset == CRT_FILELENGTHI64_OFFSET ||
             offset == CRT_SETLOCALE_OFFSET || offset == CRT_LOCALECONV_OFFSET ||
             offset == CRT_INITTERM_OFFSET ||
             offset == CRT_ERRNO_OFFSET ||
@@ -3342,6 +3364,13 @@ namespace WinAPI
         static_assert(CRT_SETLOCALE_OFFSET - CRT_CODE_OFFSET + sizeof(locale_stubs) <= 0x800, "locale/file overlap");
         static_assert(CRT_LCONV == 0xb10, "localeconv RIP displacement");
         copy_code(page, CRT_SETLOCALE_OFFSET - CRT_CODE_OFFSET, locale_stubs, sizeof(locale_stubs));
+        // _filelengthi64: GET_FILE_SIZE via existing private syscall thunk.
+        static const uint8_t filelength_code[] = {
+            0x48, 0x83, 0xec, 0x38, 0x89, 0xc9, 0x48, 0x8d, 0x54, 0x24, 0x20, 0x45, 0x31, 0xc0, 0xb8, 0x27, 0x00, 0x00, 0x00, 0xe8, 0x58, 0x03, 0x00, 0x00, 0x48, 0x85, 0xc0, 0x78, 0x0a, 0x48, 0x8b, 0x44, 0x24, 0x20, 0x48, 0x83, 0xc4, 0x38, 0xc3, 0x48, 0x83, 0xc4, 0x38, 0xe9, 0x65, 0xfb, 0xff, 0xff
+        };
+        static_assert(0x790 + sizeof(locale_stubs) <= 0x7d0, "locale/length overlap");
+        static_assert(0x7d0 + sizeof(filelength_code) <= 0x800, "length/file overlap");
+        copy_code(page, 0x7d0, filelength_code, sizeof(filelength_code));
         static_assert(0x800 + sizeof(crt_file_stubs) <= STUB_PAGE_SIZE, "file extension bounds");
         copy_code(page, 0x800, crt_file_stubs, sizeof(crt_file_stubs));
         return true;
