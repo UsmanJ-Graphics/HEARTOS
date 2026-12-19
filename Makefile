@@ -781,3 +781,11 @@ $(BUILD)/crt_file_host_test: tests/crt_file_host_test.cpp kernel/process/winapi_
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. tests/crt_file_host_test.cpp kernel/process/winapi_compat.cpp -o $@
 test-crt-file: $(BUILD)/crt_file_native.bin $(BUILD)/crt_file_host_test
 	$(BUILD)/crt_file_host_test $(BUILD)/crt_file_native.bin
+
+.PHONY: test-crt-locale-c11
+
+test-crt-locale-c11: $(BUILD)/crt_locale_native_host_test
+	$(BUILD)/crt_locale_native_host_test
+
+$(BUILD)/crt_locale_native_host_test: tests/crt_locale_native_host_test.cpp kernel/process/winapi_compat.cpp | $(BUILD)
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. $^ -o $@
