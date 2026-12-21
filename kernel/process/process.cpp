@@ -26,6 +26,15 @@ namespace
     constexpr size_t MAX_PROCESS_FILE_DESCRIPTORS = 8;
     constexpr size_t MAX_USER_ALLOCATIONS = 64;
     constexpr size_t USER_HEAP_MAX_PAGES = 4096;
+    constexpr uint64_t USER_LOW_WINDOW_LIMIT = 0x40000000ULL;
+    /* Keep heaps of low-base (< 4 GiB) PE32+ executables inside the safe
+       low window (< 2 GiB, bit 31 clear) for Windows compatibility with
+       legacy Win64 runtimes such as TDM-GCC winpthreads get_ptr_from_atom,
+       while preserving USER_HEAP_BASE (non-zero upper dword) for all
+       standard >= 4 GiB images. */
+    constexpr uint64_t USER_LOW_HEAP_BASE = 0x04000000ULL;
+    constexpr uint64_t USER_LOW_HEAP_LIMIT = 0x18000000ULL;
+    constexpr uint64_t USER_LOW_HEAP_SKIP = 0x00100000ULL;
     constexpr uint64_t USER_HEAP_BASE = 0x7000000000ULL;
     constexpr int32_t ENOENT_VALUE = -2;
     constexpr int32_t ESRCH_VALUE = -3;
@@ -57,7 +66,8 @@ namespace
         Empty,
         Event,
         Mutex,
-        Semaphore
+        Semaphore,
+        Thread
     };
 
     struct ProcessSyncObject
@@ -70,6 +80,7 @@ namespace
         uint32_t recursion_count;
         uint32_t count;
         uint32_t maximum_count;
+        char name[Process::MAX_LOCAL_MUTEX_NAME_LENGTH + 1];
     };
 
     struct ProcessSyncHandle
@@ -1594,7 +1605,8 @@ namespace Process
                              uint64_t* process_id, UserProcessKind kind,
                              uint64_t user_gs_base,
                              const WinAPI::TrackedRegion* initial_regions,
-                             size_t initial_region_count)
+                             size_t initial_region_count,
+                             uint64_t initial_pe_image_base)
     {
         if (process_id)
             *process_id = 0;
@@ -1660,6 +1672,7 @@ namespace Process
         process->capabilities = user_process_kind_capabilities(kind);
         process->user_entry = user_entry;
         process->user_stack_top = user_stack_top;
+        process->pe_image_base = initial_pe_image_base;
         // Loader-provided kernel metadata is copied before the initial thread
         // becomes runnable. The loader has validated mapping permissions.
         for (size_t i = 0; i < initial_region_count; ++i)
@@ -1811,24 +1824,35 @@ namespace Process
         return process;
     }
 
-    static bool find_free_user_heap_range(
+    static bool find_free_user_heap_range_at(
         const ProcessControlBlock* process,
         Memory::Virtual::AddressSpace* space,
+        uint64_t region_base,
+        uint64_t region_limit,
+        bool require_low_safe,
         size_t page_count,
         uint64_t* base_out)
     {
         constexpr size_t PAGE_SIZE = Memory::Virtual::PAGE_SIZE;
-        if (!process || !space || !base_out || page_count == 0 ||
-            page_count > USER_HEAP_MAX_PAGES)
+        const uint64_t alloc_bytes = static_cast<uint64_t>(page_count) * PAGE_SIZE;
+        if (region_base >= region_limit || alloc_bytes > region_limit - region_base)
             return false;
 
-        for (size_t candidate = 0;
-             candidate + page_count <= USER_HEAP_MAX_PAGES; ++candidate)
+        uint64_t candidate_base = region_base;
+        while (candidate_base <= region_limit - alloc_bytes)
         {
-            const uint64_t candidate_base = USER_HEAP_BASE +
-                                            candidate * PAGE_SIZE;
-            const uint64_t candidate_end = candidate_base +
-                                           page_count * PAGE_SIZE;
+            const uint64_t candidate_end = candidate_base + alloc_bytes;
+            if (require_low_safe &&
+                !Memory::Physical::is_low_user_range_safe(
+                    candidate_base, alloc_bytes))
+            {
+                const uint64_t step = USER_LOW_HEAP_SKIP > alloc_bytes
+                    ? USER_LOW_HEAP_SKIP : alloc_bytes;
+                if (step > region_limit - candidate_base)
+                    return false;
+                candidate_base += step;
+                continue;
+            }
             bool overlaps_reservation = false;
             for (size_t existing_index = 0;
                  existing_index < MAX_USER_ALLOCATIONS; ++existing_index)
@@ -1847,15 +1871,18 @@ namespace Process
                 }
             }
             if (overlaps_reservation)
+            {
+                candidate_base += PAGE_SIZE;
                 continue;
+            }
             size_t page = 0;
             while (page < page_count)
             {
                 uint64_t ignored_physical = 0;
-                const uint64_t address = USER_HEAP_BASE +
-                    (candidate + page) * PAGE_SIZE;
-                if (Memory::Virtual::translate_in_address_space(
-                        space, address, &ignored_physical))
+                const uint64_t address = candidate_base +
+                    static_cast<uint64_t>(page) * PAGE_SIZE;
+                if (Memory::Virtual::translate_user_in_address_space(
+                        space, address, &ignored_physical, false))
                     break;
                 ++page;
             }
@@ -1864,9 +1891,82 @@ namespace Process
                 *base_out = candidate_base;
                 return true;
             }
-            candidate += page;
+            candidate_base += static_cast<uint64_t>(page + 1) * PAGE_SIZE;
         }
         return false;
+    }
+
+    static bool find_free_user_heap_range(
+        const ProcessControlBlock* process,
+        Memory::Virtual::AddressSpace* space,
+        size_t page_count,
+        uint64_t* base_out)
+    {
+        if (!process || !space || !base_out || page_count == 0 ||
+            page_count > USER_HEAP_MAX_PAGES)
+            return false;
+
+        if (process->pe_image_base != 0 &&
+            process->pe_image_base < 0x100000000ULL)
+        {
+            if (find_free_user_heap_range_at(
+                    process, space, USER_LOW_HEAP_BASE, USER_LOW_HEAP_LIMIT,
+                    true, page_count, base_out))
+            {
+                return true;
+            }
+            Log::hex("Low heap fallback pe_image_base", process->pe_image_base);
+            Log::hex("Low heap fallback page_count", page_count);
+        }
+        return find_free_user_heap_range_at(
+            process, space, USER_HEAP_BASE,
+            USER_HEAP_BASE +
+                static_cast<uint64_t>(USER_HEAP_MAX_PAGES) *
+                    Memory::Virtual::PAGE_SIZE,
+            false, page_count, base_out);
+    }
+
+    static bool eagerly_map_zero_user_range(
+        Memory::Virtual::AddressSpace* space,
+        uint64_t base,
+        size_t start_page,
+        size_t end_page)
+    {
+        constexpr size_t PAGE_SIZE = Memory::Virtual::PAGE_SIZE;
+        for (size_t page_index = start_page; page_index < end_page;
+             ++page_index)
+        {
+            const uint64_t physical = Memory::Physical::allocate_page();
+            if (!physical)
+            {
+                if (page_index > 0)
+                {
+                    UserAllocation partial = {
+                        base, static_cast<uint32_t>(page_index), 0, true
+                    };
+                    release_user_allocation(space, &partial);
+                }
+                return false;
+            }
+            volatile uint8_t* const ptr = Memory::phys_to_ptr(physical);
+            for (size_t b = 0; b < PAGE_SIZE; ++b)
+                ptr[b] = 0;
+            if (!Memory::Virtual::map_user_page(
+                    space, base + static_cast<uint64_t>(page_index) * PAGE_SIZE,
+                    physical, Memory::Virtual::USER_PAGE_READ_WRITE))
+            {
+                Memory::Physical::free_page(physical);
+                if (page_index > 0)
+                {
+                    UserAllocation partial = {
+                        base, static_cast<uint32_t>(page_index), 0, true
+                    };
+                    release_user_allocation(space, &partial);
+                }
+                return false;
+            }
+        }
+        return true;
     }
 
     uint64_t allocate_user_memory(size_t size)
@@ -1900,6 +2000,14 @@ namespace Process
         uint64_t base = 0;
         if (!find_free_user_heap_range(process, &space, page_count, &base))
             return 0;
+
+        /* Low-window pages sit over supervisor-only identity mappings, so
+           #PF carries PF_PRESENT and cannot demand-fault; map them eagerly. */
+        if (base < USER_LOW_WINDOW_LIMIT &&
+            !eagerly_map_zero_user_range(&space, base, 0, page_count))
+        {
+            return 0;
+        }
 
         *allocation = {base, static_cast<uint32_t>(page_count), size, true};
         return base;
@@ -1960,7 +2068,14 @@ namespace Process
             if (!Memory::Virtual::translate_user_in_address_space(
                     &space, base + page_offset, &old_physical, false))
             {
-                /* Unfaulted demand-zero pages remain unmapped (all zero). */
+                /* Low-window pages must stay eagerly mapped; high-window
+                   unfaulted demand-zero pages remain unmapped (all zero). */
+                if (new_base < USER_LOW_WINDOW_LIMIT &&
+                    !eagerly_map_zero_user_range(
+                        &space, new_base, page_index, page_index + 1))
+                {
+                    return 0;
+                }
                 continue;
             }
 
@@ -2001,6 +2116,16 @@ namespace Process
                 Memory::phys_to_ptr(new_physical);
             for (size_t byte = 0; byte < chunk; ++byte)
                 destination[byte] = source[byte];
+            for (size_t byte = chunk; byte < PAGE_SIZE; ++byte)
+                destination[byte] = 0;
+        }
+
+        if (new_base < USER_LOW_WINDOW_LIMIT &&
+            copy_pages < new_page_count &&
+            !eagerly_map_zero_user_range(
+                &space, new_base, copy_pages, new_page_count))
+        {
+            return 0;
         }
 
         UserAllocation old_snapshot = *old_allocation;
@@ -2675,7 +2800,7 @@ namespace Process
 
         const int32_t handle = allocate_local_sync_object(process, {
             true, SyncObjectType::Event, manual_reset, initial_state,
-            0, 0, 0, 0});
+            0, 0, 0, 0, {}});
         restore_interrupts(interrupt_flags);
         return handle;
     }
@@ -2784,6 +2909,70 @@ namespace Process
                                     free_handle_slot);
     }
 
+    int32_t duplicate_current_thread_handle()
+    {
+        if (!process_table_initialized)
+            return ESRCH_VALUE;
+        const uint64_t interrupt_flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(
+            Scheduler::current_process_id());
+        if (!process || process->state == State::Exited ||
+            !process->user_mode || !process->untrusted_application)
+        {
+            restore_interrupts(interrupt_flags);
+            return ESRCH_VALUE;
+        }
+        const uint64_t tid = Scheduler::current_thread_id();
+        const int32_t handle = allocate_local_sync_object(process, {
+            true, SyncObjectType::Thread, false, false,
+            tid, 0, 0, 0, {}});
+        restore_interrupts(interrupt_flags);
+        return handle;
+    }
+
+    int32_t get_user_thread_priority(uint64_t handle, int32_t* out_priority)
+    {
+        if (!out_priority)
+            return EINVAL_VALUE;
+        if (!process_table_initialized)
+            return ESRCH_VALUE;
+        const uint64_t interrupt_flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(
+            Scheduler::current_process_id());
+        if (!process || process->state == State::Exited)
+        {
+            restore_interrupts(interrupt_flags);
+            return ESRCH_VALUE;
+        }
+        bool valid = false;
+        if (handle == UINT64_MAX - 1)
+        {
+            valid = true;
+        }
+        else if (handle <= UINT32_MAX)
+        {
+            const uint32_t h32 = static_cast<uint32_t>(handle);
+            if (h32 >= Process::FIRST_THREAD_HANDLE &&
+                h32 - Process::FIRST_THREAD_HANDLE <
+                    Process::MAX_PROCESS_THREADS)
+            {
+                valid = process->thread_slots[
+                    h32 - Process::FIRST_THREAD_HANDLE].used;
+            }
+            else
+            {
+                const ProcessSyncObject* const obj =
+                    lookup_process_object(process, h32);
+                valid = obj && obj->type == SyncObjectType::Thread;
+            }
+        }
+        restore_interrupts(interrupt_flags);
+        if (!valid)
+            return EBADF_VALUE;
+        *out_priority = 0; /* THREAD_PRIORITY_NORMAL */
+        return 0;
+    }
+
     int32_t set_local_event(uint32_t handle)
     {
         if (!process_table_initialized)
@@ -2877,8 +3066,23 @@ namespace Process
         return 0;
     }
 
-    int32_t create_local_mutex(bool initially_owned)
+    int32_t create_local_mutex(bool initially_owned, const char* name,
+                               bool* already_exists)
     {
+        if (already_exists)
+            *already_exists = false;
+        size_t name_length = 0;
+        if (name)
+        {
+            while (name[name_length] != '\0')
+            {
+                if (name_length >= Process::MAX_LOCAL_MUTEX_NAME_LENGTH)
+                    return EINVAL_VALUE;
+                ++name_length;
+            }
+            if (name_length == 0)
+                return EINVAL_VALUE;
+        }
         if (!process_table_initialized)
             return ESRCH_VALUE;
         const uint64_t interrupt_flags = save_and_disable_interrupts();
@@ -2890,11 +3094,57 @@ namespace Process
             restore_interrupts(interrupt_flags);
             return ESRCH_VALUE;
         }
+        if (name_length > 0)
+        {
+            for (size_t index = 0; index < Process::MAX_PROCESS_EVENTS; ++index)
+            {
+                const ProcessSyncObject& existing = process->local_events[index];
+                if (!existing.used || existing.type != SyncObjectType::Mutex ||
+                    existing.name[0] == '\0')
+                    continue;
+                bool match = true;
+                for (size_t i = 0; i <= name_length; ++i)
+                {
+                    if (existing.name[i] != name[i])
+                    {
+                        match = false;
+                        break;
+                    }
+                }
+                if (!match)
+                    continue;
+                size_t free_handle_slot = Process::MAX_PROCESS_EVENTS;
+                for (size_t h = 0; h < Process::MAX_PROCESS_EVENTS; ++h)
+                {
+                    if (!process->local_event_handles[h].used)
+                    {
+                        free_handle_slot = h;
+                        break;
+                    }
+                }
+                if (free_handle_slot == Process::MAX_PROCESS_EVENTS)
+                {
+                    restore_interrupts(interrupt_flags);
+                    return ENOMEM_VALUE;
+                }
+                process->local_event_handles[free_handle_slot] = {
+                    true, static_cast<uint8_t>(index)};
+                if (already_exists)
+                    *already_exists = true;
+                restore_interrupts(interrupt_flags);
+                return static_cast<int32_t>(Process::FIRST_EVENT_HANDLE +
+                                            free_handle_slot);
+            }
+        }
         const uint64_t owner = initially_owned
             ? Scheduler::current_thread_id() : 0;
-        const int32_t handle = allocate_local_sync_object(process, {
+        ProcessSyncObject object{
             true, SyncObjectType::Mutex, false, !initially_owned,
-            owner, initially_owned ? 1u : 0u, 0, 0});
+            owner, initially_owned ? 1u : 0u, 0, 0, {}};
+        for (size_t i = 0; i < name_length; ++i)
+            object.name[i] = name[i];
+        object.name[name_length] = '\0';
+        const int32_t handle = allocate_local_sync_object(process, object);
         restore_interrupts(interrupt_flags);
         return handle;
     }
@@ -2954,7 +3204,7 @@ namespace Process
         }
         const int32_t handle = allocate_local_sync_object(process, {
             true, SyncObjectType::Semaphore, false,
-            initial_count != 0, 0, 0, initial_count, maximum_count});
+            initial_count != 0, 0, 0, initial_count, maximum_count, {}});
         restore_interrupts(interrupt_flags);
         return handle;
     }
@@ -3490,6 +3740,22 @@ namespace Process
         if (!process) return nullptr;
         if (handle == 0xFFFFFFFEu)
             return &process->thread_slots[0];
+        if (handle >= FIRST_EVENT_HANDLE && handle < FIRST_THREAD_HANDLE)
+        {
+            const ProcessSyncObject* const obj =
+                lookup_process_object(process, handle);
+            if (!obj || obj->type != SyncObjectType::Thread)
+                return nullptr;
+            for (size_t i = 0; i < MAX_PROCESS_THREADS; ++i)
+            {
+                if (process->thread_slots[i].used &&
+                    process->thread_slots[i].thread_id == obj->owner_thread_id)
+                {
+                    return &process->thread_slots[i];
+                }
+            }
+            return nullptr;
+        }
         if (handle < FIRST_THREAD_HANDLE ||
             handle - FIRST_THREAD_HANDLE >= MAX_PROCESS_THREADS)
             return nullptr;

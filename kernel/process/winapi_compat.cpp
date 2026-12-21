@@ -1701,20 +1701,20 @@ equal_ascii_case_insensitive(import.name, "getc") ||
             0xE9, 0, 0, 0, 0
         };
         constexpr uint32_t WAIT_FOR_MULTIPLE_OBJECTS_ERRNO_JMP_OFFSET = 28;
-        /* CreateMutexA/ReleaseMutex: unnamed mutexes, owned by the current
-           scheduler thread and recursive for that thread. */
+        /* CreateMutexA/ReleaseMutex: process-local mutexes (unnamed or
+           bounded case-sensitive name), owned by the current scheduler thread
+           and recursive for that thread. Non-NULL security attributes fail. */
         static const uint8_t create_mutex_a[] = {
             0x57, 0x56,                               // preserve rdi,rsi
             0x48, 0x85, 0xC9,                         // test rcx,attributes
-            0x75, 0x1A,                               // jne param_fail
-            0x4D, 0x85, 0xC0,                         // test r8,name (3rd argument)
-            0x75, 0x15,                               // jne param_fail
-            0x48, 0x89, 0xD6,                         // mov rsi,rdx(initial owner)
+            0x75, 0x18,                               // jne param_fail (+31)
+            0x48, 0x89, 0xD6,                         // mov rsi,rdx (initial owner)
+            0x4C, 0x89, 0xC2,                         // mov rdx,r8 (optional name)
             0x6A, 0x3A, 0x58,                         // push CREATE_MUTEX(58); pop rax
             0xCD, 0x80,
             0x5E, 0x5F,
             0x48, 0x85, 0xC0,
-            0x78, 0x01,
+            0x78, 0x01,                               // js fail (+26)
             0xC3,
             0xE9, 0, 0, 0, 0,                         // errno -> shared mapper
             0xBF, 0x57, 0, 0, 0,
@@ -1724,7 +1724,7 @@ equal_ascii_case_insensitive(import.name, "getc") ||
             0x31, 0xC0,
             0xC3
         };
-        constexpr uint32_t CREATE_MUTEX_A_ERRNO_JMP_OFFSET = 28;
+        constexpr uint32_t CREATE_MUTEX_A_ERRNO_JMP_OFFSET = 26;
         static const uint8_t release_mutex[] = {
             0x57,
             0x48, 0x89, 0xCF,
@@ -2516,19 +2516,15 @@ equal_ascii_case_insensitive(import.name, "getc") ||
             0xC3                                      // ret
         };
 
-        /* GetThreadPriority(): only the current-thread pseudo-handle exists. */
+        /* GetThreadPriority(handle): accepts -2, 0x200..0x207 thread handles,
+           and duplicated local thread handles via GET_THREAD_PRIORITY (119). */
         static const uint8_t get_thread_priority[] = {
             0x57,                                     // preserve nonvolatile rdi
-            0x48, 0x83, 0xF9, 0xFE,                   // cmp rcx,-2
-            0x75, 0x04,                               // jne .invalid_handle
-            0x31, 0xC0,                               // normal priority (0)
-            0x5F, 0xC3,                               // pop rdi; ret
-            0x6A, 0x06, 0x5F,                         // .invalid_handle: rdi=6
-            0x6A, 0x30, 0x58,                         // rax=SET_LAST_ERROR (48)
-            0xCD, 0x80,
+            0x48, 0x89, 0xCF,                         // mov rdi, rcx (handle)
+            0x6A, 0x77, 0x58,                         // push 119; pop rax
+            0xCD, 0x80,                               // int 0x80
             0x5F,                                     // restore rdi
-            0xB8, 0xFF, 0xFF, 0xFF, 0x7F,             // THREAD_PRIORITY_ERROR_RETURN
-            0xC3
+            0xC3                                      // ret
         };
 
         /* Sleep(ms): round up to 100 Hz PIT ticks and wait in the kernel. */

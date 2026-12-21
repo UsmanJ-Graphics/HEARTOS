@@ -533,6 +533,57 @@ int main()
     CHECK(Process::release_local_mutex(
               static_cast<uint32_t>(owned_mutex)) == -1);
 
+    bool already_exists = true;
+    const int32_t named_mutex = Process::create_local_mutex(
+        true, "gcc-shmem-tdm2-test", &already_exists);
+    CHECK(named_mutex == owned_mutex + 1);
+    CHECK(!already_exists);
+    const int32_t named_alias = Process::create_local_mutex(
+        false, "gcc-shmem-tdm2-test", &already_exists);
+    CHECK(named_alias == named_mutex + 1);
+    CHECK(already_exists);
+    CHECK(Process::try_wait_synchronization_object(
+              static_cast<uint32_t>(named_alias)) == Process::EVENT_WAIT_OBJECT_0);
+    CHECK(Process::release_local_mutex(
+              static_cast<uint32_t>(named_mutex)) == 0);
+    CHECK(Process::close_local_event(
+              static_cast<uint32_t>(named_mutex)) == 0);
+    CHECK(Process::release_local_mutex(
+              static_cast<uint32_t>(named_alias)) == 0);
+    CHECK(Process::release_local_mutex(
+              static_cast<uint32_t>(named_alias)) == -1);
+    CHECK(Process::close_local_event(
+              static_cast<uint32_t>(named_alias)) == 0);
+    already_exists = true;
+    const int32_t named_recreated = Process::create_local_mutex(
+        false, "gcc-shmem-tdm2-test", &already_exists);
+    CHECK(named_recreated >= static_cast<int32_t>(Process::FIRST_EVENT_HANDLE));
+    CHECK(!already_exists);
+    CHECK(Process::close_local_event(
+              static_cast<uint32_t>(named_recreated)) == 0);
+    CHECK(Process::create_local_mutex(false, "", &already_exists) == -22);
+    char long_mutex_name[Process::MAX_LOCAL_MUTEX_NAME_LENGTH + 2];
+    std::memset(long_mutex_name, 'm', Process::MAX_LOCAL_MUTEX_NAME_LENGTH + 1);
+    long_mutex_name[Process::MAX_LOCAL_MUTEX_NAME_LENGTH + 1] = '\0';
+    CHECK(Process::create_local_mutex(false, long_mutex_name, &already_exists) == -22);
+
+    // Duplicated current-thread handle resolves in get_user_thread_priority
+    // and rejects non-thread sync handles before clean release.
+    const int32_t dup_thread = Process::duplicate_current_thread_handle();
+    CHECK(dup_thread >= static_cast<int32_t>(Process::FIRST_EVENT_HANDLE));
+    int32_t thread_prio = -99;
+    CHECK(Process::get_user_thread_priority(UINT64_MAX - 1, &thread_prio) == 0 &&
+          thread_prio == 0);
+    thread_prio = -99;
+    CHECK(Process::get_user_thread_priority(
+              static_cast<uint64_t>(dup_thread), &thread_prio) == 0 &&
+          thread_prio == 0);
+    CHECK(Process::get_user_thread_priority(
+              static_cast<uint64_t>(free_mutex), &thread_prio) == -9);
+    CHECK(Process::close_local_event(static_cast<uint32_t>(dup_thread)) == 0);
+    CHECK(Process::get_user_thread_priority(
+              static_cast<uint64_t>(dup_thread), &thread_prio) == -9);
+
     const int32_t semaphore =
         Process::create_local_semaphore(1, 3);
     CHECK(semaphore == owned_mutex + 1);

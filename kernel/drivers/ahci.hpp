@@ -21,11 +21,22 @@ namespace AHCI
         uint64_t capacity_sectors;
     };
 
+    struct FailureInfo
+    {
+        uint64_t lba;
+        uint32_t stage;
+        uint32_t task_file;
+        uint32_t interrupt_status;
+        uint32_t command_issue;
+        uint32_t active;
+    };
+
     /* Enables the first AHCI HBA, scans ports, and identifies its first SATA disk. */
     bool initialize();
     /* Reads or writes one sector. Call flush_cache() after writes as needed. */
     bool read_sector(uint64_t lba, uint8_t* destination);
     bool write_sector(uint64_t lba, const uint8_t* source);
+    FailureInfo last_failure();
     /* Flushes the device's volatile write cache before reporting success. */
     bool flush_cache();
     bool self_test();

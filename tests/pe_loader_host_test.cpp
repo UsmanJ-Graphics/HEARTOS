@@ -549,6 +549,7 @@ namespace Log
             g_last_launch_error = message;
         ++g_launch_error_count;
     }
+    void hex(const char*, unsigned long long) {}
 }
 
 namespace Process
@@ -558,7 +559,8 @@ namespace Process
                              uint64_t* process_id, UserProcessKind kind,
                              uint64_t user_gs_base,
                              const WinAPI::TrackedRegion* initial_regions,
-                             size_t initial_region_count)
+                             size_t initial_region_count,
+                             uint64_t /*initial_pe_image_base*/)
     {
         if (g_child.fail_create || !address_space || !process_id ||
             kind != UserProcessKind::Application)

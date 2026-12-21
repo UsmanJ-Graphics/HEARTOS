@@ -157,6 +157,10 @@
 #define HEARTOS_SYSCALL_REG_SET_VALUE 116
 #define HEARTOS_SYSCALL_REG_DELETE_VALUE 117
 #define HEARTOS_SYSCALL_REG_ENUM 118
+/* GET_THREAD_PRIORITY: RDI=thread handle (-2, 0x200..0x207, or duplicated
+   local thread handle). Returns Win32 priority or sets LastError=6 and returns
+   THREAD_PRIORITY_ERROR_RETURN (0x7FFFFFFF). */
+#define HEARTOS_SYSCALL_GET_THREAD_PRIORITY 119
 /* Bounded module-name and built-in export lookup for the current process. */
 #define HEARTOS_SYSCALL_GET_BUILTIN_MODULE_HANDLE 76
 #define HEARTOS_SYSCALL_GET_BUILTIN_PROC_ADDRESS 77

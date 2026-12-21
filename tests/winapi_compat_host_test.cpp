@@ -1217,17 +1217,16 @@ int main()
                 page[current_thread + 3] != 0xFE ||
                 page[current_thread + 7] != 0xC3 ||
                 page[thread_priority] != 0x57 ||
-                !check_rel8_target(page, thread_priority + 5, 0x75,
-                                   thread_priority + 11) ||
-                page[thread_priority + 7] != 0x31 ||
-                page[thread_priority + 11] != 0x6A ||
-                page[thread_priority + 12] != 0x06 ||
-                page[thread_priority + 17] != 0xCD ||
-                page[thread_priority + 18] != 0x80 ||
-                page[thread_priority + 20] != 0xB8 ||
-                page[thread_priority + 21] != 0xFF ||
-                page[thread_priority + 24] != 0x7F ||
-                page[thread_priority + 25] != 0xC3 ||
+                page[thread_priority + 1] != 0x48 ||
+                page[thread_priority + 2] != 0x89 ||
+                page[thread_priority + 3] != 0xCF ||
+                page[thread_priority + 4] != 0x6A ||
+                page[thread_priority + 5] != 0x77 ||
+                page[thread_priority + 6] != 0x58 ||
+                page[thread_priority + 7] != 0xCD ||
+                page[thread_priority + 8] != 0x80 ||
+                page[thread_priority + 9] != 0x5F ||
+                page[thread_priority + 10] != 0xC3 ||
                 !check_rel8_target(page, affinity + 4, 0x75, affinity + 34) ||
                 !check_rel8_target(page, affinity + 9, 0x74, affinity + 42) ||
                 !check_rel8_target(page, affinity + 14, 0x74, affinity + 42) ||
@@ -1928,7 +1927,7 @@ int main()
             page[Process::WinAPI::WAIT_FOR_MULTIPLE_OBJECTS_OFFSET + 17] != 0xCD ||
             page[Process::WinAPI::WAIT_FOR_MULTIPLE_OBJECTS_OFFSET + 18] != 0x80 ||
             page[Process::WinAPI::CREATE_MUTEX_A_OFFSET] != 0x57 ||
-            page[Process::WinAPI::CREATE_MUTEX_A_OFFSET + 16] != 0x3A ||
+            page[Process::WinAPI::CREATE_MUTEX_A_OFFSET + 14] != 0x3A ||
             page[Process::WinAPI::RELEASE_MUTEX_OFFSET + 5] != 0x3B ||
             page[Process::WinAPI::CREATE_SEMAPHORE_A_OFFSET + 19] != 0x3C ||
             page[Process::WinAPI::RELEASE_SEMAPHORE_OFFSET + 12] != 0x3D ||
@@ -1949,15 +1948,12 @@ int main()
                 5, 0xE9, tail_err_ret_dword_m1) ||
             !check_rel8_target(page,
                 Process::WinAPI::CREATE_MUTEX_A_OFFSET + 5, 0x75,
-                Process::WinAPI::CREATE_MUTEX_A_OFFSET + 33) ||
+                Process::WinAPI::CREATE_MUTEX_A_OFFSET + 31) ||
             !check_rel8_target(page,
-                Process::WinAPI::CREATE_MUTEX_A_OFFSET + 10, 0x75,
-                Process::WinAPI::CREATE_MUTEX_A_OFFSET + 33) ||
-            !check_rel8_target(page,
-                Process::WinAPI::CREATE_MUTEX_A_OFFSET + 25, 0x78,
-                Process::WinAPI::CREATE_MUTEX_A_OFFSET + 28) ||
+                Process::WinAPI::CREATE_MUTEX_A_OFFSET + 23, 0x78,
+                Process::WinAPI::CREATE_MUTEX_A_OFFSET + 26) ||
             !check_rel32_target(page,
-                Process::WinAPI::CREATE_MUTEX_A_OFFSET + 28, 5, 0xE9,
+                Process::WinAPI::CREATE_MUTEX_A_OFFSET + 26, 5, 0xE9,
                 tail_err_ret0) ||
             !check_rel8_target(page,
                 Process::WinAPI::CREATE_SEMAPHORE_A_OFFSET + 5, 0x75,

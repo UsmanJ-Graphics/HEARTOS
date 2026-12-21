@@ -1,7 +1,7 @@
 # HeartOS Phase 19 — Dynamic DLL Loader, System Libraries, Advanced CRT & Target Reconciliation
 
 **Branch:** `phase19-completion` (based on Phase 18 commit `f97c12a`)
-**Status:** **INCOMPLETE** (Linux full `make test` re-run pending after fixing `__attribute__((ms_abi))` in `tests/phase19_runtime_host_test.cpp`; earlier QEMU run verified `P19TEST.EXE` exit `0`, `Boot errors = 0`, `Boot warnings = 0`).
+**Status:** **NEAR COMPLETE** (unmodified `BAAP.EXE` **PASSED Level 5 functional execution in QEMU** with exit code `0x0`; temporary `Exit(3)` diagnostic removed; clean-disk QEMU passed with **`Boot errors = 0x0`, `Boot warnings = 0x0`**, `FAT32/VFS root listing self-test passed.`. Level 6 repeat launch, guest `ATOMTEST.EXE`/`P19TEST.EXE`/`P18TEST.EXE` re-runs, and final Linux `make test` remain before formal closure).
 
 ## 1. Exact Target Qualification (`baap programming.exe`)
 
@@ -20,10 +20,10 @@
 | 0 | PE inspected | **PASS (host)** | `PE64::inspect` succeeds (`err=0`, 17 sections, 2 mods, 145 imports, TLS, `.pdata`) |
 | 1 | Loader requirements understood | **PASS (host)** | Streamed 4 MiB loader supports 1.92 MB, fixed base `0x400000`, TLS, `.pdata` |
 | 2 | Imports resolved (static == dynamic) | **PASS (host)** | `phase19_runtime_host_test` verified 145/145 |
-| 3 | Process created (QEMU) | **PENDING** | Requires Ubuntu VM UEFI build + QEMU run |
-| 4 | Entry point reached (QEMU) | **PENDING** | Requires QEMU run |
-| 5 | Functional execution (QEMU) | **PENDING** | Requires QEMU run |
-| 6 | Stable repeated execution (QEMU) | **PENDING** | Requires QEMU run |
+| 3 | Process created (QEMU) | **PASS (QEMU)** | Mapped at `0x400000`, 145/145 imports bound, zero AHCI errors |
+| 4 | Entry point reached (QEMU) | **PASS (QEMU)** | Passed TLS callbacks, `mainCRTStartup`, `__shmem_winpthreads_grab`, `pthread_spin_lock`, entered `std::ios_base::InitC1Ev` |
+| 5 | Functional execution (QEMU) | **PASS (QEMU)** | Printed `PRESS S TO START E TO EXIT:`, accepted `S`/`44`/`E` input, rendered all 44 rows of the inverted `*` triangle, looped back to prompt, exited cleanly `0x0000000000000000` |
+| 6 | Stable repeated execution (QEMU) | **PENDING** | Run `hrun baap.exe` twice consecutively in one QEMU session |
 
 ## 2. Per-Process Memory Layout (`PE_CRT_PAGES = 8`, `PE_TLS_PAGES = 2`)
 
@@ -106,6 +106,12 @@ hrun p18test.exe
 hrun filetest.exe
 hrun exttest.exe
 ```
+
+### Kernel Footprint & Launch Diagnostic Fix (2026-12-21)
+- Root cause of `BAAP.EXE` (`preferred_base = 0x400000`, `SizeOfImage = 0xFF000`, relocations stripped) failing with `"PE image has no free supported layout."`: total kernel image + `.bss` loaded at `0x100000` extended past `0x400000` (`end_from_1M = 0x474F04`), causing `Memory::Physical::is_low_user_range_safe(0x400000, 0x10F000)` to reject the fixed-base span (preserving identity-mapping safety).
+- Fix (zero weakening of `is_low_user_range_safe`, W^X, NX, or kernel/user isolation): reduced `THREAD_PRIVILEGE_STACK_SIZE` in `kernel/process/scheduler.cpp` from `65536` to `32768` (measured max syscall/VFS/FAT32/PE stack frame is ≤ 4.5 KiB; 64-byte `0xA5` guard preserved). This saves `0xF8000` (992 KiB) of static `.bss`, moving the entire kernel end below `0x400000` (`~0x37CF04`, > 524 KiB headroom below `0x400000`).
+- Added exact `VFS::FileLoadResult` diagnostics (`NotFound`, `Error`, `Empty`, `TooLarge`, `OOM`) and `choose_image_layout` hex diagnostics (`preferred_base`, `total_span`, `has_relocs`) in `kernel/process/pe_loader.cpp` to pinpoint any future `BAAP.EXE` read or layout failure on the first QEMU run.
+- Note on boot error when `BAAP.EXE` is placed on the FAT32 test disk: `FAT32/VFS root listing self-test` checks an exact hardcoded fixture list (`expected_*_names[]` in `kernel/core/kernel_main.cpp`), so adding an external binary like `BAAP.EXE` to the test disk image causes a single `[ERROR] FAT32/VFS root listing self-test failed.` diagnostic without disabling VFS or the launcher.
 
 ### Host Fix Applied (2026-12-21)
 - `tests/phase19_runtime_host_test.cpp`: added `__attribute__((ms_abi))` to `native_syscall_hook` and all 6 native stub function-pointer typedefs (`FtimeFn`, `StrftimeFn`, `WcsftimeFn`, `CancelFn`, `CancelExFn`, `RegEnumValFn`) so Linux GCC (SysV AMD64 default) invokes Win64-ABI stubs cleanly instead of passing arguments in `rdi`/`rsi`. Also copied the `RegEnumValueA` stack argument bundle inside `native_syscall_hook` while the stub frame is live (eliminating a post-return stack read).

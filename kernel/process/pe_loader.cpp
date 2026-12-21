@@ -7,6 +7,9 @@
 #include "win64_peb_teb.hpp"
 #include "win64_phase19.hpp"
 #include "../core/logger.hpp"
+#ifndef HEARTOS_HOST_TEST
+#include "../drivers/ahci.hpp"
+#endif
 #include "../filesystem/vfs.hpp"
 #include "../memory/phys_access.hpp"
 #include "../memory/physical.hpp"
@@ -72,6 +75,9 @@ namespace
     struct FileStreamContext
     {
         bool out_of_memory;
+        size_t last_offset;
+        size_t last_length;
+        uint32_t chunks;
     };
 
     bool write_pe_file_chunk(size_t offset, const uint8_t* data, size_t length,
@@ -82,6 +88,9 @@ namespace
         if (!stream || (!data && length != 0) ||
             offset > PE_MAX_FILE_SIZE || length > PE_MAX_FILE_SIZE - offset)
             return false;
+        stream->last_offset = offset;
+        stream->last_length = length;
+        ++stream->chunks;
         if (length == 0)
             return true;
 
@@ -721,8 +730,27 @@ namespace PE64
             return launch_error("PE executable exceeds the 4 MiB load limit.");
         if (stream_context.out_of_memory)
             return launch_error("PE loader ran out of physical pages while reading the executable.");
-        if (file_result != VFS::FileLoadResult::Loaded || file_size == 0)
-            return launch_error("PE launcher could not read the requested VFS file.");
+        if (file_result == VFS::FileLoadResult::NotFound)
+            return launch_error("PE launcher could not find the requested VFS file.");
+        if (file_result != VFS::FileLoadResult::Loaded)
+        {
+            Log::hex("PE stream fail last_offset", stream_context.last_offset);
+            Log::hex("PE stream fail last_length", stream_context.last_length);
+            Log::hex("PE stream fail chunks", stream_context.chunks);
+            Log::hex("PE stream fail pages", pe_file_page_count);
+#ifndef HEARTOS_HOST_TEST
+            const AHCI::FailureInfo ahci_fail = AHCI::last_failure();
+            Log::hex("AHCI fail stage", ahci_fail.stage);
+            Log::hex("AHCI fail lba", ahci_fail.lba);
+            Log::hex("AHCI fail tfd", ahci_fail.task_file);
+            Log::hex("AHCI fail is", ahci_fail.interrupt_status);
+            Log::hex("AHCI fail ci", ahci_fail.command_issue);
+            Log::hex("AHCI fail sact", ahci_fail.active);
+#endif
+            return launch_error("PE launcher hit a VFS/FAT32 read error while reading the executable.");
+        }
+        if (file_size == 0)
+            return launch_error("PE launcher read an empty VFS file.");
         const Process::PE64::FileView file_view =
             Process::PE64::make_paged_file_view(
                 pe_file_page_ptrs, pe_file_page_count,
@@ -755,6 +783,14 @@ namespace PE64
                                  &command_line_page_base, &stack_base,
                                  &stack_top))
         {
+            const uint64_t total_span =
+                static_cast<uint64_t>(pe_plan.image_size) +
+                (2 + PE_STACK_PAGES + PE_CRT_PAGES + tls_extra_pages()) *
+                    Memory::Virtual::PAGE_SIZE;
+            Log::hex("PE layout failed: preferred_base=", pe_plan.preferred_base);
+            Log::hex("PE layout failed: total_span=", total_span);
+            Log::hex("PE layout failed: has_relocs=",
+                     (pe_plan.relocation_size != 0 && pe_plan.relocation_count != 0) ? 1 : 0);
             release_image(&address_space, 0);
             return launch_error("PE image has no free supported layout.");
         }
@@ -1111,7 +1147,8 @@ namespace PE64
         if (!Process::create_user_process(&address_space, user_entry,
                                           initial_stack, &process_id,
                                           Process::UserProcessKind::Application,
-                                          user_gs_base, pending, pending_count))
+                                          user_gs_base, pending, pending_count,
+                                          image_base))
         {
             release_image(&address_space, owned_count);
             return launch_error("PE launcher could not create the user process.");

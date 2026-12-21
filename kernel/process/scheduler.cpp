@@ -15,8 +15,11 @@ extern "C" [[noreturn]] void __attribute__((sysv_abi))
 namespace
 {
     constexpr size_t KERNEL_THREAD_STACK_SIZE = 3072;
-    /* Keep syscall/exception frames away from small general thread stacks. */
-    constexpr size_t THREAD_PRIVILEGE_STACK_SIZE = 65536;
+    /* Keep syscall/exception frames away from small general thread stacks while
+       keeping total kernel footprint below 0x400000 so fixed-base Win64 PE32+
+       executables (e.g., 0x400000 with relocations stripped) can map cleanly.
+       Measured max syscall/VFS/FAT32/PE frame is <= 4.5 KiB. */
+    constexpr size_t THREAD_PRIVILEGE_STACK_SIZE = 32768;
     constexpr size_t THREAD_PRIVILEGE_STACK_GUARD_SIZE = 64;
     constexpr uint8_t THREAD_PRIVILEGE_STACK_GUARD_BYTE = 0xA5;
     alignas(16) uint8_t privilege_stacks[Scheduler::MAX_KERNEL_THREADS]

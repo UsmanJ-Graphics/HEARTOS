@@ -62,7 +62,9 @@ namespace
 
     constexpr uint64_t PAGE_SIZE = 0x1000;
     constexpr uint32_t SECTOR_SIZE = 512;
-    constexpr uint32_t POLL_LIMIT = 10000000U;
+    constexpr uint32_t POLL_LIMIT = 50000000U;
+    constexpr uint64_t DMA_WAIT_TICKS = 500; /* 5 s at the 100 Hz PIT */
+    constexpr uint64_t DMA_WAIT_SPIN_LIMIT = 200000000ULL;
 
     struct CommandHeader
     {
@@ -130,6 +132,15 @@ namespace
     PortContext disk_port{};
     bool controller_initialized = false;
     bool lba48_supported = false;
+    AHCI::FailureInfo last_dma_failure{};
+
+    static void record_failure(uint32_t stage, uint64_t lba,
+                               uint32_t task_file, uint32_t interrupt_status,
+                               uint32_t command_issue, uint32_t active)
+    {
+        last_dma_failure = {
+            lba, stage, task_file, interrupt_status, command_issue, active};
+    }
 
     /* Written by the MSI handler (interrupt context), read by the waiter. */
     volatile bool msi_armed = false;
@@ -304,16 +315,27 @@ namespace
                                   bool wait_for_msi = false)
     {
         if (!disk_port.ready)
+        {
+            record_failure(1, lba, 0, 0, 0, 0);
             return false;
+        }
 
         const uint32_t busy_mask = (1U << 7) | (1U << 3);
         bool task_file_ready = false;
+        uint32_t last_tfd = 0;
         for (uint32_t spin = 0; spin < POLL_LIMIT; ++spin)
         {
             const uint32_t task_file = read_register(
                 disk_port.registers, PORT_TASK_FILE_DATA);
+            last_tfd = task_file;
             if (task_file & 1U)
+            {
+                record_failure(2, lba, task_file,
+                               read_register(disk_port.registers, PORT_INTERRUPT_STATUS),
+                               read_register(disk_port.registers, PORT_COMMAND_ISSUE),
+                               read_register(disk_port.registers, PORT_ACTIVE));
                 return false;
+            }
             if ((task_file & busy_mask) == 0)
             {
                 task_file_ready = true;
@@ -322,13 +344,22 @@ namespace
             __asm__ __volatile__("pause");
         }
         if (!task_file_ready)
+        {
+            record_failure(3, lba, last_tfd,
+                           read_register(disk_port.registers, PORT_INTERRUPT_STATUS),
+                           read_register(disk_port.registers, PORT_COMMAND_ISSUE),
+                           read_register(disk_port.registers, PORT_ACTIVE));
             return false;
+        }
 
         const uint32_t command_bit = 1U;
-        if ((read_register(disk_port.registers, PORT_COMMAND_ISSUE) &
-             command_bit) != 0 ||
-            (read_register(disk_port.registers, PORT_ACTIVE) & command_bit) != 0)
+        const uint32_t pre_ci = read_register(disk_port.registers, PORT_COMMAND_ISSUE);
+        const uint32_t pre_active = read_register(disk_port.registers, PORT_ACTIVE);
+        if ((pre_ci & command_bit) != 0 || (pre_active & command_bit) != 0)
         {
+            record_failure(4, lba, last_tfd,
+                           read_register(disk_port.registers, PORT_INTERRUPT_STATUS),
+                           pre_ci, pre_active);
             return false;
         }
 
@@ -408,11 +439,18 @@ namespace
         }
 
         bool command_completed = false;
-        for (uint32_t spin = 0; spin < POLL_LIMIT; ++spin)
+        const uint64_t poll_start_ticks = Interrupts::timer_ticks();
+        for (uint64_t spin = 0; spin < DMA_WAIT_SPIN_LIMIT; ++spin)
         {
-            if ((read_register(disk_port.registers, PORT_INTERRUPT_STATUS) &
-                 PORT_IS_TASK_FILE_ERROR) != 0)
+            const uint32_t is_val = read_register(
+                disk_port.registers, PORT_INTERRUPT_STATUS);
+            if ((is_val & PORT_IS_TASK_FILE_ERROR) != 0)
             {
+                record_failure(6, lba,
+                               read_register(disk_port.registers, PORT_TASK_FILE_DATA),
+                               is_val,
+                               read_register(disk_port.registers, PORT_COMMAND_ISSUE),
+                               read_register(disk_port.registers, PORT_ACTIVE));
                 return false;
             }
             if ((read_register(disk_port.registers, PORT_COMMAND_ISSUE) &
@@ -421,15 +459,37 @@ namespace
                 command_completed = true;
                 break;
             }
+            const uint64_t elapsed_ticks =
+                Interrupts::timer_ticks() - poll_start_ticks;
+            if (elapsed_ticks >= DMA_WAIT_TICKS ||
+                (elapsed_ticks == 0 && spin >= POLL_LIMIT))
+            {
+                break;
+            }
             __asm__ __volatile__("pause");
         }
         if (!command_completed)
+        {
+            record_failure(7, lba,
+                           read_register(disk_port.registers, PORT_TASK_FILE_DATA),
+                           read_register(disk_port.registers, PORT_INTERRUPT_STATUS),
+                           read_register(disk_port.registers, PORT_COMMAND_ISSUE),
+                           read_register(disk_port.registers, PORT_ACTIVE));
             return false;
+        }
 
         __asm__ __volatile__("mfence" ::: "memory");
         const uint32_t task_file = read_register(
             disk_port.registers, PORT_TASK_FILE_DATA);
-        return (task_file & (1U | busy_mask)) == 0;
+        if ((task_file & (1U | busy_mask)) != 0)
+        {
+            record_failure(8, lba, task_file,
+                           read_register(disk_port.registers, PORT_INTERRUPT_STATUS),
+                           read_register(disk_port.registers, PORT_COMMAND_ISSUE),
+                           read_register(disk_port.registers, PORT_ACTIVE));
+            return false;
+        }
+        return true;
     }
 
     /* AHCI MSI completion handler. Interrupt context: register access and
@@ -537,9 +597,15 @@ namespace
         bool command_completed = false;
         for (uint32_t spin = 0; spin < POLL_LIMIT; ++spin)
         {
-            if ((read_register(disk_port.registers, PORT_INTERRUPT_STATUS) &
-                 PORT_IS_TASK_FILE_ERROR) != 0)
+            const uint32_t is_val = read_register(
+                disk_port.registers, PORT_INTERRUPT_STATUS);
+            if ((is_val & PORT_IS_TASK_FILE_ERROR) != 0)
             {
+                record_failure(6, 0,
+                               read_register(disk_port.registers, PORT_TASK_FILE_DATA),
+                               is_val,
+                               read_register(disk_port.registers, PORT_COMMAND_ISSUE),
+                               read_register(disk_port.registers, PORT_ACTIVE));
                 return false;
             }
             if ((read_register(disk_port.registers, PORT_COMMAND_ISSUE) &
@@ -551,12 +617,27 @@ namespace
             __asm__ __volatile__("pause");
         }
         if (!command_completed)
+        {
+            record_failure(7, 0,
+                           read_register(disk_port.registers, PORT_TASK_FILE_DATA),
+                           read_register(disk_port.registers, PORT_INTERRUPT_STATUS),
+                           read_register(disk_port.registers, PORT_COMMAND_ISSUE),
+                           read_register(disk_port.registers, PORT_ACTIVE));
             return false;
+        }
 
         __asm__ __volatile__("mfence" ::: "memory");
         const uint32_t task_file = read_register(
             disk_port.registers, PORT_TASK_FILE_DATA);
-        return (task_file & (1U | busy_mask)) == 0;
+        if ((task_file & (1U | busy_mask)) != 0)
+        {
+            record_failure(8, 0, task_file,
+                           read_register(disk_port.registers, PORT_INTERRUPT_STATUS),
+                           read_register(disk_port.registers, PORT_COMMAND_ISSUE),
+                           read_register(disk_port.registers, PORT_ACTIVE));
+            return false;
+        }
+        return true;
     }
 
     static bool identify_disk()
@@ -720,12 +801,18 @@ namespace AHCI
         return true;
     }
 
+    FailureInfo last_failure()
+    {
+        return last_dma_failure;
+    }
+
     bool read_sector(uint64_t lba, uint8_t* destination)
     {
         if (!destination || !controller_initialized || !disk_port.ready ||
             !controller_summary.device_identified ||
             lba >= controller_summary.capacity_sectors)
         {
+            record_failure(9, lba, 0, 0, 0, 0);
             return false;
         }
 

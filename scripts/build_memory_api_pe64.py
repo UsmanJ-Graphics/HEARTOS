@@ -623,7 +623,7 @@ def build_atom_suite(output_path: pathlib.Path) -> None:
                      0x8664, 2, 0, 0, 0, 0xF0, 0x0022)
     struct.pack_into("<H", output, optional, 0x20B)
     output[optional + 2] = 14
-    struct.pack_into("<I", output, optional + 4, 0x800)
+    struct.pack_into("<I", output, optional + 4, 0xA00)
     struct.pack_into("<I", output, optional + 16, 0x1000)
     struct.pack_into("<I", output, optional + 20, 0x1000)
     struct.pack_into("<Q", output, optional + 24, 0x140000000)
@@ -643,8 +643,8 @@ def build_atom_suite(output_path: pathlib.Path) -> None:
                          virtual_size, rva, raw_size, raw_offset)
         struct.pack_into("<I", output, offset + 36, flags)
 
-    section(section_table, b".text", 0x800, 0x1000, 0x800, 0x200, 0x60000020)
-    section(section_table + 40, b".idata", 0x600, 0x2000, 0x600, 0xA00, 0xC0000040)
+    section(section_table, b".text", 0xA00, 0x1000, 0xA00, 0x200, 0x60000020)
+    section(section_table + 40, b".idata", 0x400, 0x2000, 0x400, 0xC00, 0xC0000040)
 
     code = bytearray()
     iat_calls = {}
@@ -812,8 +812,9 @@ def build_atom_suite(output_path: pathlib.Path) -> None:
     emit(bytes((0x83, 0xF8, 1)))
     fail_jcc(0x85, 9)
 
-    # 7. Mutexes: reject security attributes and names; an initially-owned
-    # mutex is immediately waitable, recursive waits require matching releases.
+    # 7. Mutexes: reject security attributes; named mutexes alias within the
+    # process with ERROR_ALREADY_EXISTS; an initially-owned mutex is immediately
+    # waitable, recursive waits require matching releases.
     emit(bytes((0xB9, 0x44, 0x33, 0x22, 0x11)))
     call_import("SetLastError")
     emit(bytes((0xB9, 1, 0, 0, 0, 0x31, 0xD2, 0x45, 0x31, 0xC0)))
@@ -830,10 +831,31 @@ def build_atom_suite(output_path: pathlib.Path) -> None:
     lea_r8("atom_mixed")
     emit(bytes((0x45, 0x31, 0xC9)))
     call_import("CreateMutexA")
+    emit(bytes((0x3D, 0x00, 0x01, 0, 0)))
+    fail_jcc(0x82, 12)
+    emit(bytes((0x89, 0xC3)))                       # save named handle 1
+    call_import("GetLastError")
     emit(bytes((0x85, 0xC0)))
     fail_jcc(0x85, 12)
+    emit(bytes((0x31, 0xC9, 0x31, 0xD2)))
+    lea_r8("atom_mixed")
+    emit(bytes((0x45, 0x31, 0xC9)))
+    call_import("CreateMutexA")
+    emit(bytes((0x3D, 0x00, 0x01, 0, 0)))
+    fail_jcc(0x82, 12)
+    emit(bytes((0x39, 0xD8)))                       # alias handle != handle 1
+    fail_jcc(0x84, 12)
+    emit(bytes((0x89, 0x44, 0x24, 0x28)))           # save alias handle
     call_import("GetLastError")
-    emit(bytes((0x83, 0xF8, 87)))
+    emit(bytes((0x3D, 183, 0, 0, 0)))               # ERROR_ALREADY_EXISTS
+    fail_jcc(0x85, 12)
+    emit(bytes((0x8B, 0x4C, 0x24, 0x28)))           # CloseHandle(alias)
+    call_import("CloseHandle")
+    emit(bytes((0x83, 0xF8, 1)))
+    fail_jcc(0x85, 12)
+    emit(bytes((0x89, 0xD9)))                       # CloseHandle(handle 1)
+    call_import("CloseHandle")
+    emit(bytes((0x83, 0xF8, 1)))
     fail_jcc(0x85, 12)
 
     emit(bytes((0x31, 0xC9, 0xBA, 1, 0, 0, 0, 0x45, 0x31, 0xC0,
@@ -984,8 +1006,8 @@ def build_atom_suite(output_path: pathlib.Path) -> None:
         struct.pack_into("<i", code, jcc_at + 2, stub_at - (jcc_at + 6))
         struct.pack_into("<i", code, jmp_at + 1, fail_exit - (jmp_at + 5))
 
-    if len(code) > 0x800:
-        raise SystemExit(f"ATOMTEST.EXE .text exceeds 0x800 ({len(code)})")
+    if len(code) > 0xA00:
+        raise SystemExit(f"ATOMTEST.EXE .text exceeds 0xA00 ({len(code)})")
 
     names = ("ExitProcess", "GetStdHandle", "WriteFile", "GetLastError",
              "SetLastError", "AddAtomA", "FindAtomA", "GetAtomNameA",
@@ -1023,8 +1045,8 @@ def build_atom_suite(output_path: pathlib.Path) -> None:
     emit_idata("msg", msg)
     emit_idata("out_buf", b"\0" * 32)
     emit_idata("multi_wait_handle", struct.pack("<Q", 0x100))
-    if extra_cursor > 0x2600:
-        raise SystemExit("ATOMTEST.EXE .idata exceeds 0x600")
+    if extra_cursor > 0x2400:
+        raise SystemExit("ATOMTEST.EXE .idata exceeds 0x400")
 
     for lea, label in leas:
         struct.pack_into("<i", code, lea + 3,
@@ -1035,7 +1057,7 @@ def build_atom_suite(output_path: pathlib.Path) -> None:
                              iat_rvas[name] - (0x1000 + insn + 6))
 
     output[0x200:0x200 + len(code)] = code
-    idata_file = 0xA00
+    idata_file = 0xC00
     struct.pack_into("<IIIII", output, idata_file,
                      ilt_rva, 0, 0, module_rva, iat_rva)
     mod_off = idata_file + module_rva - 0x2000

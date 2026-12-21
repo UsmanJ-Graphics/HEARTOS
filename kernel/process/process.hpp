@@ -23,6 +23,7 @@ namespace Process
     constexpr size_t MAX_LOCAL_ATOM_NAME_LENGTH = 255;
     constexpr uint16_t FIRST_LOCAL_ATOM = 0xC000;
     constexpr size_t MAX_PROCESS_EVENTS = 16;
+    constexpr size_t MAX_LOCAL_MUTEX_NAME_LENGTH = 127;
     constexpr size_t MAX_PROCESS_TLS_SLOTS = 64;
     constexpr size_t MAX_PROCESS_THREADS = 8;
     constexpr uint32_t FIRST_THREAD_HANDLE = 0x200;
@@ -93,7 +94,8 @@ namespace Process
                              uint64_t* process_id, UserProcessKind kind,
                              uint64_t user_gs_base = 0,
                              const WinAPI::TrackedRegion* initial_regions = nullptr,
-                             size_t initial_region_count = 0);
+                             size_t initial_region_count = 0,
+                             uint64_t initial_pe_image_base = 0);
     bool is_untrusted_application(uint64_t process_id);
     bool current_is_untrusted_application();
     /* True only for the current process when it was created as a startup
@@ -133,9 +135,14 @@ namespace Process
        can be duplicated, and aliases share the same object state/lifetime. */
     int32_t get_handle_information(uint32_t handle, uint32_t* flags);
     int32_t duplicate_local_sync_handle(uint32_t source_handle);
+    int32_t duplicate_current_thread_handle();
+    int32_t get_user_thread_priority(uint64_t handle, int32_t* out_priority);
     int32_t try_wait_local_event(uint32_t handle);
-    /* Fixed-capacity per-process unnamed local mutex/semaphore objects. */
-    int32_t create_local_mutex(bool initially_owned);
+    /* Fixed-capacity per-process local mutex/semaphore objects (mutexes may
+       carry a bounded process-local case-sensitive name). */
+    int32_t create_local_mutex(bool initially_owned,
+                               const char* name = nullptr,
+                               bool* already_exists = nullptr);
     int32_t release_local_mutex(uint32_t handle);
     int32_t create_local_semaphore(uint32_t initial_count,
                                    uint32_t maximum_count);

@@ -77,6 +77,7 @@ SYS_WIDECHAR_TO_MULTIBYTE = 75
 SYS_GET_BUILTIN_MODULE_HANDLE = 76
 SYS_GET_BUILTIN_PROC_ADDRESS = 77
 SYS_VIRTUALQUERY = 78
+SYS_GET_THREAD_PRIORITY = 119
 ERROR_MOD_NOT_FOUND, ERROR_PROC_NOT_FOUND, ERROR_NOACCESS = 126, 127, 998
 BUILTIN_MODULES = {
     "kernel32.dll": 1, "kernelbase.dll": 2,
@@ -861,12 +862,20 @@ class GuestKernel:
             else:
                 uc.mem_write(a2, struct.pack("<I", 0))
                 ret = 1
+        elif rax == SYS_GET_THREAD_PRIORITY:
+            if a1 == 0xFFFFFFFFFFFFFFFE:
+                ret = 0
+            elif a1 in self.events and self.events[a1].get("type") == "thread":
+                ret = 0
+            else:
+                self.last_error = 6
+                ret = 0x7FFFFFFF
         elif rax == SYS_DUPLICATE_LOCAL_SYNC_HANDLE:
             inherit, options = a5 >> 32, a5 & 0xFFFFFFFF
             if a1 != 0xFFFFFFFFFFFFFFFF or a3 != 0xFFFFFFFFFFFFFFFF:
                 self.last_error = 6
                 ret = 0
-            elif a2 > 0xFFFFFFFF or a2 not in self.events:
+            elif a2 != 0xFFFFFFFFFFFFFFFE and (a2 > 0xFFFFFFFF or a2 not in self.events):
                 self.last_error = 6
                 ret = 0
             elif inherit != 0 or options != 2:
@@ -886,7 +895,10 @@ class GuestKernel:
                     self.last_error = 8
                     ret = 0
                 else:
-                    self.events[duplicate] = self.events[a2]
+                    if a2 == 0xFFFFFFFFFFFFFFFE:
+                        self.events[duplicate] = {"type": "thread", "tid": self.thread_id}
+                    else:
+                        self.events[duplicate] = self.events[a2]
                     uc.mem_write(a4, struct.pack("<Q", duplicate))
                     ret = 1
         elif rax == SYS_CREATE_EVENT:
@@ -901,18 +913,48 @@ class GuestKernel:
                     "signaled": bool(a2)}
                 ret = handle
         elif rax == SYS_CREATE_MUTEX:
-            if len(self.events) >= 16:
-                ret = neg(-12)
+            name = None
+            if a3:
+                try:
+                    raw = self._cstr(a3)
+                except UcError:
+                    ret = neg(EFAULT)
+                    raw = None
+                    name = False
+                if name is not False:
+                    if not raw or len(raw) > 127:
+                        ret = neg(EINVAL)
+                        name = False
+                    else:
+                        name = raw
+            if name is False:
+                pass
             else:
-                handle = next(candidate for candidate in
-                              range(0x100, 0x100 + MAX_LOCAL_OBJECTS)
-                              if candidate not in self.events)
-                initially_owned = bool(a2)
-                self.events[handle] = {
-                    "type": "mutex",
-                    "owner": self.thread_id if initially_owned else 0,
-                    "recursion": 1 if initially_owned else 0}
-                ret = handle
+                existing = None
+                if name is not None:
+                    for obj in self.events.values():
+                        if obj.get("type") == "mutex" and obj.get("name") == name:
+                            existing = obj
+                            break
+                if len(self.events) >= 16:
+                    ret = neg(-12)
+                else:
+                    handle = next(candidate for candidate in
+                                  range(0x100, 0x100 + MAX_LOCAL_OBJECTS)
+                                  if candidate not in self.events)
+                    if existing is not None:
+                        self.events[handle] = existing
+                        self.last_error = 183
+                    else:
+                        initially_owned = bool(a2)
+                        self.events[handle] = {
+                            "type": "mutex",
+                            "owner": self.thread_id if initially_owned else 0,
+                            "recursion": 1 if initially_owned else 0,
+                            "name": name}
+                        if name is not None:
+                            self.last_error = 0
+                    ret = handle
         elif rax == SYS_RELEASE_MUTEX:
             obj = self.events.get(a1)
             if obj is None or obj.get("type") != "mutex":
@@ -1139,19 +1181,29 @@ def _imports(pe):
     """Return [(iat_rva, name)] for each import descriptor in the fixture."""
     pe_off = struct.unpack_from("<I", pe, 0x3C)[0]
     opt = pe_off + 24
+    opt_size = struct.unpack_from("<H", pe, pe_off + 20)[0]
+    num_sections = struct.unpack_from("<H", pe, pe_off + 6)[0]
     imp_rva = struct.unpack_from("<I", pe, opt + 112 + 8)[0]
+    idata_raw, idata_rva = 0xA00, 0x2000
+    for s in range(num_sections):
+        sec = opt + opt_size + s * 40
+        vsize, vrva, rsize, rptr = struct.unpack_from("<IIII", pe, sec + 8)
+        span = max(vsize, rsize)
+        if vrva <= imp_rva < vrva + span:
+            idata_raw, idata_rva = rptr, vrva
+            break
     result, descriptor = [], 0
     while True:
-        desc_off = 0xA00 + (imp_rva - 0x2000) + descriptor * 20
+        desc_off = idata_raw + (imp_rva - idata_rva) + descriptor * 20
         ilt, _, _, module_name, iat = struct.unpack_from("<IIIII", pe, desc_off)
         if not any((ilt, module_name, iat)):
             return result
         i = 0
         while True:
-            thunk = struct.unpack_from("<Q", pe, 0xA00 + ilt - 0x2000 + i * 8)[0]
+            thunk = struct.unpack_from("<Q", pe, idata_raw + ilt - idata_rva + i * 8)[0]
             if not thunk:
                 break
-            name_off = 0xA00 + thunk - 0x2000 + 2
+            name_off = idata_raw + thunk - idata_rva + 2
             name = pe[name_off:pe.index(b"\0", name_off)].decode()
             result.append((iat + i * 8, name)); i += 1
         descriptor += 1
@@ -1167,8 +1219,14 @@ class Env:
         uc = self.uc
         uc.mem_map(IMAGE_BASE, 0x3000, UC_PROT_ALL)            # image (loader sets finer perms)
         uc.mem_write(IMAGE_BASE, bytes(pe[:0x200]))
-        uc.mem_write(IMAGE_BASE + 0x1000, bytes(pe[0x200:0xA00]))
-        uc.mem_write(IMAGE_BASE + 0x2000, bytes(pe[0xA00:0x1000]))
+        pe_off = struct.unpack_from("<I", pe, 0x3C)[0]
+        opt_size = struct.unpack_from("<H", pe, pe_off + 20)[0]
+        num_sections = struct.unpack_from("<H", pe, pe_off + 6)[0]
+        for s in range(num_sections):
+            sec = pe_off + 24 + opt_size + s * 40
+            _, vrva, rsize, rptr = struct.unpack_from("<IIII", pe, sec + 8)
+            if rsize:
+                uc.mem_write(IMAGE_BASE + vrva, bytes(pe[rptr:rptr + rsize]))
         uc.mem_map(STUB_PAGE, 0x1000, UC_PROT_ALL)
         uc.mem_write(STUB_PAGE, stubs)
         uc.mem_map(COMMAND_LINE_PAGE, 0x1000, UC_PROT_READ)
@@ -2718,7 +2776,13 @@ class MemtestAndStubTests(unittest.TestCase):
         syscall_calls = {}
         for number, arguments in e.k.syscalls:
             syscall_calls.setdefault(number, []).append(arguments)
-        self.assertEqual(syscall_calls[SYS_CREATE_MUTEX], [(0, 1, 1)])
+        self.assertEqual(len(syscall_calls[SYS_CREATE_MUTEX]), 3)
+        self.assertEqual(syscall_calls[SYS_CREATE_MUTEX][0][0], 0)
+        self.assertEqual(syscall_calls[SYS_CREATE_MUTEX][0][1], 0)
+        self.assertNotEqual(syscall_calls[SYS_CREATE_MUTEX][0][2], 0)
+        self.assertEqual(syscall_calls[SYS_CREATE_MUTEX][1],
+                         syscall_calls[SYS_CREATE_MUTEX][0])
+        self.assertEqual(syscall_calls[SYS_CREATE_MUTEX][2], (0, 1, 0))
         mutex_handles = {arguments[0]
                          for arguments in syscall_calls[SYS_RELEASE_MUTEX]}
         self.assertEqual(len(syscall_calls[SYS_RELEASE_MUTEX]), 4)
@@ -3137,9 +3201,28 @@ class MemtestAndStubTests(unittest.TestCase):
 
     def test_mutex_and_semaphore_stub_semantics_and_last_error(self):
         e = self.env()
-        self.assertEqual(e.call_stub("CreateMutexA", rcx=0, rdx=0,
-                                     r8=0x40007000, r9=0)[0], 0)
+        # Non-NULL security attributes remain rejected.
+        self.assertEqual(e.call_stub("CreateMutexA", rcx=0x40007000, rdx=0,
+                                     r8=0, r9=0)[0], 0)
         self.assertEqual(e.k.last_error, 87)
+        # Named process-local mutex creation, aliasing, and ERROR_ALREADY_EXISTS.
+        name_addr = 0x40007040
+        e.uc.mem_write(name_addr, b"gcc-shmem-tdm2-test\0")
+        e.k.last_error = 55
+        named1 = e.call_stub("CreateMutexA", rcx=0, rdx=1,
+                             r8=name_addr, r9=0xDEADBEEF)[0]
+        self.assertEqual(named1, 0x100)
+        self.assertEqual(e.k.last_error, 0)
+        named2 = e.call_stub("CreateMutexA", rcx=0, rdx=0,
+                             r8=name_addr, r9=0)[0]
+        self.assertEqual(named2, 0x101)
+        self.assertEqual(e.k.last_error, 183)
+        self.assertEqual(e.call_stub("WaitForSingleObject",
+                                     rcx=named2, rdx=0)[0], 0)
+        self.assertEqual(e.call_stub("ReleaseMutex", rcx=named1)[0], 1)
+        self.assertEqual(e.call_stub("ReleaseMutex", rcx=named2)[0], 1)
+        self.assertEqual(e.call_stub("CloseHandle", rcx=named1)[0], 1)
+        self.assertEqual(e.call_stub("CloseHandle", rcx=named2)[0], 1)
         # R9 is not a CreateMutexA parameter and must not be inspected.
         mutex = e.call_stub("CreateMutexA", rcx=0, rdx=1,
                             r8=0, r9=0xDEADBEEF)[0]

@@ -201,8 +201,9 @@ namespace
         return false;
     }
 
-    static bool copy_user_atom_name(char* destination, uint64_t user_text,
-                                    uint64_t* failure_errno)
+    static bool copy_user_bounded_name(char* destination, uint64_t user_text,
+                                       size_t max_length,
+                                       uint64_t* failure_errno)
     {
         if (!failure_errno)
             return false;
@@ -211,8 +212,7 @@ namespace
             *failure_errno = EINVAL_VALUE;
             return false;
         }
-        for (size_t index = 0; index <= Process::MAX_LOCAL_ATOM_NAME_LENGTH;
-             ++index)
+        for (size_t index = 0; index <= max_length; ++index)
         {
             if (user_text > UINT64_MAX - index ||
                 !Memory::Virtual::copy_from_user(
@@ -230,7 +230,7 @@ namespace
                 }
                 return true;
             }
-            if (index == Process::MAX_LOCAL_ATOM_NAME_LENGTH)
+            if (index == max_length)
             {
                 *failure_errno = EINVAL_VALUE;
                 return false;
@@ -238,6 +238,14 @@ namespace
         }
         *failure_errno = EINVAL_VALUE;
         return false;
+    }
+
+    static bool copy_user_atom_name(char* destination, uint64_t user_text,
+                                    uint64_t* failure_errno)
+    {
+        return copy_user_bounded_name(
+            destination, user_text, Process::MAX_LOCAL_ATOM_NAME_LENGTH,
+            failure_errno);
     }
 
     static bool copy_user_module_name_w(char* destination,
@@ -2048,7 +2056,7 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         const uint32_t options = static_cast<uint32_t>(argument5);
         if (argument1 != UINT64_MAX || argument3 != UINT64_MAX)
             result = -9;
-        else if (argument2 > UINT32_MAX)
+        else if (argument2 != UINT64_MAX - 1 && argument2 > UINT32_MAX)
             result = -9;
         else if (inherit != 0 || options != 2u)
             result = -22;
@@ -2059,8 +2067,10 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
             result = -14;
         else
         {
-            result = Process::duplicate_local_sync_handle(
-                static_cast<uint32_t>(argument2));
+            result = (argument2 == UINT64_MAX - 1)
+                ? Process::duplicate_current_thread_handle()
+                : Process::duplicate_local_sync_handle(
+                      static_cast<uint32_t>(argument2));
             if (result >= 0)
             {
                 duplicate_handle = static_cast<uint32_t>(result);
@@ -2082,6 +2092,23 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         else
         {
             number = 1;
+        }
+        return 0;
+    }
+
+    if (number == Syscall::GET_THREAD_PRIORITY)
+    {
+        int32_t priority = 0;
+        const int32_t rc = Process::get_user_thread_priority(
+            argument1, &priority);
+        if (rc < 0)
+        {
+            Scheduler::set_current_last_error(handle_api_error(rc));
+            number = 0x7FFFFFFFULL; /* THREAD_PRIORITY_ERROR_RETURN */
+        }
+        else
+        {
+            number = static_cast<uint64_t>(static_cast<uint32_t>(priority));
         }
         return 0;
     }
@@ -2149,7 +2176,29 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
 
     if (number == Syscall::CREATE_MUTEX)
     {
-        const int32_t handle = Process::create_local_mutex(argument2 != 0);
+        char mutex_name[Process::MAX_LOCAL_MUTEX_NAME_LENGTH + 1];
+        const char* name_ptr = nullptr;
+        if (argument3 != 0)
+        {
+            uint64_t read_errno = EFAULT_VALUE;
+            if (!copy_user_bounded_name(
+                    mutex_name, argument3,
+                    Process::MAX_LOCAL_MUTEX_NAME_LENGTH, &read_errno))
+            {
+                number = read_errno;
+                return 0;
+            }
+            name_ptr = mutex_name;
+        }
+        bool already_exists = false;
+        const int32_t handle = Process::create_local_mutex(
+            argument2 != 0, name_ptr, &already_exists);
+        if (handle >= 0 && name_ptr != nullptr)
+        {
+            constexpr uint32_t ERROR_ALREADY_EXISTS_VALUE = 183;
+            Scheduler::set_current_last_error(
+                already_exists ? ERROR_ALREADY_EXISTS_VALUE : 0u);
+        }
         number = static_cast<uint64_t>(static_cast<int64_t>(handle));
         return 0;
     }
