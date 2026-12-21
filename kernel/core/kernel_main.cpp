@@ -983,7 +983,7 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                 else
                                     Log::error("FAT32/VFS nested directory listing self-test failed.");
 
-                                char listed_names[512];
+                                char listed_names[1024];
                                 const char expected_base_names[] =
                                     "HELLO.TXT\0DOCS/\0RWTEST.TXT\0";
                                 const char expected_launcher_names[] =
@@ -1162,6 +1162,60 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                         }
                                     }
                                 }
+                                // Phase 20 fixtures follow P19TEST in the root directory.
+                                if (!listing_test_passed &&
+                                    listed_bytes >= static_cast<int64_t>(
+                                        sizeof(expected_p19_names) - 1) &&
+                                    listed_bytes <= static_cast<int64_t>(sizeof(listed_names)))
+                                {
+                                    size_t cursor = sizeof(expected_p19_names) - 1;
+                                    const size_t length = static_cast<size_t>(listed_bytes);
+                                    bool matches = true;
+                                    for (size_t index = 0; index < cursor; ++index)
+                                        matches = matches &&
+                                            listed_names[index] == expected_p19_names[index];
+
+                                    const char* const phase20_names[] = {
+                                        "P20TEST.EXE", "WINTST.EXE", "MSGTEST.EXE",
+                                        "INPUTGUI.EXE", "GDITEST.EXE", "TEXTGUI.EXE",
+                                        "CTRLTEST.EXE", "DLGTEST.EXE", "CLIPTEST.EXE",
+                                        "MULTIWIN.EXE", "WINPAD.EXE"
+                                    };
+                                    for (size_t file = 0;
+                                         matches && file < sizeof(phase20_names) / sizeof(phase20_names[0]) &&
+                                             cursor < length;
+                                         ++file)
+                                    {
+                                        const char* name = phase20_names[file];
+                                        for (size_t index = 0; ; ++index)
+                                        {
+                                            if (cursor >= length ||
+                                                listed_names[cursor++] != name[index])
+                                            {
+                                                matches = false;
+                                                break;
+                                            }
+                                            if (name[index] == '\0')
+                                                break;
+                                        }
+                                    }
+                                    if (matches && cursor < length)
+                                    {
+                                        for (size_t index = 0;
+                                             index < sizeof(persisted_config_name);
+                                             ++index)
+                                        {
+                                            if (cursor >= length ||
+                                                listed_names[cursor++] != persisted_config_name[index])
+                                            {
+                                                matches = false;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    listing_test_passed = matches && cursor == length;
+                                }
+
                                 if (listing_test_passed)
                                     Log::info("FAT32/VFS root listing self-test passed.");
                                 else
