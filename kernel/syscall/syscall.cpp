@@ -376,6 +376,34 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
     const uint64_t saved_r9 = interrupt_frame[-9];
     const uint64_t saved_r10 = interrupt_frame[-10];
 
+    /* Phase 18: snapshot ring-3 registers for GetThreadContext/SetThreadContext. */
+    if ((interrupt_frame[3] & 3u) == 3u)
+    {
+        Scheduler::SavedUserRegs regs{};
+        regs.rax = interrupt_frame[-1];
+        regs.rbx = interrupt_frame[-2];
+        regs.rcx = interrupt_frame[-3];
+        regs.rdx = interrupt_frame[-4];
+        regs.rbp = interrupt_frame[-5];
+        regs.rsi = interrupt_frame[-6];
+        regs.rdi = interrupt_frame[-7];
+        regs.r8  = interrupt_frame[-8];
+        regs.r9  = interrupt_frame[-9];
+        regs.r10 = interrupt_frame[-10];
+        regs.r11 = interrupt_frame[-11];
+        regs.r12 = interrupt_frame[-12];
+        regs.r13 = interrupt_frame[-13];
+        regs.r14 = interrupt_frame[-14];
+        regs.r15 = interrupt_frame[-15];
+        regs.rip = interrupt_frame[2];
+        regs.cs  = static_cast<uint16_t>(interrupt_frame[3]);
+        regs.rflags = interrupt_frame[4];
+        regs.rsp = interrupt_frame[5];
+        regs.ss  = static_cast<uint16_t>(interrupt_frame[6]);
+        regs.valid = true;
+        Scheduler::record_current_user_regs(regs);
+    }
+
     if (number == Syscall::GET_SYSTEM_FILETIME)
     {
         // Only an explicitly configured QEMU UTC RTC is supported. Never
@@ -1273,6 +1301,110 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         if (Process::WinAPI::crt_stream_owns_fd(slots, fd))
         { number = EBADF_VALUE; return 0; }
         number = static_cast<uint64_t>(static_cast<int64_t>(Process::close_file(fd)));
+        return 0;
+    }
+
+    /* ---- Phase 18 syscalls (88..100) ---- */
+    if (number == Syscall::CREATE_USER_THREAD)
+    {
+        uint64_t handle = 0;
+        uint32_t tid = 0;
+        if (!Memory::Virtual::user_range_writable(argument3, sizeof(handle)) ||
+            !Memory::Virtual::user_range_writable(saved_r9, sizeof(tid)))
+        { number = EFAULT_VALUE; return 0; }
+        const int32_t rc = Process::create_user_thread(argument1, argument2, &handle, &tid);
+        if (rc != 0) { number = static_cast<uint64_t>(static_cast<int64_t>(rc)); return 0; }
+        if (!Memory::Virtual::copy_to_user(argument3, &handle, sizeof(handle)) ||
+            !Memory::Virtual::copy_to_user(saved_r9, &tid, sizeof(tid)))
+        { number = EFAULT_VALUE; return 0; }
+        number = 0;
+        return 0;
+    }
+    if (number == Syscall::EXIT_USER_THREAD)
+    {
+        Process::exit_user_thread(static_cast<int32_t>(argument1));
+    }
+    if (number == Syscall::GET_EXIT_CODE_THREAD)
+    {
+        uint32_t code = 0;
+        const int32_t rc = Process::get_exit_code_thread(static_cast<uint32_t>(argument1), &code);
+        if (rc != 0) { number = static_cast<uint64_t>(static_cast<int64_t>(rc)); return 0; }
+        number = Memory::Virtual::copy_to_user(argument2, &code, sizeof(code)) ? 0 : EFAULT_VALUE;
+        return 0;
+    }
+    if (number == Syscall::SUSPEND_THREAD)
+    {
+        uint32_t prev = 0;
+        const int32_t rc = Process::suspend_user_thread(static_cast<uint32_t>(argument1), &prev);
+        if (rc != 0) { number = static_cast<uint64_t>(static_cast<int64_t>(rc)); return 0; }
+        number = Memory::Virtual::copy_to_user(argument2, &prev, sizeof(prev)) ? 0 : EFAULT_VALUE;
+        return 0;
+    }
+    if (number == Syscall::RESUME_THREAD)
+    {
+        uint32_t prev = 0;
+        const int32_t rc = Process::resume_user_thread(static_cast<uint32_t>(argument1), &prev);
+        if (rc != 0) { number = static_cast<uint64_t>(static_cast<int64_t>(rc)); return 0; }
+        number = Memory::Virtual::copy_to_user(argument2, &prev, sizeof(prev)) ? 0 : EFAULT_VALUE;
+        return 0;
+    }
+    if (number == Syscall::SET_THREAD_PRIORITY)
+    {
+        const int32_t rc = Process::set_user_thread_priority(
+            static_cast<uint32_t>(argument1), static_cast<int32_t>(argument2));
+        number = static_cast<uint64_t>(static_cast<int64_t>(rc));
+        return 0;
+    }
+    if (number == Syscall::GET_THREAD_CONTEXT)
+    {
+        const int32_t rc = Process::get_user_thread_context(
+            static_cast<uint32_t>(argument1), argument2);
+        number = static_cast<uint64_t>(static_cast<int64_t>(rc));
+        return 0;
+    }
+    if (number == Syscall::SET_THREAD_CONTEXT)
+    {
+        const int32_t rc = Process::set_user_thread_context(
+            static_cast<uint32_t>(argument1), argument2);
+        number = static_cast<uint64_t>(static_cast<int64_t>(rc));
+        return 0;
+    }
+    if (number == Syscall::CRT_LOCK)
+    {
+        number = static_cast<uint64_t>(static_cast<int64_t>(
+            Process::crt_lock(static_cast<int32_t>(argument1))));
+        return 0;
+    }
+    if (number == Syscall::CRT_UNLOCK)
+    {
+        number = static_cast<uint64_t>(static_cast<int64_t>(
+            Process::crt_unlock(static_cast<int32_t>(argument1))));
+        return 0;
+    }
+    if (number == Syscall::RTL_LOOKUP_FUNCTION_ENTRY)
+    {
+        uint64_t img_base = 0;
+        const int32_t rc = Process::rtl_lookup_function_entry(argument1, &img_base, argument3);
+        if (rc != 0) { number = static_cast<uint64_t>(static_cast<int64_t>(rc)); return 0; }
+        number = Memory::Virtual::copy_to_user(argument2, &img_base, sizeof(img_base)) ? 0 : EFAULT_VALUE;
+        return 0;
+    }
+    if (number == Syscall::RTL_ADD_FUNCTION_TABLE)
+    {
+        const int32_t rc = Process::rtl_add_function_table(
+            argument1, static_cast<uint32_t>(argument2), argument3);
+        number = static_cast<uint64_t>(static_cast<int64_t>(rc));
+        return 0;
+    }
+    if (number == Syscall::RTL_VIRTUAL_UNWIND)
+    {
+        uint64_t bundle[5]{};
+        if (!Memory::Virtual::copy_from_user(bundle, saved_r9, sizeof(bundle)))
+        { number = EFAULT_VALUE; return 0; }
+        const int32_t rc = Process::rtl_virtual_unwind(
+            static_cast<uint32_t>(argument1), argument2, argument3,
+            bundle[0], bundle[1], saved_r9 + 16);
+        number = static_cast<uint64_t>(static_cast<int64_t>(rc));
         return 0;
     }
     if (number == Syscall::OPEN_FILE)

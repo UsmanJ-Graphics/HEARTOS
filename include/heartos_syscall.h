@@ -123,6 +123,22 @@
 #define HEARTOS_SYSCALL_CRT_FDOPEN 85
 #define HEARTOS_SYSCALL_CRT_OPEN 86
 #define HEARTOS_SYSCALL_CRT_CLOSE 87
+/* Phase 18 Windows x64 process runtime, threading, context and unwind syscalls. */
+#define HEARTOS_SYSCALL_CREATE_USER_THREAD 88
+#define HEARTOS_SYSCALL_EXIT_USER_THREAD 89
+#define HEARTOS_SYSCALL_GET_EXIT_CODE_THREAD 90
+#define HEARTOS_SYSCALL_SUSPEND_THREAD 91
+#define HEARTOS_SYSCALL_RESUME_THREAD 92
+#define HEARTOS_SYSCALL_SET_THREAD_PRIORITY 93
+#define HEARTOS_SYSCALL_GET_THREAD_CONTEXT 94
+#define HEARTOS_SYSCALL_SET_THREAD_CONTEXT 95
+#define HEARTOS_SYSCALL_CRT_LOCK 96
+#define HEARTOS_SYSCALL_CRT_UNLOCK 97
+#define HEARTOS_SYSCALL_RTL_LOOKUP_FUNCTION_ENTRY 98
+/* Syscall 99 (0x63) is intentionally unassigned: kernel/cpu/user_mode.cpp and
+   tests/ring3_selftest_code_test.py use it for the unknown-syscall (-ENOSYS) self-test. */
+#define HEARTOS_SYSCALL_RTL_VIRTUAL_UNWIND 100
+#define HEARTOS_SYSCALL_RTL_ADD_FUNCTION_TABLE 101
 /* Bounded module-name and built-in export lookup for the current process. */
 #define HEARTOS_SYSCALL_GET_BUILTIN_MODULE_HANDLE 76
 #define HEARTOS_SYSCALL_GET_BUILTIN_PROC_ADDRESS 77

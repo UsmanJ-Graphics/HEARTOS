@@ -4,6 +4,7 @@
 #include "process.hpp"
 #include "virtual_query.hpp"
 #include "winapi_compat.hpp"
+#include "win64_peb_teb.hpp"
 #include "../core/logger.hpp"
 #include "../filesystem/vfs.hpp"
 #include "../memory/phys_access.hpp"
@@ -24,8 +25,8 @@ namespace
         PE_MAX_FILE_SIZE / Memory::Virtual::PAGE_SIZE;
     constexpr size_t PE_MIN_FREE_PAGES_RESERVE = 64;
     constexpr size_t PE_STACK_PAGES = 4;
-    constexpr size_t PE_CRT_PAGES = 3; // state RW, code1 RX, code2 RX
-    constexpr size_t PE_TLS_PAGES = 3; // template, TEB/vector, startup RX
+    constexpr size_t PE_CRT_PAGES = 6; // state RW, code1 RX, code2 RX, p18 RX, peb RW, teb RW
+    constexpr size_t PE_TLS_PAGES = 2; // template RW, startup RX (TEB always mapped)
     constexpr size_t PE_MAX_OWNED_PAGES =
         PE_MAX_IMAGE_PAGES + 2 + PE_STACK_PAGES + PE_CRT_PAGES + PE_TLS_PAGES;
     constexpr size_t PE_MAX_BASE_CANDIDATES = 128;
@@ -848,25 +849,58 @@ namespace PE64
         const uint64_t crt_state = stub_base + WinAPI::CRT_STATE_OFFSET;
         const uint64_t crt_code = stub_base + WinAPI::CRT_CODE_OFFSET;
         const uint64_t crt_code2 = stub_base + WinAPI::CRT_CODE2_OFFSET;
+        const uint64_t p18_code = stub_base + WinAPI::PHASE18_CODE_OFFSET;
+        const uint64_t peb_va = stub_base + WinAPI::PEB_OFFSET;
+        const uint64_t teb_va = stub_base + WinAPI::TEB_OFFSET;
         if (crt_state != stack_top ||
             crt_code != stack_top + Memory::Virtual::PAGE_SIZE ||
             crt_code2 != stack_top + 2 * Memory::Virtual::PAGE_SIZE ||
+            p18_code != stack_top + 3 * Memory::Virtual::PAGE_SIZE ||
+            peb_va != stack_top + 4 * Memory::Virtual::PAGE_SIZE ||
+            teb_va != stack_top + 5 * Memory::Virtual::PAGE_SIZE ||
             !map_owned_page(&address_space, &owned_count, crt_state,
                             Memory::Virtual::USER_PAGE_READ_WRITE) ||
             !map_owned_page(&address_space, &owned_count, crt_code,
                             Memory::Virtual::USER_PAGE_READ_EXECUTE) ||
             !map_owned_page(&address_space, &owned_count, crt_code2,
                             Memory::Virtual::USER_PAGE_READ_EXECUTE) ||
+            !map_owned_page(&address_space, &owned_count, p18_code,
+                            Memory::Virtual::USER_PAGE_READ_EXECUTE) ||
+            !map_owned_page(&address_space, &owned_count, peb_va,
+                            Memory::Virtual::USER_PAGE_READ_WRITE) ||
+            !map_owned_page(&address_space, &owned_count, teb_va,
+                            Memory::Virtual::USER_PAGE_READ_WRITE) ||
             !WinAPI::build_crt_state_page(pe_stub_page, sizeof(pe_stub_page),
                                          pe_command_line_page, sizeof(pe_command_line_page), crt_state) ||
             !copy_to_child(&address_space, crt_state, pe_stub_page, sizeof(pe_stub_page)) ||
             !WinAPI::build_crt_code_page(pe_stub_page, sizeof(pe_stub_page)) ||
             !copy_to_child(&address_space, crt_code, pe_stub_page, sizeof(pe_stub_page)) ||
             !WinAPI::build_crt_code2_page(pe_stub_page, sizeof(pe_stub_page)) ||
-            !copy_to_child(&address_space, crt_code2, pe_stub_page, sizeof(pe_stub_page)))
+            !copy_to_child(&address_space, crt_code2, pe_stub_page, sizeof(pe_stub_page)) ||
+            !WinAPI::build_phase18_code_page(pe_stub_page, sizeof(pe_stub_page)) ||
+            !copy_to_child(&address_space, p18_code, pe_stub_page, sizeof(pe_stub_page)))
         {
             release_image(&address_space, owned_count);
             return launch_error("PE launcher could not initialize CRT startup state.");
+        }
+        {
+            uint16_t cmd_w_chars = 0;
+            while (cmd_w_chars < WinAPI::COMMAND_LINE_MAX_CHARS &&
+                   (pe_command_line_page[WinAPI::COMMAND_LINE_WIDE_OFFSET + cmd_w_chars * 2] ||
+                    pe_command_line_page[WinAPI::COMMAND_LINE_WIDE_OFFSET + cmd_w_chars * 2 + 1]))
+                ++cmd_w_chars;
+            if (!Win64::build_peb_page(pe_stub_page, sizeof(pe_stub_page), peb_va, image_base,
+                                       command_line_page_base + WinAPI::COMMAND_LINE_WIDE_OFFSET,
+                                       static_cast<uint16_t>(cmd_w_chars * 2),
+                                       crt_state + WinAPI::CRT_ENV) ||
+                !copy_to_child(&address_space, peb_va, pe_stub_page, sizeof(pe_stub_page)) ||
+                !Win64::build_teb_page(pe_stub_page, sizeof(pe_stub_page), teb_va, peb_va,
+                                       stack_top, stack_base, 0, 0, 0) ||
+                !copy_to_child(&address_space, teb_va, pe_stub_page, sizeof(pe_stub_page)))
+            {
+                release_image(&address_space, owned_count);
+                return launch_error("PE launcher could not initialize PEB/TEB state.");
+            }
         }
         for (size_t i = 0; i < pe_plan.import_count; ++i)
         {
@@ -897,28 +931,24 @@ namespace PE64
         }
 
         uint64_t user_entry = image_base + (pe_plan.entry - pe_plan.preferred_base);
-        uint64_t user_gs_base = 0;
+        uint64_t user_gs_base = teb_va;
         if (pe_plan.static_tls.present)
         {
             constexpr uint64_t PAGE = Memory::Virtual::PAGE_SIZE;
             const uint64_t tls_data = stack_top + PE_CRT_PAGES * PAGE;
-            const uint64_t teb = tls_data + PAGE;
-            const uint64_t startup = teb + PAGE;
+            const uint64_t startup = tls_data + PAGE;
             if (image_base != pe_plan.preferred_base ||
                 !map_owned_page(&address_space, &owned_count, tls_data,
-                                Memory::Virtual::USER_PAGE_READ_WRITE) ||
-                !map_owned_page(&address_space, &owned_count, teb,
                                 Memory::Virtual::USER_PAGE_READ_WRITE) ||
                 !map_owned_page(&address_space, &owned_count, startup,
                                 Memory::Virtual::USER_PAGE_READ_EXECUTE) ||
                 !initialize_static_tls(&address_space, image_base, stack_base,
-                                       stack_top, tls_data, teb, startup, user_entry))
+                                       stack_top, tls_data, teb_va, startup, user_entry))
             {
                 release_image(&address_space, owned_count);
                 return launch_error("PE launcher could not initialize static TLS.");
             }
             user_entry = startup;
-            user_gs_base = teb;
         }
 
         const uint64_t initial_stack = stack_top - 40;
@@ -1025,22 +1055,24 @@ namespace PE64
                     add_run(crt_state, crt_state + Memory::Virtual::PAGE_SIZE,
                             Process::WinAPI::PAGE_READWRITE,
                             Process::WinAPI::MEM_PRIVATE) &&
-                    add_run(crt_code, crt_code2 + Memory::Virtual::PAGE_SIZE,
+                    add_run(crt_code, p18_code + Memory::Virtual::PAGE_SIZE,
                             Process::WinAPI::PAGE_EXECUTE_READ,
+                            Process::WinAPI::MEM_PRIVATE) &&
+                    add_run(peb_va, teb_va + Memory::Virtual::PAGE_SIZE,
+                            Process::WinAPI::PAGE_READWRITE,
                             Process::WinAPI::MEM_PRIVATE);
         }
-        if (regions_prepared && user_gs_base)
+        if (regions_prepared && pe_plan.static_tls.present)
         {
             constexpr uint64_t PAGE = Memory::Virtual::PAGE_SIZE;
-            // The TLS template and minimal TEB/vector are private RW; the
-            // loader-generated startup trampoline is private RX.
+            // Static TLS template is private RW; callback trampoline is private RX.
             if (pending_count + 2 > Process::WinAPI::MAX_TRACKED_REGIONS)
                 regions_prepared = false;
             else
             {
-                pending[pending_count++] = {stack_top + PE_CRT_PAGES * PAGE, image_base, 2 * PAGE,
+                pending[pending_count++] = {stack_top + PE_CRT_PAGES * PAGE, image_base, PAGE,
                     Process::WinAPI::PAGE_READWRITE, Process::WinAPI::MEM_PRIVATE};
-                pending[pending_count++] = {stack_top + (PE_CRT_PAGES + 2) * PAGE, image_base, PAGE,
+                pending[pending_count++] = {stack_top + (PE_CRT_PAGES + 1) * PAGE, image_base, PAGE,
                     Process::WinAPI::PAGE_EXECUTE_READ, Process::WinAPI::MEM_PRIVATE};
             }
         }
@@ -1058,6 +1090,12 @@ namespace PE64
             release_image(&address_space, owned_count);
             return launch_error("PE launcher could not create the user process.");
         }
+#if !defined(HEARTOS_HOST_TEST)
+        Process::set_process_peb_address(process_id, peb_va);
+        Process::set_process_exception_metadata(
+            process_id, image_base, pe_plan.image_size,
+            pe_plan.exception_rva, pe_plan.exception_size);
+#endif
 
         int32_t child_status = 0;
         if (!Process::wait_for_process(process_id, &child_status))

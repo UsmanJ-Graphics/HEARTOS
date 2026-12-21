@@ -5,6 +5,7 @@
 #include "crt_line_stubs.hpp"
 #include "crt_file_stubs.hpp"
 #include "crt_ext_stubs.hpp"
+#include "phase18_stubs.hpp"
 
 namespace
 {
@@ -349,6 +350,14 @@ namespace WinAPI
             equal_ascii_case_insensitive(import.name, "atoi") ||
             equal_ascii_case_insensitive(import.name, "atol") ||
             equal_ascii_case_insensitive(import.name, "_atoi64") ||
+            equal_ascii_case_insensitive(import.name, "_beginthreadex") ||
+            equal_ascii_case_insensitive(import.name, "_endthreadex") ||
+            equal_ascii_case_insensitive(import.name, "_lock") ||
+            equal_ascii_case_insensitive(import.name, "_unlock") ||
+            equal_ascii_case_insensitive(import.name, "__C_specific_handler") ||
+            equal_ascii_case_insensitive(import.name, "_setjmp") ||
+            equal_ascii_case_insensitive(import.name, "longjmp") ||
+            equal_ascii_case_insensitive(import.name, "signal") ||
             equal_ascii_case_insensitive(import.name, "_errno") ||
             equal_ascii_case_insensitive(import.name, "__doserrno") ||
             equal_ascii_case_insensitive(import.name, "__getmainargs") ||
@@ -905,6 +914,68 @@ equal_ascii_case_insensitive(import.name, "getc") ||
             else if (equal_ascii_case_insensitive(import.name, "atol")) offset = CRT_ATOL_OFFSET;
             else offset = CRT_ATOI64_OFFSET;
         }
+        else if (equal_ascii_case_insensitive(import.name, "_beginthreadex") ||
+                 equal_ascii_case_insensitive(import.name, "_endthreadex") ||
+                 equal_ascii_case_insensitive(import.name, "_lock") ||
+                 equal_ascii_case_insensitive(import.name, "_unlock") ||
+                 equal_ascii_case_insensitive(import.name, "__C_specific_handler") ||
+                 equal_ascii_case_insensitive(import.name, "_setjmp") ||
+                 equal_ascii_case_insensitive(import.name, "longjmp") ||
+                 equal_ascii_case_insensitive(import.name, "signal"))
+        {
+            if (!equal_ascii_case_insensitive(module.name, "MSVCRT.dll"))
+            {
+                if (error) *error = Error::UnsupportedImport;
+                return false;
+            }
+            if (equal_ascii_case_insensitive(import.name, "_beginthreadex")) offset = P18_BEGINTHREADEX_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "_endthreadex")) offset = P18_ENDTHREADEX_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "_lock")) offset = P18_LOCK_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "_unlock")) offset = P18_UNLOCK_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "__C_specific_handler")) offset = P18_C_SPECIFIC_HANDLER_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "_setjmp")) offset = P18_SETJMP_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "longjmp")) offset = P18_LONGJMP_OFFSET;
+            else offset = P18_SIGNAL_OFFSET;
+        }
+        else if (equal_ascii_case_insensitive(import.name, "CreateThread") ||
+                 equal_ascii_case_insensitive(import.name, "ExitThread") ||
+                 equal_ascii_case_insensitive(import.name, "GetExitCodeThread") ||
+                 equal_ascii_case_insensitive(import.name, "SuspendThread") ||
+                 equal_ascii_case_insensitive(import.name, "ResumeThread") ||
+                 equal_ascii_case_insensitive(import.name, "SetThreadPriority") ||
+                 equal_ascii_case_insensitive(import.name, "GetThreadContext") ||
+                 equal_ascii_case_insensitive(import.name, "SetThreadContext") ||
+                 equal_ascii_case_insensitive(import.name, "RtlCaptureContext") ||
+                 equal_ascii_case_insensitive(import.name, "RtlLookupFunctionEntry") ||
+                 equal_ascii_case_insensitive(import.name, "RtlAddFunctionTable") ||
+                 equal_ascii_case_insensitive(import.name, "RtlVirtualUnwind") ||
+                 equal_ascii_case_insensitive(import.name, "RtlUnwindEx") ||
+                 equal_ascii_case_insensitive(import.name, "RaiseException") ||
+                 equal_ascii_case_insensitive(import.name, "SetUnhandledExceptionFilter") ||
+                 equal_ascii_case_insensitive(import.name, "UnhandledExceptionFilter"))
+        {
+            if (!equal_ascii_case_insensitive(module.name, "KERNEL32.dll"))
+            {
+                if (error) *error = Error::UnsupportedImport;
+                return false;
+            }
+            if (equal_ascii_case_insensitive(import.name, "CreateThread")) offset = P18_CREATE_THREAD_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "ExitThread")) offset = P18_EXIT_THREAD_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "GetExitCodeThread")) offset = P18_GET_EXIT_CODE_THREAD_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "SuspendThread")) offset = P18_SUSPEND_THREAD_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "ResumeThread")) offset = P18_RESUME_THREAD_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "SetThreadPriority")) offset = P18_SET_THREAD_PRIORITY_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "GetThreadContext")) offset = P18_GET_THREAD_CONTEXT_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "SetThreadContext")) offset = P18_SET_THREAD_CONTEXT_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "RtlCaptureContext")) offset = P18_RTL_CAPTURE_CONTEXT_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "RtlLookupFunctionEntry")) offset = P18_RTL_LOOKUP_FE_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "RtlAddFunctionTable")) offset = P18_RTL_ADD_FT_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "RtlVirtualUnwind")) offset = P18_RTL_VIRTUAL_UNWIND_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "RtlUnwindEx")) offset = P18_RTL_UNWIND_EX_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "RaiseException")) offset = P18_RAISE_EXCEPTION_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "SetUnhandledExceptionFilter")) offset = P18_SET_UEF_OFFSET;
+            else offset = P18_UEF_OFFSET;
+        }
         else if (equal_ascii_case_insensitive(import.name, "wcslen"))
             offset = CRT_WCSLEN_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetModuleHandleA"))
@@ -1077,7 +1148,11 @@ equal_ascii_case_insensitive(import.name, "getc") ||
             offset == CRT_FEOF_OFFSET || offset == CRT_FERROR_OFFSET || offset == CRT_CLEARERR_OFFSET ||
             offset == CRT_FOPEN_OFFSET || offset == CRT_FCLOSE_OFFSET || offset == CRT_FREAD_OFFSET || offset == CRT_FILE_FWRITE_OFFSET ||
             offset == CRT_READ_OFFSET || offset == CRT_GETC_OFFSET || offset == CRT_UNGETC_OFFSET || offset == CRT_FGETS_OFFSET ||
-            (offset >= CRT_CODE2_OFFSET && offset < CRT_CODE2_OFFSET + STUB_PAGE_SIZE);
+            (offset >= CRT_CODE2_OFFSET && offset < CRT_CODE2_OFFSET + STUB_PAGE_SIZE) ||
+            offset == P18_BEGINTHREADEX_OFFSET || offset == P18_ENDTHREADEX_OFFSET ||
+            offset == P18_LOCK_OFFSET || offset == P18_UNLOCK_OFFSET ||
+            offset == P18_C_SPECIFIC_HANDLER_OFFSET || offset == P18_SETJMP_OFFSET ||
+            offset == P18_LONGJMP_OFFSET || offset == P18_SIGNAL_OFFSET;
         if (crt_module != crt_export)
         {
             if (error)
@@ -3501,6 +3576,14 @@ equal_ascii_case_insensitive(import.name, "getc") ||
         if (!page || page_size < STUB_PAGE_SIZE) return false;
         static_assert(sizeof(crt_ext_stubs) == STUB_PAGE_SIZE, "CRT ext page size");
         copy_code(page, 0, crt_ext_stubs, sizeof(crt_ext_stubs));
+        return true;
+    }
+
+    bool build_phase18_code_page(uint8_t* page, size_t page_size)
+    {
+        if (!page || page_size < STUB_PAGE_SIZE) return false;
+        static_assert(sizeof(phase18_stubs) == STUB_PAGE_SIZE, "Phase 18 stub page size");
+        copy_code(page, 0, phase18_stubs, sizeof(phase18_stubs));
         return true;
     }
 

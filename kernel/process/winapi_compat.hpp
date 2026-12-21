@@ -121,6 +121,34 @@ constexpr uint32_t SET_LAST_ERROR_OFFSET = 0x680;
     constexpr uint32_t CRT_STATE_OFFSET = 0x6000;
     constexpr uint32_t CRT_CODE_OFFSET = 0x7000;
     constexpr uint32_t CRT_CODE2_OFFSET = 0x8000;
+    /* Phase 18 runtime RX page, PEB RW page, and main-thread TEB RW page. */
+    constexpr uint32_t PHASE18_CODE_OFFSET = 0x9000;
+    constexpr uint32_t PEB_OFFSET = 0xA000;
+    constexpr uint32_t TEB_OFFSET = 0xB000;
+    constexpr uint32_t P18_CREATE_THREAD_OFFSET = PHASE18_CODE_OFFSET + 0x0b0;
+    constexpr uint32_t P18_BEGINTHREADEX_OFFSET = PHASE18_CODE_OFFSET + 0x130;
+    constexpr uint32_t P18_EXIT_THREAD_OFFSET = PHASE18_CODE_OFFSET + 0x200;
+    constexpr uint32_t P18_ENDTHREADEX_OFFSET = PHASE18_CODE_OFFSET + 0x220;
+    constexpr uint32_t P18_GET_EXIT_CODE_THREAD_OFFSET = PHASE18_CODE_OFFSET + 0x230;
+    constexpr uint32_t P18_SUSPEND_THREAD_OFFSET = PHASE18_CODE_OFFSET + 0x270;
+    constexpr uint32_t P18_RESUME_THREAD_OFFSET = PHASE18_CODE_OFFSET + 0x2b0;
+    constexpr uint32_t P18_SET_THREAD_PRIORITY_OFFSET = PHASE18_CODE_OFFSET + 0x2f0;
+    constexpr uint32_t P18_GET_THREAD_CONTEXT_OFFSET = PHASE18_CODE_OFFSET + 0x330;
+    constexpr uint32_t P18_SET_THREAD_CONTEXT_OFFSET = PHASE18_CODE_OFFSET + 0x370;
+    constexpr uint32_t P18_LOCK_OFFSET = PHASE18_CODE_OFFSET + 0x3b0;
+    constexpr uint32_t P18_UNLOCK_OFFSET = PHASE18_CODE_OFFSET + 0x3d0;
+    constexpr uint32_t P18_RTL_CAPTURE_CONTEXT_OFFSET = PHASE18_CODE_OFFSET + 0x3f0;
+    constexpr uint32_t P18_RTL_LOOKUP_FE_OFFSET = PHASE18_CODE_OFFSET + 0x4c0;
+    constexpr uint32_t P18_RTL_ADD_FT_OFFSET = PHASE18_CODE_OFFSET + 0x510;
+    constexpr uint32_t P18_RTL_VIRTUAL_UNWIND_OFFSET = PHASE18_CODE_OFFSET + 0x550;
+    constexpr uint32_t P18_SET_UEF_OFFSET = PHASE18_CODE_OFFSET + 0x5f0;
+    constexpr uint32_t P18_UEF_OFFSET = PHASE18_CODE_OFFSET + 0x610;
+    constexpr uint32_t P18_C_SPECIFIC_HANDLER_OFFSET = PHASE18_CODE_OFFSET + 0x630;
+    constexpr uint32_t P18_SETJMP_OFFSET = PHASE18_CODE_OFFSET + 0x7e0;
+    constexpr uint32_t P18_LONGJMP_OFFSET = PHASE18_CODE_OFFSET + 0x8a0;
+    constexpr uint32_t P18_SIGNAL_OFFSET = PHASE18_CODE_OFFSET + 0x960;
+    constexpr uint32_t P18_RTL_UNWIND_EX_OFFSET = PHASE18_CODE_OFFSET + 0x9b0;
+    constexpr uint32_t P18_RAISE_EXCEPTION_OFFSET = PHASE18_CODE_OFFSET + 0xb20;
     constexpr uint32_t CRT_EXIT_STATE = 0xe20;
     constexpr uint32_t CRT_APP_TYPE = 0xe24;
     constexpr uint32_t CRT_ONEXIT_COUNT = 0xe28;
@@ -244,6 +272,7 @@ constexpr uint32_t SET_LAST_ERROR_OFFSET = 0x680;
                               uint64_t guest_base);
     bool build_crt_code_page(uint8_t* page, size_t page_size);
     bool build_crt_code2_page(uint8_t* page, size_t page_size);
+    bool build_phase18_code_page(uint8_t* page, size_t page_size);
 
     enum class Error : uint8_t
     {

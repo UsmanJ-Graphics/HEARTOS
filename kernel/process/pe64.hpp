@@ -101,6 +101,8 @@ namespace PE64
         uint32_t headers_size;
         uint32_t import_rva;
         uint32_t import_size;
+        uint32_t exception_rva;
+        uint32_t exception_size;
         uint32_t relocation_rva;
         uint32_t relocation_size;
         StaticTlsPlan static_tls;

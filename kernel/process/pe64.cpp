@@ -595,6 +595,22 @@ namespace PE64
                                &plan->import_size))
                 return fail(Error::TruncatedPEHeader, error);
         }
+        if (directory_count > 3)
+        {
+            if (!read_view_u32(view,
+                               optional_offset + PE32_PLUS_FIXED_SIZE + 3 * 8,
+                               &plan->exception_rva) ||
+                !read_view_u32(view,
+                               optional_offset + PE32_PLUS_FIXED_SIZE + 3 * 8 + 4,
+                               &plan->exception_size))
+                return fail(Error::TruncatedPEHeader, error);
+            if ((plan->exception_rva == 0) != (plan->exception_size == 0) ||
+                (plan->exception_rva != 0 &&
+                 (plan->exception_rva >= image_size_field ||
+                  plan->exception_size > image_size_field - plan->exception_rva ||
+                  (plan->exception_size % 12u) != 0)))
+                return fail(Error::InvalidHeader, error);
+        }
         if (directory_count > 5)
         {
             if (!read_view_u32(view,

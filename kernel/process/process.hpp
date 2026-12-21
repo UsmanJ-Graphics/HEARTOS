@@ -24,6 +24,10 @@ namespace Process
     constexpr uint16_t FIRST_LOCAL_ATOM = 0xC000;
     constexpr size_t MAX_PROCESS_EVENTS = 16;
     constexpr size_t MAX_PROCESS_TLS_SLOTS = 64;
+    constexpr size_t MAX_PROCESS_THREADS = 8;
+    constexpr uint32_t FIRST_THREAD_HANDLE = 0x200;
+    constexpr size_t MAX_CRT_LOCKS = 36;
+    constexpr size_t USER_THREAD_STACK_PAGES = 4;
     constexpr uint32_t FIRST_EVENT_HANDLE = 0x100;
     constexpr int32_t EVENT_WAIT_OBJECT_0 = 0;
     constexpr int32_t EVENT_WAIT_TIMEOUT = 258;
@@ -154,6 +158,33 @@ namespace Process
     int32_t allocate_local_tls_index();
     int32_t get_local_tls_value(uint32_t index, uint64_t* value);
     int32_t set_local_tls_value(uint32_t index, uint64_t value);
+    /* Phase 18: Windows x64 runtime metadata, user threads, contexts, CRT locks
+       and AMD64 unwind helpers. All pointers are validated kernel-side. */
+    void set_process_exception_metadata(uint64_t process_id,
+                                        uint64_t image_base,
+                                        uint32_t image_size,
+                                        uint32_t exception_rva,
+                                        uint32_t exception_size);
+    void set_process_peb_address(uint64_t process_id, uint64_t peb_va);
+    int32_t create_user_thread(uint64_t entry, uint64_t argument,
+                               uint64_t* out_handle, uint32_t* out_tid);
+    [[noreturn]] void exit_user_thread(int32_t exit_code);
+    int32_t get_exit_code_thread(uint32_t handle, uint32_t* out_code);
+    int32_t suspend_user_thread(uint32_t handle, uint32_t* out_prev_count);
+    int32_t resume_user_thread(uint32_t handle, uint32_t* out_prev_count);
+    int32_t set_user_thread_priority(uint32_t handle, int32_t win_priority);
+    int32_t get_user_thread_context(uint32_t handle, uint64_t user_ctx_ptr);
+    int32_t set_user_thread_context(uint32_t handle, uint64_t user_ctx_ptr);
+    int32_t crt_lock(int32_t lock_num);
+    int32_t crt_unlock(int32_t lock_num);
+    int32_t rtl_lookup_function_entry(uint64_t control_pc,
+                                      uint64_t* out_image_base,
+                                      uint64_t out_rf_ptr);
+    int32_t rtl_add_function_table(uint64_t table_va, uint32_t entry_count,
+                                   uint64_t base_address);
+    int32_t rtl_virtual_unwind(uint32_t handler_type, uint64_t image_base,
+                               uint64_t control_pc, uint64_t entry_va,
+                               uint64_t ctx_va, uint64_t out_triple_va);
     uint64_t current_id();
     void record_current_cpu_tick();
     uint64_t current_cpu_ticks();

@@ -2,6 +2,9 @@
 
 #include "virtual_query.hpp"
 #include "crt_input.hpp"
+#include "win64_runtime.hpp"
+#include "win64_peb_teb.hpp"
+#include "win64_unwind.hpp"
 
 #include "scheduler.hpp"
 #include "../memory/virtual.hpp"
@@ -80,6 +83,19 @@ namespace
         bool used;
     };
 
+    struct UserThreadSlot
+    {
+        bool used;
+        bool is_main;
+        uint64_t thread_id;
+        uint64_t entry;
+        uint64_t argument;
+        uint64_t stack_base;
+        uint64_t stack_phys[Process::USER_THREAD_STACK_PAGES];
+        uint64_t teb_va;
+        uint64_t teb_phys;
+    };
+
     struct ProcessControlBlock
     {
         uint64_t id;
@@ -110,6 +126,16 @@ namespace
         Process::WinAPI::TrackedRegion tracked_regions[
             Process::WinAPI::MAX_TRACKED_REGIONS];
         size_t tracked_region_count;
+        uint64_t peb_va;
+        uint64_t pe_image_base;
+        uint32_t pe_image_size;
+        uint32_t pe_exception_rva;
+        uint32_t pe_exception_size;
+        UserThreadSlot thread_slots[Process::MAX_PROCESS_THREADS];
+        Process::Win64::Unwind::DynamicFunctionTable dynamic_tables[
+            Process::Win64::Unwind::MAX_DYNAMIC_FUNCTION_TABLES];
+        uint64_t crt_lock_owner[Process::MAX_CRT_LOCKS];
+        uint32_t crt_lock_depth[Process::MAX_CRT_LOCKS];
     };
 
     static char ascii_lower(char ch)
@@ -423,6 +449,20 @@ namespace
         {
             process->local_events[index] = {};
             process->local_event_handles[index] = {};
+        }
+        process->peb_va = 0;
+        process->pe_image_base = 0;
+        process->pe_image_size = 0;
+        process->pe_exception_rva = 0;
+        process->pe_exception_size = 0;
+        for (size_t index = 0; index < Process::MAX_PROCESS_THREADS; ++index)
+            process->thread_slots[index] = {};
+        for (size_t index = 0; index < Process::Win64::Unwind::MAX_DYNAMIC_FUNCTION_TABLES; ++index)
+            process->dynamic_tables[index] = {};
+        for (size_t index = 0; index < Process::MAX_CRT_LOCKS; ++index)
+        {
+            process->crt_lock_owner[index] = 0;
+            process->crt_lock_depth[index] = 0;
         }
     }
 
@@ -1550,6 +1590,23 @@ namespace Process
         }
 
         process->main_thread_id = thread_id;
+        /* Populate real ClientId.UniqueProcess / UniqueThread in main TEB. */
+        if (user_gs_base)
+        {
+            uint64_t teb_pa = 0;
+            Memory::Virtual::AddressSpace as = {process->address_space_root};
+            if (Memory::Virtual::translate_user_in_address_space(
+                    &as, user_gs_base, &teb_pa, true))
+            {
+                uint8_t* const teb_ptr = Memory::phys_to_ptr(teb_pa);
+                Win64::write_u64(teb_ptr, Win64::TEB_CLIENT_PID_OFFSET, process->id);
+                Win64::write_u64(teb_ptr, Win64::TEB_CLIENT_TID_OFFSET, thread_id);
+            }
+        }
+        process->thread_slots[0].used = true;
+        process->thread_slots[0].is_main = true;
+        process->thread_slots[0].thread_id = thread_id;
+        process->thread_slots[0].teb_va = user_gs_base;
         process->state = State::Ready;
         *process_id = process->id;
         address_space->root_physical_address = 0;
@@ -2037,6 +2094,23 @@ namespace Process
 
         if (thread_id == 0)
             status = process->exit_code;
+
+#if !defined(HEARTOS_SCHEDULER_HOST_TEST)
+        Scheduler::terminate_process_threads(process->id, thread_id, status);
+#endif
+        for (size_t i = 1; i < Process::MAX_PROCESS_THREADS; ++i)
+        {
+            UserThreadSlot& slot = process->thread_slots[i];
+            if (!slot.used) continue;
+            for (size_t p = 0; p < Process::USER_THREAD_STACK_PAGES; ++p)
+            {
+                if (slot.stack_phys[p])
+                    Memory::Physical::free_page(slot.stack_phys[p]);
+            }
+            if (slot.teb_phys)
+                Memory::Physical::free_page(slot.teb_phys);
+            slot = {};
+        }
 
         if (!release_process_user_allocations(process))
         {
@@ -2558,8 +2632,12 @@ namespace Process
             valid_handle = process->file_descriptors[
                 handle - Process::FIRST_FILE_DESCRIPTOR].used;
         }
-        if (!valid_handle && handle >= Process::FIRST_EVENT_HANDLE)
+        if (!valid_handle && handle >= Process::FIRST_EVENT_HANDLE &&
+            handle < Process::FIRST_THREAD_HANDLE)
             valid_handle = lookup_process_object(process, handle) != nullptr;
+        if (!valid_handle && handle >= Process::FIRST_THREAD_HANDLE &&
+            handle - Process::FIRST_THREAD_HANDLE < Process::MAX_PROCESS_THREADS)
+            valid_handle = process->thread_slots[handle - Process::FIRST_THREAD_HANDLE].used;
         if (!valid_handle)
         {
             restore_interrupts(interrupt_flags);
@@ -3304,5 +3382,546 @@ namespace Process
         restore_interrupts(flags);
         const bool filesystem_reset = all_processes_unused && VFS::initialize();
         return passed && filesystem_reset;
+    }
+
+    /* ---- Phase 18: User threads, contexts, CRT locks, and AMD64 unwind ---- */
+    static constexpr int32_t P18_EFAULT = -14;
+    static constexpr int32_t P18_EACCES = -13;
+    static constexpr int32_t P18_ENOSYS = -38;
+
+    static bool user_read_cb(void* /*unused*/, uint64_t address,
+                             void* output, size_t length)
+    {
+        return Memory::Virtual::copy_from_user(output, address, length);
+    }
+
+#if !defined(HEARTOS_SCHEDULER_HOST_TEST)
+    static UserThreadSlot* lookup_thread_handle(ProcessControlBlock* process,
+                                                uint32_t handle)
+    {
+        if (!process) return nullptr;
+        if (handle == 0xFFFFFFFEu)
+            return &process->thread_slots[0];
+        if (handle < FIRST_THREAD_HANDLE ||
+            handle - FIRST_THREAD_HANDLE >= MAX_PROCESS_THREADS)
+            return nullptr;
+        UserThreadSlot& slot = process->thread_slots[handle - FIRST_THREAD_HANDLE];
+        return slot.used ? &slot : nullptr;
+    }
+#endif
+
+    static int32_t map_win_priority(int32_t win_prio, int8_t* out_prio)
+    {
+        if (!out_prio) return EINVAL_VALUE;
+        switch (win_prio)
+        {
+        case Win64::THREAD_PRIORITY_IDLE:
+        case Win64::THREAD_PRIORITY_LOWEST:       *out_prio = -2; return 0;
+        case Win64::THREAD_PRIORITY_BELOW_NORMAL: *out_prio = -1; return 0;
+        case Win64::THREAD_PRIORITY_NORMAL:       *out_prio = 0;  return 0;
+        case Win64::THREAD_PRIORITY_ABOVE_NORMAL: *out_prio = 1;  return 0;
+        case Win64::THREAD_PRIORITY_HIGHEST:
+        case Win64::THREAD_PRIORITY_TIME_CRITICAL:*out_prio = 2;  return 0;
+        default: return EINVAL_VALUE;
+        }
+    }
+
+    void set_process_exception_metadata(uint64_t process_id,
+                                        uint64_t image_base,
+                                        uint32_t image_size,
+                                        uint32_t exception_rva,
+                                        uint32_t exception_size)
+    {
+        if (!process_table_initialized || !process_id) return;
+        const uint64_t flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(process_id);
+        if (process)
+        {
+            process->pe_image_base = image_base;
+            process->pe_image_size = image_size;
+            process->pe_exception_rva = exception_rva;
+            process->pe_exception_size = exception_size;
+        }
+        restore_interrupts(flags);
+    }
+
+    void set_process_peb_address(uint64_t process_id, uint64_t peb_va)
+    {
+        if (!process_table_initialized || !process_id) return;
+        const uint64_t flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(process_id);
+        if (process)
+            process->peb_va = peb_va;
+        restore_interrupts(flags);
+    }
+
+#if !defined(HEARTOS_SCHEDULER_HOST_TEST)
+    static void user_thread_trampoline(void* raw_slot)
+    {
+        UserThreadSlot* const slot = static_cast<UserThreadSlot*>(raw_slot);
+        if (!slot) Scheduler::exit_current_thread(USER_FAULT_EXIT_CODE);
+        const uint64_t stack_top = slot->stack_base +
+            USER_THREAD_STACK_PAGES * Memory::Virtual::PAGE_SIZE;
+        Cpu::enter_user_mode(slot->entry, stack_top - 40);
+        int32_t exit_code = 0;
+        Scheduler::current_user_exit_code(&exit_code);
+        Scheduler::exit_current_thread(exit_code);
+    }
+#endif
+
+    int32_t create_user_thread(uint64_t entry, uint64_t argument,
+                               uint64_t* out_handle, uint32_t* out_tid)
+    {
+        if (!entry || !out_handle || !out_tid) return EINVAL_VALUE;
+        if (!process_table_initialized) return ESRCH_VALUE;
+#if defined(HEARTOS_SCHEDULER_HOST_TEST)
+        (void)argument;
+        return P18_ENOSYS;
+#else
+        const uint64_t flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(Scheduler::current_process_id());
+        if (!process || process->state == State::Exited || !process->user_mode)
+        {
+            restore_interrupts(flags);
+            return ESRCH_VALUE;
+        }
+        size_t slot_index = MAX_PROCESS_THREADS;
+        for (size_t i = 1; i < MAX_PROCESS_THREADS; ++i)
+        {
+            if (!process->thread_slots[i].used) { slot_index = i; break; }
+        }
+        if (slot_index == MAX_PROCESS_THREADS)
+        {
+            restore_interrupts(flags);
+            return ENOMEM_VALUE;
+        }
+
+        constexpr uint64_t PAGE = Memory::Virtual::PAGE_SIZE;
+        const uint64_t region_base = 0x5000000000ULL +
+            (static_cast<uint64_t>(process->id & 0xFFULL) << 24) +
+            (static_cast<uint64_t>(slot_index) << 16);
+        const uint64_t stack_base = region_base;
+        const uint64_t teb_va = region_base + (USER_THREAD_STACK_PAGES + 1) * PAGE;
+        Memory::Virtual::AddressSpace as = {process->address_space_root};
+
+        UserThreadSlot& slot = process->thread_slots[slot_index];
+        slot = {};
+        for (size_t p = 0; p < USER_THREAD_STACK_PAGES; ++p)
+        {
+            const uint64_t phys = Memory::Physical::allocate_page();
+            if (!phys || !Memory::Virtual::map_user_page(
+                    &as, stack_base + p * PAGE, phys,
+                    Memory::Virtual::USER_PAGE_READ_WRITE))
+            {
+                if (phys) Memory::Physical::free_page(phys);
+                for (size_t j = 0; j < p; ++j)
+                {
+                    Memory::Virtual::unmap_user_page(&as, stack_base + j * PAGE);
+                    Memory::Physical::free_page(slot.stack_phys[j]);
+                }
+                slot = {};
+                restore_interrupts(flags);
+                return ENOMEM_VALUE;
+            }
+            slot.stack_phys[p] = phys;
+        }
+        const uint64_t teb_phys = Memory::Physical::allocate_page();
+        if (!teb_phys || !Memory::Virtual::map_user_page(
+                &as, teb_va, teb_phys, Memory::Virtual::USER_PAGE_READ_WRITE))
+        {
+            if (teb_phys) Memory::Physical::free_page(teb_phys);
+            for (size_t j = 0; j < USER_THREAD_STACK_PAGES; ++j)
+            {
+                Memory::Virtual::unmap_user_page(&as, stack_base + j * PAGE);
+                Memory::Physical::free_page(slot.stack_phys[j]);
+            }
+            slot = {};
+            restore_interrupts(flags);
+            return ENOMEM_VALUE;
+        }
+
+        uint8_t* const teb_ptr = Memory::phys_to_ptr(teb_phys);
+        Win64::build_teb_page(teb_ptr, PAGE, teb_va, process->peb_va,
+                              stack_base + USER_THREAD_STACK_PAGES * PAGE,
+                              stack_base, process->id, 0, 0);
+        slot.used = true;
+        slot.is_main = false;
+        slot.entry = entry;
+        slot.argument = argument;
+        slot.stack_base = stack_base;
+        slot.teb_va = teb_va;
+        slot.teb_phys = teb_phys;
+
+        uint64_t tid = 0;
+        if (!Scheduler::create_kernel_thread_in_address_space(
+                user_thread_trampoline, &slot, process->id,
+                process->address_space_root, &tid, true, teb_va))
+        {
+            Memory::Virtual::unmap_user_page(&as, teb_va);
+            Memory::Physical::free_page(teb_phys);
+            for (size_t j = 0; j < USER_THREAD_STACK_PAGES; ++j)
+            {
+                Memory::Virtual::unmap_user_page(&as, stack_base + j * PAGE);
+                Memory::Physical::free_page(slot.stack_phys[j]);
+            }
+            slot = {};
+            restore_interrupts(flags);
+            return ENOMEM_VALUE;
+        }
+        slot.thread_id = tid;
+        Win64::write_u64(teb_ptr, Win64::TEB_CLIENT_TID_OFFSET, tid);
+        *out_handle = FIRST_THREAD_HANDLE + static_cast<uint64_t>(slot_index);
+        *out_tid = static_cast<uint32_t>(tid);
+        restore_interrupts(flags);
+        return 0;
+#endif
+    }
+
+    [[noreturn]] void exit_user_thread(int32_t exit_code)
+    {
+#if defined(HEARTOS_SCHEDULER_HOST_TEST)
+        (void)exit_code;
+        for (;;) {}
+#else
+        Scheduler::record_current_user_exit(exit_code);
+        Scheduler::exit_current_thread(exit_code);
+#endif
+    }
+
+    int32_t get_exit_code_thread(uint32_t handle, uint32_t* out_code)
+    {
+        if (!out_code) return EINVAL_VALUE;
+#if defined(HEARTOS_SCHEDULER_HOST_TEST)
+        (void)handle;
+        return P18_ENOSYS;
+#else
+        const uint64_t flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(Scheduler::current_process_id());
+        UserThreadSlot* const slot = lookup_thread_handle(process, handle);
+        if (!slot) { restore_interrupts(flags); return EBADF_VALUE; }
+        const uint64_t tid = (handle == 0xFFFFFFFEu) ? Scheduler::current_thread_id() : slot->thread_id;
+        int32_t code = 0;
+        bool exited = false;
+        const bool ok = Scheduler::get_thread_exit_code(tid, process->id, &code, &exited);
+        restore_interrupts(flags);
+        if (!ok) return EBADF_VALUE;
+        *out_code = exited ? static_cast<uint32_t>(code) : 259u;
+        return 0;
+#endif
+    }
+
+    int32_t suspend_user_thread(uint32_t handle, uint32_t* out_prev_count)
+    {
+        if (!out_prev_count) return EINVAL_VALUE;
+#if defined(HEARTOS_SCHEDULER_HOST_TEST)
+        (void)handle;
+        return P18_ENOSYS;
+#else
+        const uint64_t flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(Scheduler::current_process_id());
+        UserThreadSlot* const slot = lookup_thread_handle(process, handle);
+        if (!slot) { restore_interrupts(flags); return EBADF_VALUE; }
+        const uint64_t tid = (handle == 0xFFFFFFFEu) ? Scheduler::current_thread_id() : slot->thread_id;
+        const bool ok = Scheduler::suspend_thread(tid, process->id, out_prev_count);
+        restore_interrupts(flags);
+        return ok ? 0 : EINVAL_VALUE;
+#endif
+    }
+
+    int32_t resume_user_thread(uint32_t handle, uint32_t* out_prev_count)
+    {
+        if (!out_prev_count) return EINVAL_VALUE;
+#if defined(HEARTOS_SCHEDULER_HOST_TEST)
+        (void)handle;
+        return P18_ENOSYS;
+#else
+        const uint64_t flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(Scheduler::current_process_id());
+        UserThreadSlot* const slot = lookup_thread_handle(process, handle);
+        if (!slot) { restore_interrupts(flags); return EBADF_VALUE; }
+        const uint64_t tid = (handle == 0xFFFFFFFEu) ? Scheduler::current_thread_id() : slot->thread_id;
+        const bool ok = Scheduler::resume_thread(tid, process->id, out_prev_count);
+        restore_interrupts(flags);
+        return ok ? 0 : EINVAL_VALUE;
+#endif
+    }
+
+    int32_t set_user_thread_priority(uint32_t handle, int32_t win_priority)
+    {
+        int8_t mapped = 0;
+        if (map_win_priority(win_priority, &mapped) != 0)
+            return EINVAL_VALUE;
+#if defined(HEARTOS_SCHEDULER_HOST_TEST)
+        (void)handle;
+        return P18_ENOSYS;
+#else
+        const uint64_t flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(Scheduler::current_process_id());
+        UserThreadSlot* const slot = lookup_thread_handle(process, handle);
+        if (!slot) { restore_interrupts(flags); return EBADF_VALUE; }
+        const uint64_t tid = (handle == 0xFFFFFFFEu) ? Scheduler::current_thread_id() : slot->thread_id;
+        const bool ok = Scheduler::set_thread_priority(tid, process->id, mapped);
+        restore_interrupts(flags);
+        return ok ? 0 : EINVAL_VALUE;
+#endif
+    }
+
+    int32_t get_user_thread_context(uint32_t handle, uint64_t user_ctx_ptr)
+    {
+        Win64::Context64 ctx{};
+        if (!Memory::Virtual::copy_from_user(&ctx, user_ctx_ptr, sizeof(ctx)))
+            return P18_EFAULT;
+        if ((ctx.context_flags & Win64::CONTEXT_AMD64) == 0 ||
+            (ctx.context_flags & ~Win64::CONTEXT_SUPPORTED_GET) != 0)
+            return EINVAL_VALUE;
+#if defined(HEARTOS_SCHEDULER_HOST_TEST)
+        (void)handle;
+        return P18_ENOSYS;
+#else
+        const uint64_t flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(Scheduler::current_process_id());
+        UserThreadSlot* const slot = lookup_thread_handle(process, handle);
+        if (!slot) { restore_interrupts(flags); return EBADF_VALUE; }
+        const uint64_t tid = (handle == 0xFFFFFFFEu) ? Scheduler::current_thread_id() : slot->thread_id;
+        Scheduler::SavedUserRegs regs{};
+        const bool ok = Scheduler::get_thread_user_regs(tid, process->id, &regs);
+        restore_interrupts(flags);
+        if (!ok) return EINVAL_VALUE;
+
+        const uint32_t req = ctx.context_flags;
+        ctx = {};
+        ctx.context_flags = req;
+        if (req & Win64::CONTEXT_CONTROL)
+        {
+            ctx.seg_cs = regs.cs;
+            ctx.seg_ss = regs.ss;
+            ctx.eflags = static_cast<uint32_t>(regs.rflags);
+            ctx.rsp = regs.rsp;
+            ctx.rip = regs.rip;
+        }
+        if (req & Win64::CONTEXT_INTEGER)
+        {
+            ctx.rax = regs.rax; ctx.rbx = regs.rbx; ctx.rcx = regs.rcx; ctx.rdx = regs.rdx;
+            ctx.rbp = regs.rbp; ctx.rsi = regs.rsi; ctx.rdi = regs.rdi;
+            ctx.r8 = regs.r8;   ctx.r9 = regs.r9;   ctx.r10 = regs.r10; ctx.r11 = regs.r11;
+            ctx.r12 = regs.r12; ctx.r13 = regs.r13; ctx.r14 = regs.r14; ctx.r15 = regs.r15;
+        }
+        return Memory::Virtual::copy_to_user(user_ctx_ptr, &ctx, sizeof(ctx))
+            ? 0 : P18_EFAULT;
+#endif
+    }
+
+    int32_t set_user_thread_context(uint32_t handle, uint64_t user_ctx_ptr)
+    {
+        Win64::Context64 ctx{};
+        if (!Memory::Virtual::copy_from_user(&ctx, user_ctx_ptr, sizeof(ctx)))
+            return P18_EFAULT;
+        if ((ctx.context_flags & Win64::CONTEXT_AMD64) == 0 ||
+            (ctx.context_flags & ~Win64::CONTEXT_SUPPORTED_SET) != 0)
+            return EINVAL_VALUE;
+#if defined(HEARTOS_SCHEDULER_HOST_TEST)
+        (void)handle;
+        return P18_ENOSYS;
+#else
+        const uint64_t flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(Scheduler::current_process_id());
+        UserThreadSlot* const slot = lookup_thread_handle(process, handle);
+        if (!slot) { restore_interrupts(flags); return EBADF_VALUE; }
+        const uint64_t tid = (handle == 0xFFFFFFFEu) ? Scheduler::current_thread_id() : slot->thread_id;
+        Scheduler::SavedUserRegs regs{};
+        if (!Scheduler::get_thread_user_regs(tid, process->id, &regs))
+        {
+            restore_interrupts(flags);
+            return EINVAL_VALUE;
+        }
+        if (ctx.context_flags & Win64::CONTEXT_CONTROL)
+        {
+            if (ctx.rip >= 0x0000800000000000ULL || ctx.rsp >= 0x0000800000000000ULL)
+            {
+                restore_interrupts(flags);
+                return EINVAL_VALUE;
+            }
+            regs.rip = ctx.rip;
+            regs.rsp = ctx.rsp;
+            regs.rflags = (regs.rflags & ~Win64::USER_MODIFIABLE_RFLAGS_MASK) |
+                          (static_cast<uint64_t>(ctx.eflags) & Win64::USER_MODIFIABLE_RFLAGS_MASK);
+        }
+        if (ctx.context_flags & Win64::CONTEXT_INTEGER)
+        {
+            regs.rax = ctx.rax; regs.rbx = ctx.rbx; regs.rcx = ctx.rcx; regs.rdx = ctx.rdx;
+            regs.rbp = ctx.rbp; regs.rsi = ctx.rsi; regs.rdi = ctx.rdi;
+            regs.r8 = ctx.r8;   regs.r9 = ctx.r9;   regs.r10 = ctx.r10; regs.r11 = ctx.r11;
+            regs.r12 = ctx.r12; regs.r13 = ctx.r13; regs.r14 = ctx.r14; regs.r15 = ctx.r15;
+        }
+        const bool ok = Scheduler::set_thread_user_regs(tid, process->id, regs);
+        restore_interrupts(flags);
+        return ok ? 0 : EINVAL_VALUE;
+#endif
+    }
+
+    int32_t crt_lock(int32_t lock_num)
+    {
+        if (lock_num < 0 || static_cast<size_t>(lock_num) >= MAX_CRT_LOCKS)
+            return EINVAL_VALUE;
+        const uint64_t tid = Scheduler::current_thread_id();
+        for (;;)
+        {
+            const uint64_t flags = save_and_disable_interrupts();
+            ProcessControlBlock* const process = find_process(Scheduler::current_process_id());
+            if (!process || process->state == State::Exited)
+            {
+                restore_interrupts(flags);
+                return ESRCH_VALUE;
+            }
+            uint64_t& owner = process->crt_lock_owner[lock_num];
+            uint32_t& depth = process->crt_lock_depth[lock_num];
+            if (owner == 0 || owner == tid)
+            {
+                owner = tid;
+                if (depth < UINT32_MAX) ++depth;
+                restore_interrupts(flags);
+                return 0;
+            }
+            restore_interrupts(flags);
+#if defined(HEARTOS_SCHEDULER_HOST_TEST)
+            return -16; /* EBUSY in single-thread host test harness */
+#else
+            Scheduler::yield();
+#endif
+        }
+    }
+
+    int32_t crt_unlock(int32_t lock_num)
+    {
+        if (lock_num < 0 || static_cast<size_t>(lock_num) >= MAX_CRT_LOCKS)
+            return EINVAL_VALUE;
+        const uint64_t tid = Scheduler::current_thread_id();
+        const uint64_t flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(Scheduler::current_process_id());
+        if (!process || process->state == State::Exited)
+        {
+            restore_interrupts(flags);
+            return ESRCH_VALUE;
+        }
+        uint64_t& owner = process->crt_lock_owner[lock_num];
+        uint32_t& depth = process->crt_lock_depth[lock_num];
+        if (owner != tid || depth == 0)
+        {
+            restore_interrupts(flags);
+            return P18_EACCES;
+        }
+        if (--depth == 0)
+            owner = 0;
+        restore_interrupts(flags);
+        return 0;
+    }
+
+    int32_t rtl_lookup_function_entry(uint64_t control_pc,
+                                      uint64_t* out_image_base,
+                                      uint64_t out_rf_ptr)
+    {
+        if (!out_image_base || !out_rf_ptr) return EINVAL_VALUE;
+        const uint64_t flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(Scheduler::current_process_id());
+        if (!process || process->state == State::Exited)
+        {
+            restore_interrupts(flags);
+            return ESRCH_VALUE;
+        }
+        const uint64_t img_base = process->pe_image_base;
+        const uint32_t img_size = process->pe_image_size;
+        const uint32_t exc_rva = process->pe_exception_rva;
+        const uint32_t exc_size = process->pe_exception_size;
+        Win64::Unwind::DynamicFunctionTable dyn[Win64::Unwind::MAX_DYNAMIC_FUNCTION_TABLES];
+        for (size_t i = 0; i < Win64::Unwind::MAX_DYNAMIC_FUNCTION_TABLES; ++i)
+            dyn[i] = process->dynamic_tables[i];
+        restore_interrupts(flags);
+
+        Win64::RuntimeFunction64 rf{};
+        if (img_base && exc_rva && exc_size >= sizeof(rf))
+        {
+            const uint32_t count = exc_size / sizeof(rf);
+            if (Win64::Unwind::lookup_function_in_table(
+                    control_pc, img_base, img_base + exc_rva, count, img_size,
+                    user_read_cb, nullptr, &rf))
+            {
+                *out_image_base = img_base;
+                return Memory::Virtual::copy_to_user(out_rf_ptr, &rf, sizeof(rf))
+                    ? 0 : P18_EFAULT;
+            }
+        }
+        for (size_t i = 0; i < Win64::Unwind::MAX_DYNAMIC_FUNCTION_TABLES; ++i)
+        {
+            if (!dyn[i].used) continue;
+            if (Win64::Unwind::lookup_function_in_table(
+                    control_pc, dyn[i].base_address, dyn[i].entries_va,
+                    dyn[i].entry_count, 0x10000000ULL,
+                    user_read_cb, nullptr, &rf))
+            {
+                *out_image_base = dyn[i].base_address;
+                return Memory::Virtual::copy_to_user(out_rf_ptr, &rf, sizeof(rf))
+                    ? 0 : P18_EFAULT;
+            }
+        }
+        return ENOENT_VALUE;
+    }
+
+    int32_t rtl_add_function_table(uint64_t table_va, uint32_t entry_count,
+                                   uint64_t base_address)
+    {
+        if (!table_va || !base_address || entry_count == 0 ||
+            entry_count > Win64::Unwind::MAX_PDATA_ENTRIES)
+            return EINVAL_VALUE;
+        const size_t bytes = static_cast<size_t>(entry_count) * sizeof(Win64::RuntimeFunction64);
+        if (!Memory::Virtual::user_range_readable(table_va, bytes))
+            return P18_EFAULT;
+        const uint64_t flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(Scheduler::current_process_id());
+        if (!process || process->state == State::Exited)
+        {
+            restore_interrupts(flags);
+            return ESRCH_VALUE;
+        }
+        for (size_t i = 0; i < Win64::Unwind::MAX_DYNAMIC_FUNCTION_TABLES; ++i)
+        {
+            if (!process->dynamic_tables[i].used)
+            {
+                process->dynamic_tables[i] = {true, base_address, table_va, entry_count};
+                restore_interrupts(flags);
+                return 0;
+            }
+        }
+        restore_interrupts(flags);
+        return ENOMEM_VALUE;
+    }
+
+    int32_t rtl_virtual_unwind(uint32_t handler_type, uint64_t image_base,
+                               uint64_t control_pc, uint64_t entry_va,
+                               uint64_t ctx_va, uint64_t out_triple_va)
+    {
+        Win64::RuntimeFunction64 rf{};
+        Win64::Context64 ctx{};
+        if (!Memory::Virtual::copy_from_user(&rf, entry_va, sizeof(rf)) ||
+            !Memory::Virtual::copy_from_user(&ctx, ctx_va, sizeof(ctx)))
+            return P18_EFAULT;
+
+        const uint64_t flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(Scheduler::current_process_id());
+        const uint64_t img_size = (process && process->pe_image_base == image_base)
+            ? static_cast<uint64_t>(process->pe_image_size)
+            : 0x10000000ULL;
+        restore_interrupts(flags);
+
+        uint64_t out[3] = {0, 0, 0};
+        if (!Win64::Unwind::virtual_unwind(
+                static_cast<uint8_t>(handler_type), image_base, img_size,
+                control_pc, rf, &ctx, user_read_cb, nullptr,
+                &out[0], &out[1], &out[2]))
+            return EINVAL_VALUE;
+
+        if (!Memory::Virtual::copy_to_user(ctx_va, &ctx, sizeof(ctx)) ||
+            !Memory::Virtual::copy_to_user(out_triple_va, out, sizeof(out)))
+            return P18_EFAULT;
+        return 0;
     }
 }

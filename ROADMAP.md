@@ -207,3 +207,11 @@ checked only by the boot self-tests (`make run-uefi`).
 - [x] Phase 17-A.16 exact `baap programming.exe` import matrix reconciliation (116/145 static and dynamic matches, 0 mismatches; 29 unresolved documented in `docs/PHASE17_COMPLETION_REPORT.md`)
 - [ ] Linux full `make test`, UEFI image build, and QEMU guest acceptance (`FILETEST.EXE`, `EXTTEST.EXE`, and regression fixtures)
 - [ ] Remaining 29 target import entries (Phase 18 threads/context/SEH/unwind, Phase 19 DLL/CRT internals, 6 deferred CRT time/wide-stream APIs)
+
+## Phase 18 — Windows x64 process runtime (in progress on `phase18-completion`)
+- [x] Bounded PEB64/TEB64 (`+0xA000`/`+0xB000`, `GS_BASE` for all PE processes), `phase18_stubs.S` (`+0x9000`, 4096 bytes, zero relocations)
+- [x] User threads, typed thread handles (`0x200..0x207`), `_beginthreadex`/`_endthreadex`, suspend/resume, priority, `Get/SetThreadContext`, `RtlCaptureContext`, recursive CRT `_lock`/`_unlock` (syscalls 88–97)
+- [x] Bounded AMD64 `.pdata`/`.xdata` unwind (`RtlLookupFunctionEntry`, `RtlAddFunctionTable`, `RtlVirtualUnwind`, syscalls 98, 100, 101; 99 reserved) and ring-3 SEH/control flow (`RaiseException`, `RtlUnwindEx`, `SetUnhandledExceptionFilter`, `UnhandledExceptionFilter`, `__C_specific_handler`, `_setjmp`, `longjmp`, `signal`)
+- [x] `P18TEST.EXE` (4096 bytes, 15 imports), `tests/phase18_runtime_host_test.cpp`, exact target import matrix **137/145 (94.5%)**, `KERNEL32.dll` **59/59** (0 mismatches)
+- [ ] Linux full `make test`, UEFI packaging, and QEMU guest acceptance (`hrun p18test.exe` + Phase 17 regressions)
+- [ ] Remaining 8 non-Phase-18 `msvcrt.dll` imports (`__dllonexit`, `__pioinfo`, `_ftime`, `strftime`, `wcsftime`, `getwc`, `putwc`, `ungetwc`)

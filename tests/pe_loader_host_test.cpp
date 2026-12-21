@@ -653,7 +653,27 @@ namespace Process
                 CHECK(Memory::phys_to_ptr(code_pa)[0]==0x48 && Memory::phys_to_ptr(code_pa)[7]==0xc3);
             }
         }
-        if (user_gs_base)
+        // Verify Phase 18 runtime pages: phase18_code (RX), PEB (RW), TEB (RW), GS_BASE = TEB.
+        {
+            using namespace Process::WinAPI;
+            const uint64_t p18 = stub_base + PHASE18_CODE_OFFSET;
+            const uint64_t peb = stub_base + PEB_OFFSET;
+            const uint64_t teb = stub_base + TEB_OFFSET;
+            uint64_t p18_pa = 0, peb_pa = 0, teb_pa = 0;
+            V::UserPagePermissions p18_perms = 0, peb_perms = 0, teb_perms = 0;
+            CHECK(V::translate_user_in_address_space(&g_child.space, p18, &p18_pa, false) &&
+                  V::translate_user_in_address_space(&g_child.space, peb, &peb_pa, true) &&
+                  V::translate_user_in_address_space(&g_child.space, teb, &teb_pa, true) &&
+                  V::user_page_permissions_in_address_space(&g_child.space, p18, &p18_perms) &&
+                  V::user_page_permissions_in_address_space(&g_child.space, peb, &peb_perms) &&
+                  V::user_page_permissions_in_address_space(&g_child.space, teb, &teb_perms));
+            CHECK(p18_perms == V::USER_PAGE_READ_EXECUTE &&
+                  peb_perms == V::USER_PAGE_READ_WRITE &&
+                  teb_perms == V::USER_PAGE_READ_WRITE);
+            CHECK(user_gs_base == teb);
+        }
+        // Check static-TLS trampoline when present (user_entry points at startup page).
+        if (user_gs_base && user_entry == user_gs_base + 2 * PAGE)
         {
             auto read = [&](uint64_t va, void* dst, size_t len) {
                 uint64_t pa = 0;
@@ -668,14 +688,14 @@ namespace Process
             uint8_t startup[80]{};
             const uint8_t expected[16] = {1,2,3,4,5,6,7,8,0,0,0,0,0,0,0,0};
             uint64_t callback1 = 0, callback2 = 0, entry = 0;
-            bool ok = user_gs_base == user_stack_top + 40 + 4 * PAGE &&
-                user_entry == user_gs_base + PAGE &&
+            bool ok = user_gs_base == user_stack_top + 40 + 5 * PAGE &&
+                user_entry == user_gs_base + 2 * PAGE &&
                 read(image_base + 0x20f0, &index, 4) && index == 0 &&
                 read(user_gs_base + 0x30, &self, 8) && self == user_gs_base &&
                 read(user_gs_base + 0x08, &top, 8) && top == user_stack_top + 40 &&
                 read(user_gs_base + 0x10, &bottom, 8) && bottom == top - 4 * PAGE &&
                 read(user_gs_base + 0x58, &vector, 8) && vector == user_gs_base + 0x100 &&
-                read(vector, &data, 8) && data == user_gs_base - PAGE &&
+                read(vector, &data, 8) && data == user_gs_base + PAGE &&
                 read(data, tls_bytes, sizeof(tls_bytes)) &&
                 std::memcmp(tls_bytes, expected, sizeof(expected)) == 0 &&
                 read(user_entry, startup, sizeof(startup));
@@ -709,10 +729,11 @@ namespace Process
                                  uint64_t allocation_base, uint64_t size,
                                  uint32_t protect, uint32_t type)
         {
-            const uint64_t image_base = g_child.gs_base ?
+            const bool is_tls = g_child.gs_base && g_child.entry == g_child.gs_base + 2 * PAGE;
+            const uint64_t image_base = is_tls ?
                 g_child.stack_top + 40 - (g_child.image_pages + 6) * PAGE : g_child.entry - PAGE;
             const uint64_t image_end = image_base + g_child.image_pages * PAGE;
-            const uint64_t end = g_child.stack_top + 40 + (g_child.gs_base ? 6 * PAGE : 3 * PAGE);
+            const uint64_t end = g_child.stack_top + 40 + (is_tls ? 8 * PAGE : 6 * PAGE);
             const bool range_ok = g_child.active && process_id == 42 &&
                 allocation_base == image_base && base == g_child.tracked_end &&
                 size != 0 && (base % PAGE) == 0 && (size % PAGE) == 0 &&
@@ -752,7 +773,8 @@ namespace Process
         if (!g_child.active || process_id != 42)
             return false;
         CHECK(g_child.tracked_count > 0);
-        CHECK(g_child.tracked_end == g_child.stack_top + 40 + (g_child.gs_base ? 6 * PAGE : 3 * PAGE));
+        const bool is_tls = g_child.gs_base && g_child.entry == g_child.gs_base + 2 * PAGE;
+        CHECK(g_child.tracked_end == g_child.stack_top + 40 + (is_tls ? 8 * PAGE : 6 * PAGE));
         if (exit_code)
             *exit_code = 77;
         const bool destroyed = V::destroy_address_space(&g_child.space);

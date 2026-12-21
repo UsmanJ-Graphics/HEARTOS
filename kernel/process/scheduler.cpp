@@ -106,6 +106,10 @@ namespace
         for (size_t index = 0; index < Scheduler::MAX_THREAD_TLS_SLOTS;
              ++index)
             thread->tls_values[index] = 0;
+        thread->suspend_count = 0;
+        thread->priority = 0;
+        thread->suspended = false;
+        thread->saved_user_regs = {};
         thread->state = Scheduler::ThreadState::Unused;
         thread->wait_kind = Scheduler::WaitKind::None;
         thread->exit_code = 0;
@@ -1849,11 +1853,236 @@ namespace Scheduler
             return;
         }
 
-        if (++quantum_ticks >= 3)
+        const int32_t quantum_limit = 3 + static_cast<int32_t>(current_thread->priority);
+        const uint64_t effective_limit = static_cast<uint64_t>(
+            quantum_limit < 1 ? 1 : (quantum_limit > 5 ? 5 : quantum_limit));
+        if (++quantum_ticks >= effective_limit)
         {
             quantum_ticks = 0;
             yield();
         }
+    }
+
+    static Scheduler::ThreadControlBlock* find_owned_thread(
+        uint64_t thread_id, uint64_t owner_process_id)
+    {
+        if (!thread_id) return nullptr;
+        for (size_t index = 0; index < Scheduler::MAX_KERNEL_THREADS; ++index)
+        {
+            Scheduler::ThreadControlBlock* const t = &thread_pool[index];
+            if (t->id == thread_id && t->state != Scheduler::ThreadState::Unused &&
+                (owner_process_id == 0 || t->process_id == owner_process_id))
+                return t;
+        }
+        return nullptr;
+    }
+
+    static bool remove_from_ready(Scheduler::ThreadControlBlock* target)
+    {
+        if (!target || !target->in_ready_queue) return false;
+        Scheduler::ThreadControlBlock* prev = nullptr;
+        Scheduler::ThreadControlBlock* cur = ready_queue.head;
+        while (cur && cur != target)
+        {
+            prev = cur;
+            cur = cur->next_ready;
+        }
+        if (!cur) return false;
+        if (prev) prev->next_ready = cur->next_ready;
+        else ready_queue.head = cur->next_ready;
+        if (ready_queue.tail == cur) ready_queue.tail = prev;
+        cur->next_ready = nullptr;
+        cur->in_ready_queue = false;
+        if (ready_queue.count > 0) --ready_queue.count;
+        return true;
+    }
+
+    bool get_thread_exit_code(uint64_t thread_id, uint64_t owner_process_id,
+                              int32_t* exit_code, bool* exited)
+    {
+        if (exit_code) *exit_code = 0;
+        if (exited) *exited = false;
+        const uint64_t saved_flags = save_and_disable_interrupts();
+        ThreadControlBlock* const t = find_owned_thread(thread_id, owner_process_id);
+        if (!t)
+        {
+            restore_interrupts(saved_flags);
+            return false;
+        }
+        if (exited) *exited = (t->state == ThreadState::Exited);
+        if (exit_code) *exit_code = (t->state == ThreadState::Exited) ? t->exit_code : 259;
+        restore_interrupts(saved_flags);
+        return true;
+    }
+
+    bool suspend_thread(uint64_t thread_id, uint64_t owner_process_id,
+                        uint32_t* prev_count)
+    {
+        const uint64_t saved_flags = save_and_disable_interrupts();
+        ThreadControlBlock* const t = find_owned_thread(thread_id, owner_process_id);
+        if (!t || t->state == ThreadState::Exited || t->suspend_count >= 127)
+        {
+            restore_interrupts(saved_flags);
+            return false;
+        }
+        if (prev_count) *prev_count = t->suspend_count;
+        t->suspend_count += 1;
+        if (!t->suspended)
+        {
+            t->suspended = true;
+            if (t->state == ThreadState::Ready && remove_from_ready(t))
+            {
+                t->state = ThreadState::Blocked;
+                t->wait_kind = WaitKind::Generic;
+                append_blocked(t);
+            }
+            else if (t == current_thread && t->state == ThreadState::Running)
+            {
+                ThreadControlBlock* const next = dequeue(ready_queue);
+                if (next)
+                {
+                    t->state = ThreadState::Blocked;
+                    t->wait_kind = WaitKind::Generic;
+                    append_blocked(t);
+                    next->state = ThreadState::Running;
+                    current_thread = next;
+                    switch_context(t, next);
+                }
+            }
+        }
+        restore_interrupts(saved_flags);
+        return true;
+    }
+
+    bool resume_thread(uint64_t thread_id, uint64_t owner_process_id,
+                       uint32_t* prev_count)
+    {
+        const uint64_t saved_flags = save_and_disable_interrupts();
+        ThreadControlBlock* const t = find_owned_thread(thread_id, owner_process_id);
+        if (!t || t->state == ThreadState::Exited)
+        {
+            restore_interrupts(saved_flags);
+            return false;
+        }
+        if (prev_count) *prev_count = t->suspend_count;
+        if (t->suspend_count > 0)
+        {
+            t->suspend_count -= 1;
+            if (t->suspend_count == 0 && t->suspended)
+            {
+                t->suspended = false;
+                if (t->state == ThreadState::Blocked && t->wait_kind == WaitKind::Generic &&
+                    remove_blocked(t))
+                {
+                    t->wait_kind = WaitKind::None;
+                    t->state = ThreadState::Ready;
+                    enqueue(ready_queue, t);
+                }
+            }
+        }
+        restore_interrupts(saved_flags);
+        return true;
+    }
+
+    bool set_thread_priority(uint64_t thread_id, uint64_t owner_process_id,
+                             int8_t priority)
+    {
+        if (priority < -2 || priority > 2) return false;
+        const uint64_t saved_flags = save_and_disable_interrupts();
+        ThreadControlBlock* const t = find_owned_thread(thread_id, owner_process_id);
+        if (!t || t->state == ThreadState::Exited)
+        {
+            restore_interrupts(saved_flags);
+            return false;
+        }
+        t->priority = priority;
+        restore_interrupts(saved_flags);
+        return true;
+    }
+
+    bool get_thread_priority(uint64_t thread_id, uint64_t owner_process_id,
+                             int8_t* priority)
+    {
+        if (!priority) return false;
+        const uint64_t saved_flags = save_and_disable_interrupts();
+        ThreadControlBlock* const t = find_owned_thread(thread_id, owner_process_id);
+        if (!t || t->state == ThreadState::Exited)
+        {
+            restore_interrupts(saved_flags);
+            return false;
+        }
+        *priority = t->priority;
+        restore_interrupts(saved_flags);
+        return true;
+    }
+
+    void record_current_user_regs(const SavedUserRegs& regs)
+    {
+        const uint64_t saved_flags = save_and_disable_interrupts();
+        if (current_thread && current_thread->id != 0)
+            current_thread->saved_user_regs = regs;
+        restore_interrupts(saved_flags);
+    }
+
+    bool get_thread_user_regs(uint64_t thread_id, uint64_t owner_process_id,
+                              SavedUserRegs* out_regs)
+    {
+        if (!out_regs) return false;
+        const uint64_t saved_flags = save_and_disable_interrupts();
+        ThreadControlBlock* const t = find_owned_thread(thread_id, owner_process_id);
+        if (!t || !t->saved_user_regs.valid)
+        {
+            restore_interrupts(saved_flags);
+            return false;
+        }
+        *out_regs = t->saved_user_regs;
+        restore_interrupts(saved_flags);
+        return true;
+    }
+
+    bool set_thread_user_regs(uint64_t thread_id, uint64_t owner_process_id,
+                              const SavedUserRegs& regs)
+    {
+        const uint64_t saved_flags = save_and_disable_interrupts();
+        ThreadControlBlock* const t = find_owned_thread(thread_id, owner_process_id);
+        if (!t || t->state == ThreadState::Exited)
+        {
+            restore_interrupts(saved_flags);
+            return false;
+        }
+        t->saved_user_regs = regs;
+        t->saved_user_regs.valid = true;
+        restore_interrupts(saved_flags);
+        return true;
+    }
+
+    void terminate_process_threads(uint64_t process_id, uint64_t except_thread_id,
+                                   int32_t exit_code)
+    {
+        if (!process_id) return;
+        const uint64_t saved_flags = save_and_disable_interrupts();
+        for (size_t index = 0; index < MAX_KERNEL_THREADS; ++index)
+        {
+            ThreadControlBlock* const t = &thread_pool[index];
+            if (t->state == ThreadState::Unused || t->process_id != process_id ||
+                t->id == except_thread_id || t == current_thread)
+                continue;
+            if (t->state == ThreadState::Ready)
+                remove_from_ready(t);
+            else if (t->state == ThreadState::Blocked)
+                remove_blocked(t);
+            t->wait_kind = WaitKind::None;
+            t->suspended = false;
+            t->suspend_count = 0;
+            t->exit_code = exit_code;
+            t->state = ThreadState::Exited;
+            t->join_waiter = nullptr;
+            t->join_claimed = false;
+            t->joinable = false;
+            if (release_thread_stacks(t))
+                clear_thread(t);
+        }
+        restore_interrupts(saved_flags);
     }
 
     bool run_until_idle()

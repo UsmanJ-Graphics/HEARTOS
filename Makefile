@@ -324,7 +324,7 @@ $(BUILD)/context_switch.o: kernel/process/context_switch.S | $(BUILD)
 $(BUILD)/cpu_accounting.o: kernel/telemetry/cpu_accounting.cpp kernel/telemetry/cpu_accounting.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-KERNEL_COMMON_OBJECTS := $(BUILD)/kernel_entry.o $(BUILD)/segments.o $(BUILD)/user_mode.o $(BUILD)/user_mode_entry.o $(BUILD)/syscall.o $(BUILD)/shell.o $(BUILD)/interrupts.o $(BUILD)/isr.o $(BUILD)/physical.o $(BUILD)/heap.o $(BUILD)/virtual.o $(BUILD)/scheduler.o $(BUILD)/process.o $(BUILD)/elf64.o $(BUILD)/pe64.o $(BUILD)/winapi_compat.o $(BUILD)/pe_loader.o $(BUILD)/elf_loader.o $(BUILD)/valve_manager.o $(BUILD)/authorization.o $(BUILD)/heart_state_machine.o $(BUILD)/heart_instincts.o $(BUILD)/cpu_accounting.o $(BUILD)/message_queue.o $(BUILD)/vfs.o $(BUILD)/partition_table.o $(BUILD)/fat32.o $(BUILD)/context_switch.o $(BUILD)/logger.o $(BUILD)/vga.o $(BUILD)/serial.o $(BUILD)/keyboard.o $(BUILD)/mouse.o $(BUILD)/pci.o $(BUILD)/ahci.o
+KERNEL_COMMON_OBJECTS := $(BUILD)/kernel_entry.o $(BUILD)/segments.o $(BUILD)/user_mode.o $(BUILD)/user_mode_entry.o $(BUILD)/syscall.o $(BUILD)/shell.o $(BUILD)/interrupts.o $(BUILD)/isr.o $(BUILD)/physical.o $(BUILD)/heap.o $(BUILD)/virtual.o $(BUILD)/scheduler.o $(BUILD)/process.o $(BUILD)/win64_unwind.o $(BUILD)/elf64.o $(BUILD)/pe64.o $(BUILD)/winapi_compat.o $(BUILD)/pe_loader.o $(BUILD)/elf_loader.o $(BUILD)/valve_manager.o $(BUILD)/authorization.o $(BUILD)/heart_state_machine.o $(BUILD)/heart_instincts.o $(BUILD)/cpu_accounting.o $(BUILD)/message_queue.o $(BUILD)/vfs.o $(BUILD)/partition_table.o $(BUILD)/fat32.o $(BUILD)/context_switch.o $(BUILD)/logger.o $(BUILD)/vga.o $(BUILD)/serial.o $(BUILD)/keyboard.o $(BUILD)/mouse.o $(BUILD)/pci.o $(BUILD)/ahci.o
 
 $(BUILD)/kernel.elf: $(BUILD)/kernel_main_uefi.o $(KERNEL_COMMON_OBJECTS) $(BUILD)/user_shell_blob.o $(BUILD)/user_shell_loader.o kernel/uefi_linker.ld | $(BUILD)
 	$(LD) $(UEFI_KERNEL_LDFLAGS) -o $@ $(BUILD)/kernel_main_uefi.o $(KERNEL_COMMON_OBJECTS) $(BUILD)/user_shell_blob.o $(BUILD)/user_shell_loader.o
@@ -424,8 +424,11 @@ $(BUILD)/FILETEST.EXE: scripts/build_crt_file_pe64.py | $(BUILD)
 $(BUILD)/EXTTEST.EXE: scripts/build_crt_ext_pe64.py | $(BUILD)
 	$(PYTHON) $< $@
 
-prepare-ahci-launcher-disk: $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF $(BUILD)/BADPTR.ELF $(BUILD)/LOWBASE.EXE $(BUILD)/REALLOC.EXE $(BUILD)/ATOMTEST.EXE $(BUILD)/TLSTEST.EXE $(BUILD)/CRITSECT.EXE $(BUILD)/STRTEST.EXE $(BUILD)/DBCSTEST.EXE $(BUILD)/WIDETEST.EXE $(BUILD)/MODULETEST.EXE $(BUILD)/VIRTUALQUERY.EXE $(BUILD)/VPROTECT.EXE $(BUILD)/TERMTEST.EXE $(BUILD)/TLSREJ.EXE $(BUILD)/LOCTEST.EXE $(BUILD)/TLSINIT.EXE $(BUILD)/CLOCKTST.EXE $(BUILD)/CRTTEST.EXE $(BUILD)/COUTTEST.EXE $(BUILD)/CINTEST.EXE $(BUILD)/LINETEST.EXE $(BUILD)/FILETEST.EXE $(BUILD)/EXTTEST.EXE | $(BUILD)
-	$(PYTHON) scripts/create_ahci_test_disk.py $(AHCI_LAUNCHER_DISK) $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF $(BUILD)/BADPTR.ELF $(BUILD)/LOWBASE.EXE $(BUILD)/REALLOC.EXE $(BUILD)/ATOMTEST.EXE $(BUILD)/TLSTEST.EXE $(BUILD)/CRITSECT.EXE $(BUILD)/STRTEST.EXE $(BUILD)/DBCSTEST.EXE $(BUILD)/WIDETEST.EXE $(BUILD)/MODULETEST.EXE $(BUILD)/VIRTUALQUERY.EXE $(BUILD)/VPROTECT.EXE $(BUILD)/TERMTEST.EXE $(BUILD)/TLSREJ.EXE $(BUILD)/LOCTEST.EXE $(BUILD)/TLSINIT.EXE $(BUILD)/CLOCKTST.EXE $(BUILD)/CRTTEST.EXE $(BUILD)/COUTTEST.EXE $(BUILD)/CINTEST.EXE $(BUILD)/LINETEST.EXE $(BUILD)/FILETEST.EXE $(BUILD)/EXTTEST.EXE
+$(BUILD)/P18TEST.EXE: scripts/build_phase18_pe64.py | $(BUILD)
+	$(PYTHON) $< $@
+
+prepare-ahci-launcher-disk: $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF $(BUILD)/BADPTR.ELF $(BUILD)/LOWBASE.EXE $(BUILD)/REALLOC.EXE $(BUILD)/ATOMTEST.EXE $(BUILD)/TLSTEST.EXE $(BUILD)/CRITSECT.EXE $(BUILD)/STRTEST.EXE $(BUILD)/DBCSTEST.EXE $(BUILD)/WIDETEST.EXE $(BUILD)/MODULETEST.EXE $(BUILD)/VIRTUALQUERY.EXE $(BUILD)/VPROTECT.EXE $(BUILD)/TERMTEST.EXE $(BUILD)/TLSREJ.EXE $(BUILD)/LOCTEST.EXE $(BUILD)/TLSINIT.EXE $(BUILD)/CLOCKTST.EXE $(BUILD)/CRTTEST.EXE $(BUILD)/COUTTEST.EXE $(BUILD)/CINTEST.EXE $(BUILD)/LINETEST.EXE $(BUILD)/FILETEST.EXE $(BUILD)/EXTTEST.EXE $(BUILD)/P18TEST.EXE | $(BUILD)
+	$(PYTHON) scripts/create_ahci_test_disk.py $(AHCI_LAUNCHER_DISK) $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF $(BUILD)/BADPTR.ELF $(BUILD)/LOWBASE.EXE $(BUILD)/REALLOC.EXE $(BUILD)/ATOMTEST.EXE $(BUILD)/TLSTEST.EXE $(BUILD)/CRITSECT.EXE $(BUILD)/STRTEST.EXE $(BUILD)/DBCSTEST.EXE $(BUILD)/WIDETEST.EXE $(BUILD)/MODULETEST.EXE $(BUILD)/VIRTUALQUERY.EXE $(BUILD)/VPROTECT.EXE $(BUILD)/TERMTEST.EXE $(BUILD)/TLSREJ.EXE $(BUILD)/LOCTEST.EXE $(BUILD)/TLSINIT.EXE $(BUILD)/CLOCKTST.EXE $(BUILD)/CRTTEST.EXE $(BUILD)/COUTTEST.EXE $(BUILD)/CINTEST.EXE $(BUILD)/LINETEST.EXE $(BUILD)/FILETEST.EXE $(BUILD)/EXTTEST.EXE $(BUILD)/P18TEST.EXE
 
 $(BUILD)/fat32_path_host_test: tests/fat32_path_host_test.cpp kernel/filesystem/fat32.cpp kernel/filesystem/vfs.cpp kernel/filesystem/fat32.hpp kernel/filesystem/vfs.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \
@@ -475,36 +478,36 @@ $(BUILD)/virtual_query_layout_host_test: tests/virtual_query_layout_host_test.cp
 test-virtual-query-layout: $(BUILD)/virtual_query_layout_host_test
 	$(BUILD)/virtual_query_layout_host_test
 
-$(BUILD)/virtual_query_host_test: tests/virtual_query_host_test.cpp kernel/process/process.cpp kernel/process/process.hpp kernel/ipc/message_queue.cpp kernel/filesystem/vfs.cpp kernel/memory/virtual.cpp kernel/memory/virtual.hpp kernel/memory/physical.cpp kernel/memory/physical.hpp | $(BUILD)
+$(BUILD)/virtual_query_host_test: tests/virtual_query_host_test.cpp kernel/process/process.cpp kernel/process/process.hpp kernel/process/win64_unwind.cpp kernel/ipc/message_queue.cpp kernel/filesystem/vfs.cpp kernel/memory/virtual.cpp kernel/memory/virtual.hpp kernel/memory/physical.cpp kernel/memory/physical.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -DHEARTOS_SCHEDULER_HOST_TEST -I. \
-		tests/virtual_query_host_test.cpp kernel/process/process.cpp \
+		tests/virtual_query_host_test.cpp kernel/process/process.cpp kernel/process/win64_unwind.cpp \
 		kernel/ipc/message_queue.cpp kernel/filesystem/vfs.cpp \
 		kernel/memory/virtual.cpp kernel/memory/physical.cpp -o $@
 
 test-virtual-query: $(BUILD)/virtual_query_host_test
 	$(BUILD)/virtual_query_host_test
 
-$(BUILD)/virtual_protect_host_test: tests/virtual_protect_host_test.cpp kernel/process/process.cpp kernel/process/process.hpp kernel/process/virtual_query.hpp kernel/ipc/message_queue.cpp kernel/filesystem/vfs.cpp kernel/memory/virtual.cpp kernel/memory/virtual.hpp kernel/memory/physical.cpp kernel/memory/physical.hpp | $(BUILD)
+$(BUILD)/virtual_protect_host_test: tests/virtual_protect_host_test.cpp kernel/process/process.cpp kernel/process/process.hpp kernel/process/virtual_query.hpp kernel/process/win64_unwind.cpp kernel/ipc/message_queue.cpp kernel/filesystem/vfs.cpp kernel/memory/virtual.cpp kernel/memory/virtual.hpp kernel/memory/physical.cpp kernel/memory/physical.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -DHEARTOS_SCHEDULER_HOST_TEST -I. \
-		tests/virtual_protect_host_test.cpp kernel/process/process.cpp \
+		tests/virtual_protect_host_test.cpp kernel/process/process.cpp kernel/process/win64_unwind.cpp \
 		kernel/ipc/message_queue.cpp kernel/filesystem/vfs.cpp \
 		kernel/memory/virtual.cpp kernel/memory/physical.cpp -o $@
 
 test-virtual-protect: $(BUILD)/virtual_protect_host_test
 	$(BUILD)/virtual_protect_host_test
 
-$(BUILD)/user_realloc_host_test: tests/user_realloc_host_test.cpp kernel/process/process.cpp kernel/process/process.hpp kernel/ipc/message_queue.cpp kernel/filesystem/vfs.cpp kernel/memory/virtual.cpp kernel/memory/virtual.hpp kernel/memory/physical.cpp kernel/memory/physical.hpp | $(BUILD)
+$(BUILD)/user_realloc_host_test: tests/user_realloc_host_test.cpp kernel/process/process.cpp kernel/process/process.hpp kernel/process/win64_unwind.cpp kernel/ipc/message_queue.cpp kernel/filesystem/vfs.cpp kernel/memory/virtual.cpp kernel/memory/virtual.hpp kernel/memory/physical.cpp kernel/memory/physical.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -DHEARTOS_SCHEDULER_HOST_TEST -I. \
-		tests/user_realloc_host_test.cpp kernel/process/process.cpp \
+		tests/user_realloc_host_test.cpp kernel/process/process.cpp kernel/process/win64_unwind.cpp \
 		kernel/ipc/message_queue.cpp kernel/filesystem/vfs.cpp \
 		kernel/memory/virtual.cpp kernel/memory/physical.cpp -o $@
 
 test-user-realloc: $(BUILD)/user_realloc_host_test
 	$(BUILD)/user_realloc_host_test
 
-$(BUILD)/local_atom_host_test: tests/local_atom_host_test.cpp kernel/process/process.cpp kernel/process/process.hpp kernel/ipc/message_queue.cpp kernel/filesystem/vfs.cpp kernel/memory/virtual.cpp kernel/memory/virtual.hpp kernel/memory/physical.cpp kernel/memory/physical.hpp | $(BUILD)
+$(BUILD)/local_atom_host_test: tests/local_atom_host_test.cpp kernel/process/process.cpp kernel/process/process.hpp kernel/process/win64_unwind.cpp kernel/ipc/message_queue.cpp kernel/filesystem/vfs.cpp kernel/memory/virtual.cpp kernel/memory/virtual.hpp kernel/memory/physical.cpp kernel/memory/physical.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -DHEARTOS_SCHEDULER_HOST_TEST -I. \
-		tests/local_atom_host_test.cpp kernel/process/process.cpp \
+		tests/local_atom_host_test.cpp kernel/process/process.cpp kernel/process/win64_unwind.cpp \
 		kernel/ipc/message_queue.cpp kernel/filesystem/vfs.cpp \
 		kernel/memory/virtual.cpp kernel/memory/physical.cpp -o $@
 
@@ -644,8 +647,28 @@ test-crt-ext-generated: kernel/process/crt_ext_stubs.hpp
 test-reproducible-fixtures:
 	$(PYTHON) tests/reproducible_fixture_test.py
 
-$(BUILD)/winapi_compat.o: kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/pe64.hpp kernel/process/crt_console_stubs.hpp kernel/process/crt_format_stubs.hpp kernel/process/crt_input_stubs.hpp kernel/process/crt_file_stubs.hpp kernel/process/crt_ext_stubs.hpp | $(BUILD)
+$(BUILD)/winapi_compat.o: kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/pe64.hpp kernel/process/crt_console_stubs.hpp kernel/process/crt_format_stubs.hpp kernel/process/crt_input_stubs.hpp kernel/process/crt_file_stubs.hpp kernel/process/crt_ext_stubs.hpp kernel/process/phase18_stubs.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(BUILD)/win64_unwind.o: kernel/process/win64_unwind.cpp kernel/process/win64_unwind.hpp kernel/process/win64_runtime.hpp | $(BUILD)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+kernel/process/phase18_stubs.hpp: scripts/phase18_stubs.S scripts/generate_phase18_pe64.py
+	$(PYTHON) scripts/generate_phase18_pe64.py $@
+
+.PHONY: test-phase18-generated test-phase18-runtime
+test-phase18-generated: kernel/process/phase18_stubs.hpp
+	$(PYTHON) scripts/generate_phase18_pe64.py --check $<
+
+$(BUILD)/phase18_native.bin: scripts/phase18_stubs.S | $(BUILD)
+	as --64 --defsym NATIVE_TEST=1 $< -o $(BUILD)/phase18_native.o
+	objcopy -O binary -j .text $(BUILD)/phase18_native.o $@
+
+$(BUILD)/phase18_runtime_host_test: tests/phase18_runtime_host_test.cpp kernel/process/win64_unwind.cpp kernel/process/win64_unwind.hpp kernel/process/win64_runtime.hpp kernel/process/win64_peb_teb.hpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/phase18_stubs.hpp | $(BUILD)
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. tests/phase18_runtime_host_test.cpp kernel/process/win64_unwind.cpp kernel/process/winapi_compat.cpp -o $@
+
+test-phase18-runtime: test-phase18-generated $(BUILD)/phase18_native.bin $(BUILD)/phase18_runtime_host_test
+	$(BUILD)/phase18_runtime_host_test $(BUILD)/phase18_native.bin
 
 # Host check of the generated CAPTEST.ELF bytes; does not run ring-3 code.
 test-capability-probe:
@@ -705,6 +728,8 @@ test:
 	$(MAKE) test-crt-file
 	$(MAKE) test-crt-ext-generated
 	$(MAKE) test-crt-ext
+	$(MAKE) test-phase18-generated
+	$(MAKE) test-phase18-runtime
 	$(MAKE) test-crt-console
 	$(MAKE) test-crt-format
 	$(MAKE) test-crt-input
