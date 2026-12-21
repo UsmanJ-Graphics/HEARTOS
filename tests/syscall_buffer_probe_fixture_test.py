@@ -493,8 +493,14 @@ class DiskImagePlacementTests(unittest.TestCase):
         options = re.search(r"expected_options\[\] = \{(.*?)\};", source, re.S)
         option_names = re.findall(r"expected_\w+_names", options.group(1))
         self.assertEqual(sorted(option_names), sorted(expected))
-        bound = int(re.search(r"option < (\d+)", source).group(1))
-        self.assertEqual(bound, len(option_names))
+        # The kernel derives the loop bound from the options array itself.
+        self.assertRegex(source, r"option\s*<\s*sizeof\(expected_options\)\s*/\s*"
+                                 r"sizeof\(expected_options\[0\]\)")
+        lengths = re.search(r"expected_lengths\[\] =\s*\{(.*?)\};", source, re.S)
+        self.assertIsNotNone(lengths, "missing startup listing lengths")
+        length_names = re.findall(r"sizeof\((expected_\w+_names)\)\s*-\s*1",
+                                  lengths.group(1))
+        self.assertEqual(length_names, option_names)
         self.assertLessEqual(len(listing) + len(b"HSHELL.CFG\0"), 256)
 
 

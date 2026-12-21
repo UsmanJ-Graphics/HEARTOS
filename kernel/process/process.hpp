@@ -185,6 +185,45 @@ namespace Process
     int32_t rtl_virtual_unwind(uint32_t handler_type, uint64_t image_base,
                                uint64_t control_pc, uint64_t entry_va,
                                uint64_t ctx_va, uint64_t out_triple_va);
+    /* Phase 19: process-local module manager, dynamic DLL loader,
+       file mappings, overlapped result validation, and bounded registry. */
+    void register_main_module(uint64_t process_id, const char* path,
+                              uint64_t image_base, uint32_t image_size,
+                              uint64_t entry_va, uint32_t export_rva,
+                              uint32_t export_size, uint64_t stub_base);
+    int32_t load_library_for_current(const char* path, uint32_t flags,
+                                     uint64_t out_init_info_va);
+    int32_t free_library_for_current(uint64_t hmodule, uint64_t out_detach_va,
+                                     uint32_t phase);
+    int32_t get_module_handle_ex_for_current(uint32_t flags,
+                                             uint64_t name_or_addr,
+                                             uint64_t out_hmodule_va,
+                                             bool is_wide);
+    int32_t disable_thread_library_calls_for_current(uint64_t hmodule);
+    int64_t get_proc_address_ex_for_current(uint64_t hmodule,
+                                            uint64_t name_or_ordinal);
+    int64_t create_file_mapping_for_current(uint64_t hfile, uint32_t protect,
+                                            uint64_t max_size,
+                                            const char* name);
+    int64_t open_file_mapping_for_current(uint32_t access, const char* name);
+    int64_t map_view_of_file_for_current(uint64_t hmap, uint32_t access,
+                                        uint64_t offset, uint64_t bytes);
+    int32_t unmap_view_of_file_for_current(uint64_t base);
+    int32_t flush_view_of_file_for_current(uint64_t base, uint64_t bytes);
+    int32_t get_overlapped_result_for_current(uint64_t hfile,
+                                              uint64_t overlapped_va,
+                                              uint64_t bytes_va, bool wait);
+    int32_t reg_open_or_create_for_current(uint64_t hkey, const char* subkey,
+                                           uint32_t flags,
+                                           uint64_t out_hkey_va);
+    int32_t reg_query_value_for_current(uint64_t hkey, const char* name,
+                                        uint64_t out_type_va,
+                                        uint64_t req_bundle_va);
+    int32_t reg_set_value_for_current(uint64_t hkey, const char* name,
+                                      uint32_t type, uint64_t req_bundle_va);
+    int32_t reg_delete_value_for_current(uint64_t hkey, const char* name);
+    int32_t reg_enum_for_current(uint64_t hkey, uint32_t index, bool is_value,
+                                 uint64_t req_bundle_va);
     uint64_t current_id();
     void record_current_cpu_tick();
     uint64_t current_cpu_ticks();

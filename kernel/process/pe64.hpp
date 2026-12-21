@@ -103,8 +103,11 @@ namespace PE64
         uint32_t import_size;
         uint32_t exception_rva;
         uint32_t exception_size;
+        uint32_t export_rva;
+        uint32_t export_size;
         uint32_t relocation_rva;
         uint32_t relocation_size;
+        bool is_dll;
         StaticTlsPlan static_tls;
         size_t section_count;
         Section sections[MAX_SECTIONS];
@@ -143,11 +146,23 @@ namespace PE64
                              void* destination, size_t length);
 
     /* Safely inspects the supported PE32+ x86-64 loader subset. Declared
-       static TLS requires explicit opt-in to the bounded fixed-base subset. */
+       static TLS requires explicit opt-in to the bounded fixed-base subset.
+       DLL images require explicit allow_dll opt-in. */
     bool inspect(const FileView& view, ImagePlan* plan,
-                 Error* error = nullptr, bool allow_static_tls = false);
+                 Error* error = nullptr, bool allow_static_tls = false,
+                 bool allow_dll = false);
     bool inspect(const uint8_t* image, size_t image_size, ImagePlan* plan,
-                 Error* error = nullptr, bool allow_static_tls = false);
+                 Error* error = nullptr, bool allow_static_tls = false,
+                 bool allow_dll = false);
+
+    /* Export directory lookup over a validated mapped image (RVA layout).
+       Returns true on hit; if forwarded, sets *is_forwarder=true and fills
+       forwarder_out ("MOD.Symbol" or "MOD.#ord"). Otherwise sets *export_rva. */
+    bool find_export(const uint8_t* mapped_image, size_t mapped_size,
+                     uint32_t export_rva, uint32_t export_size,
+                     const char* name, uint16_t ordinal, bool by_ordinal,
+                     uint32_t* out_rva, bool* is_forwarder,
+                     char* forwarder_out, size_t forwarder_capacity);
 
     /* Builds an in-memory RVA-layout image and applies DIR64 base relocations. */
     bool materialize(const FileView& view, const ImagePlan* plan,

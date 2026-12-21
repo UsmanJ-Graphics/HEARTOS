@@ -214,4 +214,12 @@ checked only by the boot self-tests (`make run-uefi`).
 - [x] Bounded AMD64 `.pdata`/`.xdata` unwind (`RtlLookupFunctionEntry`, `RtlAddFunctionTable`, `RtlVirtualUnwind`, syscalls 98, 100, 101; 99 reserved) and ring-3 SEH/control flow (`RaiseException`, `RtlUnwindEx`, `SetUnhandledExceptionFilter`, `UnhandledExceptionFilter`, `__C_specific_handler`, `_setjmp`, `longjmp`, `signal`)
 - [x] `P18TEST.EXE` (4096 bytes, 15 imports), `tests/phase18_runtime_host_test.cpp`, exact target import matrix **137/145 (94.5%)**, `KERNEL32.dll` **59/59** (0 mismatches)
 - [ ] Linux full `make test`, UEFI packaging, and QEMU guest acceptance (`hrun p18test.exe` + Phase 17 regressions)
-- [ ] Remaining 8 non-Phase-18 `msvcrt.dll` imports (`__dllonexit`, `__pioinfo`, `_ftime`, `strftime`, `wcsftime`, `getwc`, `putwc`, `ungetwc`)
+- [ ] Remaining 8 non-Phase-18 `msvcrt.dll` imports (`__dllonexit`, `__pioinfo`, `_ftime`, `strftime`, `wcsftime`, `getwc`, `putwc`, `ungetwc`) — addressed in Phase 19
+
+## Phase 19 — Dynamic DLL loader, system libraries & advanced CRT (in progress on `phase19-completion`)
+- [x] Remaining 8 `baap programming.exe` imports (`__dllonexit`, `__pioinfo` RW data export, `_ftime`, `strftime`, `wcsftime`, `getwc`, `putwc`, `ungetwc`); target matrix **145/145 (100.0%, static == dynamic)**
+- [x] `phase19_stubs.S` (`+0xC000` RX, 4096 bytes, zero relocations) + RW data page (`+0xD000`: `__pioinfo`, `ioinfo[16]`, wide pushback, `PEB_LDR_DATA64`); `PE_CRT_PAGES=8`, `PE_TLS_PAGES=2`
+- [x] `pe64` DLL inspection + Export Directory (named, ordinal, forwarder) + process-local module manager & dynamic PE32+ DLL loader (`LoadLibrary*`, `FreeLibrary`, `GetModuleHandleEx*`, `DisableThreadLibraryCalls`, unified `GetProcAddress` + API-set mapping, ring-3 `DllMain`/TLS callbacks)
+- [x] Bounded RW/RO file mapping (`CreateFileMapping*`, `OpenFileMapping*`, `MapViewOfFile[Ex]`, `UnmapViewOfFile`, `FlushViewOfFile`), truthful sync-only overlapped helpers (`GetOverlappedResult`, `CancelIo[Ex]`), bounded process-local registry (`RegOpenKeyExA`, `RegCreateKeyExA`, `RegQueryValueExA`, `RegSetValueExA`, `RegDeleteValueA`, `RegCloseKey`, `RegEnumKeyExA`, `RegEnumValueA`)
+- [x] `P19TEST.EXE` (4096 bytes, 18 imports, 3 DLLs), `tests/phase19_runtime_host_test.cpp`, `kernel/process/PHASE19_COMPAT.md`
+- [ ] Linux full `make BUILD=/tmp/heartos-phase19-fix test` (re-run after `ms_abi` fix in `tests/phase19_runtime_host_test.cpp`) and unmodified `baap programming.exe` QEMU acceptance (earlier QEMU confirmed `Boot errors = 0`, `Boot warnings = 0`, `P19TEST.EXE` exit `0`)

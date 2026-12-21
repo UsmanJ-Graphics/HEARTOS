@@ -873,12 +873,17 @@ re_args_done:
  mov rcx,rsp
  call p18_rtl_capture_context
  mov r13,rsp         /* ContextRecord (1232 bytes at [rsp+0x00..0x4CF]) */
+ mov rax,[rbp+8]     /* caller return address (frame where RaiseException was called) */
+ mov [r13+0xf8],rax  /* Rip = caller Rip */
+ lea rax,[rbp+16]    /* caller Rsp before call RaiseException */
+ mov [r13+0x98],rax  /* Rsp = caller Rsp */
  mov r14,16
 re_walk:
  test r14,r14
  jz re_unhandled
  dec r14
  mov rcx,[r13+0xf8]
+ mov [rsp+0x598],rcx /* preserve current frame's ControlPc before unwind */
  lea rdx,[rsp+0x580] /* &image_base */
  xor r8d,r8d
  call p18_rtl_lookup_fe
@@ -887,7 +892,7 @@ re_walk:
  mov r15,rax
  mov ecx,1           /* UNW_HANDLER_EXCEPTION */
  mov rdx,[rsp+0x580]
- mov r8,[r13+0xf8]
+ mov r8,[rsp+0x598]  /* current frame's ControlPc */
  mov r9,r15
  sub rsp,0x40
  mov [rsp+0x20],r13
@@ -902,7 +907,7 @@ re_walk:
  jz re_walk
  sub rsp,0x80        /* DISPATCHER_CONTEXT(80) + shadow(32) + pad */
  mov r9,rsp
- mov r10,[r13+0xf8]
+ mov r10,[rsp+0x80+0x598] /* original frame ControlPc */
  mov [r9+0x00],r10
  mov r10,[rsp+0x80+0x580]
  mov [r9+0x08],r10

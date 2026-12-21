@@ -5,6 +5,9 @@
 #include "win64_runtime.hpp"
 #include "win64_peb_teb.hpp"
 #include "win64_unwind.hpp"
+#include "win64_phase19.hpp"
+#include "pe64.hpp"
+#include "winapi_compat.hpp"
 
 #include "scheduler.hpp"
 #include "../memory/virtual.hpp"
@@ -96,6 +99,44 @@ namespace
         uint64_t teb_phys;
     };
 
+    struct ProcessFileMapping
+    {
+        bool used;
+        bool writable;
+        bool file_backed;
+        uint32_t file_descriptor;
+        uint32_t ref_count;
+        uint32_t page_count;
+        uint64_t byte_size;
+        char name[Process::Win64::MAX_MAP_NAME_LEN];
+        uint64_t physical_pages[Process::Win64::MAX_MAPPING_PAGES];
+    };
+
+    struct ProcessMapView
+    {
+        bool used;
+        bool writable;
+        uint32_t mapping_index;
+        uint64_t base_va;
+        uint64_t offset_bytes;
+        uint64_t byte_size;
+        uint32_t page_count;
+    };
+
+    constexpr size_t MAX_DLL_IMAGE_PAGES = 64; /* 256 KiB per dynamic DLL */
+    struct ProcessDllOwnedPages
+    {
+        uint32_t page_count;
+        uint64_t physical_pages[MAX_DLL_IMAGE_PAGES];
+    };
+    static_assert(sizeof(ProcessDllOwnedPages) <= 520, "ProcessDllOwnedPages size");
+    /* Store up to 16 ProcessDllOwnedPages lazily across 3 physical pages per process
+       so idle processes cost only 24 bytes instead of 16 KiB of permanent .bss. */
+    constexpr size_t DLL_META_PAGES = 3;
+    constexpr size_t DLL_META_SLOTS_PER_PAGE = 4096 / sizeof(ProcessDllOwnedPages);
+    static_assert(DLL_META_PAGES * DLL_META_SLOTS_PER_PAGE >= Process::Win64::MAX_PROCESS_MODULES,
+                  "DLL metadata pages must hold all module slots");
+
     struct ProcessControlBlock
     {
         uint64_t id;
@@ -136,6 +177,12 @@ namespace
             Process::Win64::Unwind::MAX_DYNAMIC_FUNCTION_TABLES];
         uint64_t crt_lock_owner[Process::MAX_CRT_LOCKS];
         uint32_t crt_lock_depth[Process::MAX_CRT_LOCKS];
+        uint64_t pe_stub_base;
+        Process::Win64::ModuleTable modules;
+        Process::Win64::RegistryTable registry;
+        ProcessFileMapping file_mappings[Process::Win64::MAX_FILE_MAPPINGS];
+        ProcessMapView map_views[Process::Win64::MAX_MAP_VIEWS];
+        uint64_t dll_meta_pages[DLL_META_PAGES];
     };
 
     static char ascii_lower(char ch)
@@ -464,6 +511,47 @@ namespace
             process->crt_lock_owner[index] = 0;
             process->crt_lock_depth[index] = 0;
         }
+        /* Release Phase 19 dynamic DLL physical pages and file mappings. */
+        for (size_t i = 0; i < Process::Win64::MAX_PROCESS_MODULES; ++i)
+        {
+            const size_t mp = i / DLL_META_SLOTS_PER_PAGE;
+            const size_t mi = i % DLL_META_SLOTS_PER_PAGE;
+            if (mp < DLL_META_PAGES && process->dll_meta_pages[mp])
+            {
+                auto* slots = reinterpret_cast<ProcessDllOwnedPages*>(
+                    Memory::phys_to_ptr(process->dll_meta_pages[mp]));
+                for (uint32_t p = 0; p < slots[mi].page_count &&
+                                     p < MAX_DLL_IMAGE_PAGES; ++p)
+                {
+                    if (slots[mi].physical_pages[p])
+                        Memory::Physical::free_page(slots[mi].physical_pages[p]);
+                }
+                slots[mi] = {};
+            }
+        }
+        for (size_t mp = 0; mp < DLL_META_PAGES; ++mp)
+        {
+            if (process->dll_meta_pages[mp])
+            {
+                Memory::Physical::free_page(process->dll_meta_pages[mp]);
+                process->dll_meta_pages[mp] = 0;
+            }
+        }
+        for (size_t i = 0; i < Process::Win64::MAX_FILE_MAPPINGS; ++i)
+        {
+            for (uint32_t p = 0; p < process->file_mappings[i].page_count &&
+                                 p < Process::Win64::MAX_MAPPING_PAGES; ++p)
+            {
+                if (process->file_mappings[i].physical_pages[p])
+                    Memory::Physical::free_page(process->file_mappings[i].physical_pages[p]);
+            }
+            process->file_mappings[i] = {};
+        }
+        for (size_t i = 0; i < Process::Win64::MAX_MAP_VIEWS; ++i)
+            process->map_views[i] = {};
+        process->pe_stub_base = 0;
+        process->modules.clear();
+        process->registry.clear();
     }
 
     static ProcessControlBlock* find_process(uint64_t process_id)
@@ -3923,5 +4011,1373 @@ namespace Process
             !Memory::Virtual::copy_to_user(out_triple_va, out, sizeof(out)))
             return P18_EFAULT;
         return 0;
+    }
+
+    /* ======================================================================
+     * Phase 19: Module Manager, Dynamic DLL Loader, File Mapping,
+     *           Overlapped Validation, and Bounded Process-Local Registry
+     * ====================================================================== */
+#if !defined(HEARTOS_SCHEDULER_HOST_TEST)
+    namespace
+    {
+        constexpr uint64_t P19_DLL_WINDOW_BASE = 0x6000000000ULL;
+        constexpr uint64_t P19_DLL_WINDOW_STRIDE = 0x00100000ULL; /* 1 MiB slot per DLL */
+        constexpr uint64_t P19_MAP_WINDOW_BASE = 0x6200000000ULL;
+        constexpr uint64_t P19_MAP_WINDOW_STRIDE = 0x00100000ULL; /* 1 MiB slot per view */
+        constexpr size_t P19_DLL_MAX_FILE_BYTES = MAX_DLL_IMAGE_PAGES * 4096;
+
+        /* Transient single-page-at-a-time DLL scratch helpers (zero permanent .bss). */
+        struct TransientPages
+        {
+            uint64_t phys[MAX_DLL_IMAGE_PAGES];
+            const uint8_t* ptrs[MAX_DLL_IMAGE_PAGES];
+            size_t count = 0;
+            ~TransientPages() { release(); }
+            void release()
+            {
+                while (count > 0)
+                {
+                    --count;
+                    if (phys[count]) Memory::Physical::free_page(phys[count]);
+                    phys[count] = 0;
+                    ptrs[count] = nullptr;
+                }
+            }
+            bool ensure(size_t page_index)
+            {
+                if (page_index >= MAX_DLL_IMAGE_PAGES) return false;
+                while (count <= page_index)
+                {
+                    const uint64_t p = Memory::Physical::allocate_page();
+                    if (!p) return false;
+                    phys[count] = p;
+                    ptrs[count] = Memory::phys_to_ptr(p);
+                    ++count;
+                }
+                return true;
+            }
+        };
+
+        struct DllFileCtx
+        {
+            TransientPages* pages;
+            size_t max_bytes;
+            bool overflow;
+        };
+
+        bool p19_dll_write_chunk(size_t offset, const uint8_t* data,
+                                 size_t length, void* ctx)
+        {
+            auto* c = static_cast<DllFileCtx*>(ctx);
+            if (!c || !c->pages || (!data && length) || offset > c->max_bytes ||
+                length > c->max_bytes - offset)
+            {
+                if (c) c->overflow = true;
+                return false;
+            }
+            size_t cursor = offset;
+            size_t rem = length;
+            const uint8_t* src = data;
+            while (rem > 0)
+            {
+                const size_t pi = cursor / 4096;
+                const size_t po = cursor % 4096;
+                if (!c->pages->ensure(pi)) { c->overflow = true; return false; }
+                const size_t chunk = rem < (4096 - po) ? rem : (4096 - po);
+                uint8_t* dst = Memory::phys_to_ptr(c->pages->phys[pi]);
+                for (size_t i = 0; i < chunk; ++i) dst[po + i] = src[i];
+                src += chunk;
+                cursor += chunk;
+                rem -= chunk;
+            }
+            return true;
+        }
+
+        ProcessDllOwnedPages* p19_get_dll_owned(ProcessControlBlock* proc, int slot, bool create)
+        {
+            if (!proc || slot < 0 || static_cast<size_t>(slot) >= Win64::MAX_PROCESS_MODULES)
+                return nullptr;
+            const size_t mp = static_cast<size_t>(slot) / DLL_META_SLOTS_PER_PAGE;
+            const size_t mi = static_cast<size_t>(slot) % DLL_META_SLOTS_PER_PAGE;
+            if (!proc->dll_meta_pages[mp])
+            {
+                if (!create) return nullptr;
+                const uint64_t p = Memory::Physical::allocate_page();
+                if (!p) return nullptr;
+                proc->dll_meta_pages[mp] = p;
+            }
+            auto* slots = reinterpret_cast<ProcessDllOwnedPages*>(
+                Memory::phys_to_ptr(proc->dll_meta_pages[mp]));
+            return &slots[mi];
+        }
+
+        PE64::ImagePlan p19_dll_plan;
+
+        const char* p19_basename(const char* path)
+        {
+            if (!path) return "";
+            const char* last = path;
+            for (size_t i = 0; path[i] != '\0'; ++i)
+            {
+                if (path[i] == '/' || path[i] == '\\')
+                    last = path + i + 1;
+            }
+            return last;
+        }
+
+        void p19_copy_str(char* dst, size_t cap, const char* src)
+        {
+            if (!dst || cap == 0) return;
+            size_t i = 0;
+            if (src)
+            {
+                while (i + 1 < cap && src[i] != '\0')
+                {
+                    dst[i] = src[i];
+                    ++i;
+                }
+            }
+            dst[i] = '\0';
+        }
+
+        int64_t p19_resolve_export_recursive(ProcessControlBlock* proc,
+                                             const char* module_name,
+                                             const char* proc_name,
+                                             uint16_t ordinal, bool by_ordinal,
+                                             int depth)
+        {
+            if (!proc || depth >= static_cast<int>(Win64::MAX_FORWARD_DEPTH))
+                return -3;
+            const char* canonical = module_name;
+            const char* api_target = nullptr;
+            if (Win64::resolve_api_set_module(module_name, &api_target))
+                canonical = api_target;
+
+            /* 1) Check built-in synthetic compatibility modules. */
+            if (!by_ordinal && proc_name && proc->pe_stub_base)
+            {
+                uint64_t addr = 0;
+                if (WinAPI::resolve_export(canonical, proc_name, proc->pe_stub_base, &addr))
+                    return static_cast<int64_t>(addr);
+            }
+
+            /* 2) Check loaded PE DLLs in this process. */
+            const int midx = proc->modules.find_by_name(canonical);
+            if (midx < 0) return -3;
+            const Win64::ModuleEntry& mod = proc->modules.entries[midx];
+            if (!mod.export_rva || !mod.export_size) return -3;
+
+            /* Validate readability across the module export directory. */
+            uint32_t out_rva = 0;
+            bool is_fwd = false;
+            char fwd[128]{};
+            if (mod.size == 0 || mod.size > P19_DLL_MAX_FILE_BYTES ||
+                !Memory::Virtual::user_range_readable(mod.base, mod.size))
+                return -14;
+            /* Safely copy the mapped DLL image into transient physical pages
+               for bounded Export Directory parsing (never pins static .bss). */
+            auto read_u32_user = [](uint64_t va, uint32_t* out) -> bool {
+                return Memory::Virtual::copy_from_user(out, va, sizeof(*out));
+            };
+            auto read_u16_user = [](uint64_t va, uint16_t* out) -> bool {
+                return Memory::Virtual::copy_from_user(out, va, sizeof(*out));
+            };
+            if (mod.export_size < 40 || mod.export_rva >= mod.size ||
+                mod.export_size > mod.size - mod.export_rva)
+                return -3;
+            uint32_t ord_base = 0, num_funcs = 0, num_names = 0;
+            uint32_t addr_funcs = 0, addr_names = 0, addr_ords = 0;
+            const uint64_t exp_base = mod.base + mod.export_rva;
+            if (!read_u32_user(exp_base + 16, &ord_base) ||
+                !read_u32_user(exp_base + 20, &num_funcs) ||
+                !read_u32_user(exp_base + 24, &num_names) ||
+                !read_u32_user(exp_base + 28, &addr_funcs) ||
+                !read_u32_user(exp_base + 32, &addr_names) ||
+                !read_u32_user(exp_base + 36, &addr_ords) ||
+                num_funcs == 0 || num_funcs > 4096 || num_names > 4096 ||
+                addr_funcs >= mod.size ||
+                static_cast<uint64_t>(num_funcs) * 4 > mod.size - addr_funcs)
+                return -3;
+            uint32_t func_index = UINT32_MAX;
+            if (by_ordinal)
+            {
+                if (ordinal >= ord_base && ordinal - ord_base < num_funcs)
+                    func_index = static_cast<uint32_t>(ordinal - ord_base);
+            }
+            else if (proc_name && proc_name[0] && num_names > 0 &&
+                     addr_names < mod.size && addr_ords < mod.size &&
+                     static_cast<uint64_t>(num_names) * 4 <= mod.size - addr_names &&
+                     static_cast<uint64_t>(num_names) * 2 <= mod.size - addr_ords)
+            {
+                for (uint32_t i = 0; i < num_names; ++i)
+                {
+                    uint32_t nrva = 0;
+                    if (!read_u32_user(mod.base + addr_names + i * 4, &nrva) || nrva >= mod.size)
+                        return -3;
+                    bool match = true;
+                    for (size_t j = 0; j < 128; ++j)
+                    {
+                        if (nrva + j >= mod.size) { match = false; break; }
+                        char ch = 0;
+                        if (!Memory::Virtual::copy_from_user(&ch, mod.base + nrva + j, 1))
+                            return -14;
+                        if (ch != proc_name[j]) { match = false; break; }
+                        if (ch == '\0') break;
+                    }
+                    if (match)
+                    {
+                        uint16_t oi = 0;
+                        if (!read_u16_user(mod.base + addr_ords + i * 2, &oi) || oi >= num_funcs)
+                            return -3;
+                        func_index = oi;
+                        break;
+                    }
+                }
+            }
+            if (func_index == UINT32_MAX ||
+                !read_u32_user(mod.base + addr_funcs + func_index * 4, &out_rva) ||
+                out_rva == 0 || out_rva >= mod.size)
+                return -3;
+            if (out_rva >= mod.export_rva && out_rva < mod.export_rva + mod.export_size)
+            {
+                is_fwd = true;
+                size_t k = 0;
+                for (; k + 1 < sizeof(fwd) && out_rva + k < mod.export_rva + mod.export_size; ++k)
+                {
+                    char c = 0;
+                    if (!Memory::Virtual::copy_from_user(&c, mod.base + out_rva + k, 1))
+                        return -14;
+                    fwd[k] = c;
+                    if (c == '\0') break;
+                }
+                fwd[k] = '\0';
+            }
+            if (is_fwd)
+            {
+                char fmod[Win64::MAX_MODULE_NAME_LEN]{};
+                char fsym[64]{};
+                uint16_t ford = 0;
+                bool fis_ord = false;
+                if (!Win64::parse_forwarder_string(fwd, fmod, sizeof(fmod),
+                                                   fsym, sizeof(fsym), &ford, &fis_ord))
+                    return -3;
+                return p19_resolve_export_recursive(proc, fmod, fsym, ford, fis_ord, depth + 1);
+            }
+            if (out_rva >= mod.size) return -14;
+            return static_cast<int64_t>(mod.base + out_rva);
+        }
+    }
+#endif
+
+    void register_main_module(uint64_t process_id, const char* path,
+                              uint64_t image_base, uint32_t image_size,
+                              uint64_t entry_va, uint32_t export_rva,
+                              uint32_t export_size, uint64_t stub_base)
+    {
+#if !defined(HEARTOS_SCHEDULER_HOST_TEST)
+        const uint64_t flags = save_and_disable_interrupts();
+        ProcessControlBlock* const process = find_process(process_id);
+        if (process && process->state != State::Exited)
+        {
+            process->pe_stub_base = stub_base;
+            process->modules.clear();
+            process->registry.clear();
+            process->modules.add(p19_basename(path), image_base, image_size,
+                                 entry_va, export_rva, export_size, false);
+        }
+        restore_interrupts(flags);
+#else
+        (void)process_id; (void)path; (void)image_base; (void)image_size;
+        (void)entry_va; (void)export_rva; (void)export_size; (void)stub_base;
+#endif
+    }
+
+    int32_t load_library_for_current(const char* path, uint32_t flags,
+                                     uint64_t out_init_info_va)
+    {
+#if defined(HEARTOS_SCHEDULER_HOST_TEST)
+        (void)path; (void)flags; (void)out_init_info_va;
+        return EINVAL_VALUE;
+#else
+        if (!path || !path[0] || !out_init_info_va ||
+            flags != Win64::LOAD_LIBRARY_SUPPORTED_FLAGS)
+            return EINVAL_VALUE;
+        if (!Memory::Virtual::user_range_writable(out_init_info_va,
+                                                  sizeof(Win64::DllInitInfo64)))
+            return P18_EFAULT;
+
+        const uint64_t irq = save_and_disable_interrupts();
+        ProcessControlBlock* const proc = find_process(Scheduler::current_process_id());
+        if (!proc || proc->state == State::Exited)
+        {
+            restore_interrupts(irq);
+            return ESRCH_VALUE;
+        }
+        const uint64_t stub_base = proc->pe_stub_base;
+        const uint64_t as_root = proc->address_space_root;
+        const char* base_name = p19_basename(path);
+
+        /* Built-in synthetic module lookup (no disk file needed). */
+        WinAPI::BuiltinModule builtin{};
+        bool is_builtin = false;
+        if (Win64::str_eq_ci(base_name, "KERNEL32.dll")) { builtin = WinAPI::BuiltinModule::Kernel32; is_builtin = true; }
+        else if (Win64::str_eq_ci(base_name, "KERNELBASE.dll")) { builtin = WinAPI::BuiltinModule::Kernelbase; is_builtin = true; }
+        else if (Win64::str_eq_ci(base_name, "MSVCRT.dll")) { builtin = WinAPI::BuiltinModule::Msvcrt; is_builtin = true; }
+        else if (Win64::str_eq_ci(base_name, "UCRTBASE.dll")) { builtin = WinAPI::BuiltinModule::Ucrtbase; is_builtin = true; }
+        if (is_builtin)
+        {
+            Win64::DllInitInfo64 info{};
+            info.hmodule = WinAPI::builtin_module_handle(proc->id, builtin);
+            restore_interrupts(irq);
+            return Memory::Virtual::copy_to_user(out_init_info_va, &info, sizeof(info))
+                ? 0 : P18_EFAULT;
+        }
+
+        /* Already loaded in this process? Increment refcount and reuse. */
+        const int existing = proc->modules.find_by_name(base_name);
+        if (existing >= 0)
+        {
+            auto& entry = proc->modules.entries[existing];
+            if (entry.ref_count < UINT32_MAX) entry.ref_count++;
+            Win64::DllInitInfo64 info{};
+            info.hmodule = entry.base;
+            restore_interrupts(irq);
+            return Memory::Virtual::copy_to_user(out_init_info_va, &info, sizeof(info))
+                ? 0 : P18_EFAULT;
+        }
+        restore_interrupts(irq);
+
+        /* Normalize path: prepend '/' if relative. */
+        char abs_path[VFS::MAX_PATH_LENGTH + 2]{};
+        if (path[0] == '/')
+            p19_copy_str(abs_path, sizeof(abs_path), path);
+        else
+        {
+            abs_path[0] = '/';
+            p19_copy_str(abs_path + 1, sizeof(abs_path) - 1, path);
+        }
+
+        TransientPages file_pages;
+        DllFileCtx fctx{&file_pages, P19_DLL_MAX_FILE_BYTES, false};
+        size_t fsize = 0;
+        if (VFS::load_file_stream(abs_path, P19_DLL_MAX_FILE_BYTES,
+                                  p19_dll_write_chunk, &fctx, &fsize) !=
+                VFS::FileLoadResult::Loaded ||
+            fsize == 0 || fctx.overflow)
+            return ENOENT_VALUE;
+
+        const PE64::FileView fview = PE64::make_paged_file_view(
+            file_pages.ptrs, file_pages.count, 4096, fsize);
+        PE64::Error perr = PE64::Error::None;
+        if (!PE64::inspect(fview, &p19_dll_plan, &perr, true, true) ||
+            !p19_dll_plan.is_dll || p19_dll_plan.image_size == 0 ||
+            p19_dll_plan.image_size > P19_DLL_MAX_FILE_BYTES)
+            return EINVAL_VALUE;
+
+        const uint32_t page_count = p19_dll_plan.image_size / 4096u;
+        if (page_count == 0 || page_count > MAX_DLL_IMAGE_PAGES)
+            return ENOMEM_VALUE;
+
+        /* Allocate module slot and deterministic process-local VA window. */
+        const uint64_t irq2 = save_and_disable_interrupts();
+        ProcessControlBlock* const p2 = find_process(Scheduler::current_process_id());
+        if (!p2 || p2->state == State::Exited || p2->address_space_root != as_root)
+        {
+            restore_interrupts(irq2);
+            return ESRCH_VALUE;
+        }
+        int slot = -1;
+        for (size_t i = 1; i < Win64::MAX_PROCESS_MODULES; ++i)
+        {
+            if (!p2->modules.entries[i].used) { slot = static_cast<int>(i); break; }
+        }
+        if (slot < 0)
+        {
+            restore_interrupts(irq2);
+            return ENOMEM_VALUE;
+        }
+        ProcessDllOwnedPages* const owned = p19_get_dll_owned(p2, slot, true);
+        if (!owned)
+        {
+            restore_interrupts(irq2);
+            return ENOMEM_VALUE;
+        }
+        *owned = {};
+        const uint64_t load_base = P19_DLL_WINDOW_BASE +
+            static_cast<uint64_t>(slot) * P19_DLL_WINDOW_STRIDE;
+
+        /* Map pages into process address space preserving strict W^X. */
+        Memory::Virtual::AddressSpace space{};
+        space.root_physical_address = as_root;
+        bool map_ok = true;
+        for (uint32_t pi = 0; pi < page_count; ++pi)
+        {
+            const uint32_t rva = pi * 4096u;
+            Memory::Virtual::UserPagePermissions perms = 0;
+            if (!PE64::page_permissions(&p19_dll_plan, rva, &perms))
+            { map_ok = false; break; }
+            const uint64_t phys = Memory::Physical::allocate_page();
+            if (!phys) { map_ok = false; break; }
+            const uint64_t va = load_base + rva;
+            if (!Memory::Virtual::map_user_page(&space, va, phys, perms))
+            {
+                Memory::Physical::free_page(phys);
+                map_ok = false;
+                break;
+            }
+            owned->physical_pages[owned->page_count++] = phys;
+        }
+        auto rollback_dll = [&]() {
+            for (uint32_t pi = 0; pi < owned->page_count; ++pi)
+            {
+                Memory::Virtual::unmap_user_page(&space, load_base + pi * 4096ULL);
+                Memory::Physical::free_page(owned->physical_pages[pi]);
+            }
+            *owned = {};
+        };
+        auto copy_into_dll = [&](uint32_t rva, const void* src, size_t len) -> bool {
+            if (rva > p19_dll_plan.image_size || len > p19_dll_plan.image_size - rva)
+                return false;
+            const uint8_t* bytes = static_cast<const uint8_t*>(src);
+            size_t rem = len;
+            uint32_t cur = rva;
+            while (rem > 0)
+            {
+                const uint32_t pi = cur / 4096u;
+                const size_t po = cur % 4096u;
+                const size_t chunk = rem < (4096 - po) ? rem : (4096 - po);
+                uint8_t* dst = Memory::phys_to_ptr(owned->physical_pages[pi]);
+                for (size_t b = 0; b < chunk; ++b) dst[po + b] = bytes[b];
+                bytes += chunk;
+                cur += static_cast<uint32_t>(chunk);
+                rem -= chunk;
+            }
+            return true;
+        };
+        auto copy_view_into_dll = [&](uint32_t rva, size_t src_off, size_t len) -> bool {
+            if (rva > p19_dll_plan.image_size || len > p19_dll_plan.image_size - rva)
+                return false;
+            size_t rem = len;
+            uint32_t cur = rva;
+            size_t off = src_off;
+            while (rem > 0)
+            {
+                const uint32_t pi = cur / 4096u;
+                const size_t po = cur % 4096u;
+                const size_t chunk = rem < (4096 - po) ? rem : (4096 - po);
+                uint8_t* dst = Memory::phys_to_ptr(owned->physical_pages[pi]);
+                if (!PE64::copy_from_file_view(fview, off, dst + po, chunk))
+                    return false;
+                off += chunk;
+                cur += static_cast<uint32_t>(chunk);
+                rem -= chunk;
+            }
+            return true;
+        };
+        auto read_from_dll = [&](uint32_t rva, void* out, size_t len) -> bool {
+            if (rva > p19_dll_plan.image_size || len > p19_dll_plan.image_size - rva)
+                return false;
+            uint8_t* bytes = static_cast<uint8_t*>(out);
+            size_t rem = len;
+            uint32_t cur = rva;
+            while (rem > 0)
+            {
+                const uint32_t pi = cur / 4096u;
+                const size_t po = cur % 4096u;
+                const size_t chunk = rem < (4096 - po) ? rem : (4096 - po);
+                const uint8_t* src = Memory::phys_to_ptr(owned->physical_pages[pi]);
+                for (size_t b = 0; b < chunk; ++b) bytes[b] = src[po + b];
+                bytes += chunk;
+                cur += static_cast<uint32_t>(chunk);
+                rem -= chunk;
+            }
+            return true;
+        };
+        if (!map_ok || !copy_view_into_dll(0, 0, p19_dll_plan.headers_size))
+        {
+            rollback_dll();
+            restore_interrupts(irq2);
+            return ENOMEM_VALUE;
+        }
+        for (size_t si = 0; si < p19_dll_plan.section_count; ++si)
+        {
+            const auto& sec = p19_dll_plan.sections[si];
+            if (sec.raw_size && !copy_view_into_dll(sec.virtual_address, sec.raw_offset, sec.raw_size))
+            {
+                rollback_dll();
+                restore_interrupts(irq2);
+                return EINVAL_VALUE;
+            }
+        }
+        file_pages.release();
+
+        if (load_base != p19_dll_plan.preferred_base)
+        {
+            if (p19_dll_plan.relocation_size == 0 || p19_dll_plan.relocation_count == 0)
+            {
+                rollback_dll();
+                restore_interrupts(irq2);
+                return EINVAL_VALUE;
+            }
+            for (size_t ri = 0; ri < p19_dll_plan.relocation_count; ++ri)
+            {
+                const auto& rel = p19_dll_plan.relocations[ri];
+                uint64_t val = 0, adj = 0;
+                if (rel.type != 10 || !read_from_dll(rel.target_rva, &val, 8) ||
+                    !PE64::relocate_value(val, p19_dll_plan.preferred_base, load_base, &adj) ||
+                    !copy_into_dll(rel.target_rva, &adj, 8))
+                {
+                    rollback_dll();
+                    restore_interrupts(irq2);
+                    return EINVAL_VALUE;
+                }
+            }
+        }
+
+        /* Bind imports against built-in compatibility stubs and loaded modules. */
+        for (size_t i = 0; i < p19_dll_plan.import_count; ++i)
+        {
+            const PE64::Import& imp = p19_dll_plan.imports[i];
+            if (imp.module_index >= p19_dll_plan.import_module_count)
+            {
+                rollback_dll();
+                restore_interrupts(irq2);
+                return EINVAL_VALUE;
+            }
+            const PE64::ImportModule& mod = p19_dll_plan.import_modules[imp.module_index];
+            uint64_t resolved = 0;
+            if (!WinAPI::resolve_import(mod, imp, stub_base, &resolved))
+            {
+                const int64_t r = p19_resolve_export_recursive(
+                    p2, mod.name, imp.name, imp.ordinal, imp.by_ordinal, 0);
+                if (r <= 0)
+                {
+                    rollback_dll();
+                    restore_interrupts(irq2);
+                    return ENOENT_VALUE;
+                }
+                resolved = static_cast<uint64_t>(r);
+            }
+            if (!copy_into_dll(static_cast<uint32_t>(imp.iat_rva), &resolved, 8))
+            {
+                rollback_dll();
+                restore_interrupts(irq2);
+                return EINVAL_VALUE;
+            }
+        }
+
+        Win64::ModuleEntry& me = p2->modules.entries[slot];
+        me = {};
+        me.used = true;
+        me.is_dll = true;
+        p19_copy_str(me.name, sizeof(me.name), base_name);
+        me.base = load_base;
+        me.size = p19_dll_plan.image_size;
+        me.entry_va = (p19_dll_plan.entry > p19_dll_plan.preferred_base)
+            ? (load_base + (p19_dll_plan.entry - p19_dll_plan.preferred_base))
+            : 0;
+        me.export_rva = p19_dll_plan.export_rva;
+        me.export_size = p19_dll_plan.export_size;
+        me.ref_count = 1;
+
+        Win64::DllInitInfo64 info{};
+        info.hmodule = load_base;
+        info.entry_va = me.entry_va;
+        for (size_t ci = 0; ci < p19_dll_plan.static_tls.callback_count &&
+                            ci < Win64::MAX_MODULE_TLS_CBS; ++ci)
+        {
+            const uint64_t cb_va = load_base + p19_dll_plan.static_tls.callback_rvas[ci];
+            me.tls_cbs[me.tls_cb_count++] = cb_va;
+            info.tls_cbs[info.tls_cb_count++] = cb_va;
+        }
+        restore_interrupts(irq2);
+        return Memory::Virtual::copy_to_user(out_init_info_va, &info, sizeof(info))
+            ? 0 : P18_EFAULT;
+#endif
+    }
+
+    int32_t free_library_for_current(uint64_t hmodule, uint64_t out_detach_va,
+                                     uint32_t phase)
+    {
+#if defined(HEARTOS_SCHEDULER_HOST_TEST)
+        (void)hmodule; (void)out_detach_va; (void)phase;
+        return EINVAL_VALUE;
+#else
+        const uint64_t irq = save_and_disable_interrupts();
+        ProcessControlBlock* const proc = find_process(Scheduler::current_process_id());
+        if (!proc || proc->state == State::Exited)
+        {
+            restore_interrupts(irq);
+            return ESRCH_VALUE;
+        }
+        WinAPI::BuiltinModule bm{};
+        if (WinAPI::builtin_module_from_handle(proc->id, hmodule, &bm))
+        {
+            restore_interrupts(irq);
+            if (phase == 1 && out_detach_va)
+            {
+                const uint64_t zero = 0;
+                return Memory::Virtual::copy_to_user(out_detach_va, &zero, sizeof(zero))
+                    ? 0 : P18_EFAULT;
+            }
+            return 0;
+        }
+        const int idx = proc->modules.find_by_base(hmodule);
+        if (idx <= 0 || !proc->modules.entries[idx].is_dll)
+        {
+            restore_interrupts(irq);
+            return EBADF_VALUE;
+        }
+        auto& me = proc->modules.entries[idx];
+        if (phase == 1)
+        {
+            const uint64_t detach_va = (!me.pinned && me.ref_count == 1) ? me.entry_va : 0;
+            restore_interrupts(irq);
+            return out_detach_va
+                ? (Memory::Virtual::copy_to_user(out_detach_va, &detach_va, sizeof(detach_va))
+                    ? 0 : P18_EFAULT)
+                : 0;
+        }
+        if (me.pinned)
+        {
+            restore_interrupts(irq);
+            return 0;
+        }
+        if (me.ref_count > 1)
+        {
+            me.ref_count--;
+            restore_interrupts(irq);
+            return 0;
+        }
+        Memory::Virtual::AddressSpace space{};
+        space.root_physical_address = proc->address_space_root;
+        ProcessDllOwnedPages* const owned = p19_get_dll_owned(proc, idx, false);
+        if (owned)
+        {
+            const uint64_t base_va = P19_DLL_WINDOW_BASE +
+                static_cast<uint64_t>(idx) * P19_DLL_WINDOW_STRIDE;
+            for (uint32_t pi = 0; pi < owned->page_count && pi < MAX_DLL_IMAGE_PAGES; ++pi)
+            {
+                Memory::Virtual::unmap_user_page(&space, base_va + pi * 4096ULL);
+                Memory::Physical::free_page(owned->physical_pages[pi]);
+            }
+            *owned = {};
+        }
+        proc->modules.remove(idx);
+        restore_interrupts(irq);
+        return 0;
+#endif
+    }
+
+    int32_t get_module_handle_ex_for_current(uint32_t flags,
+                                             uint64_t name_or_addr,
+                                             uint64_t out_hmodule_va,
+                                             bool is_wide)
+    {
+#if defined(HEARTOS_SCHEDULER_HOST_TEST)
+        (void)flags; (void)name_or_addr; (void)out_hmodule_va; (void)is_wide;
+        return EINVAL_VALUE;
+#else
+        if (!out_hmodule_va ||
+            !Memory::Virtual::user_range_writable(out_hmodule_va, sizeof(uint64_t)))
+            return P18_EFAULT;
+        const uint32_t allowed = Win64::GET_MODULE_HANDLE_EX_FLAG_PIN |
+                                 Win64::GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT |
+                                 Win64::GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS;
+        if ((flags & ~allowed) != 0)
+            return EINVAL_VALUE;
+
+        char name[Win64::MAX_MODULE_NAME_LEN]{};
+        const bool from_addr = (flags & Win64::GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS) != 0;
+        if (!from_addr && name_or_addr != 0)
+        {
+            if (is_wide)
+            {
+                for (size_t i = 0; i + 1 < sizeof(name); ++i)
+                {
+                    uint16_t ch = 0;
+                    if (!Memory::Virtual::copy_from_user(&ch, name_or_addr + i * 2, 2))
+                        return P18_EFAULT;
+                    if (ch == 0) break;
+                    if (ch > 0x7F) return EINVAL_VALUE;
+                    name[i] = static_cast<char>(ch);
+                }
+            }
+            else
+            {
+                for (size_t i = 0; i + 1 < sizeof(name); ++i)
+                {
+                    char ch = 0;
+                    if (!Memory::Virtual::copy_from_user(&ch, name_or_addr + i, 1))
+                        return P18_EFAULT;
+                    if (ch == 0) break;
+                    name[i] = ch;
+                }
+            }
+        }
+
+        const uint64_t irq = save_and_disable_interrupts();
+        ProcessControlBlock* const proc = find_process(Scheduler::current_process_id());
+        if (!proc || proc->state == State::Exited)
+        {
+            restore_interrupts(irq);
+            return ESRCH_VALUE;
+        }
+        uint64_t result = 0;
+        if (from_addr)
+        {
+            const int idx = proc->modules.find_by_address(name_or_addr);
+            if (idx >= 0)
+            {
+                result = proc->modules.entries[idx].base;
+                if (flags & Win64::GET_MODULE_HANDLE_EX_FLAG_PIN)
+                    proc->modules.entries[idx].pinned = true;
+                else if (!(flags & Win64::GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT) &&
+                         proc->modules.entries[idx].is_dll)
+                    proc->modules.entries[idx].ref_count++;
+            }
+        }
+        else if (name_or_addr == 0)
+        {
+            result = proc->pe_image_base;
+        }
+        else
+        {
+            const char* bname = p19_basename(name);
+            if (Win64::str_eq_ci(bname, "KERNEL32.dll")) result = WinAPI::builtin_module_handle(proc->id, WinAPI::BuiltinModule::Kernel32);
+            else if (Win64::str_eq_ci(bname, "KERNELBASE.dll")) result = WinAPI::builtin_module_handle(proc->id, WinAPI::BuiltinModule::Kernelbase);
+            else if (Win64::str_eq_ci(bname, "MSVCRT.dll")) result = WinAPI::builtin_module_handle(proc->id, WinAPI::BuiltinModule::Msvcrt);
+            else if (Win64::str_eq_ci(bname, "UCRTBASE.dll")) result = WinAPI::builtin_module_handle(proc->id, WinAPI::BuiltinModule::Ucrtbase);
+            else
+            {
+                const int idx = proc->modules.find_by_name(bname);
+                if (idx >= 0)
+                {
+                    result = proc->modules.entries[idx].base;
+                    if (flags & Win64::GET_MODULE_HANDLE_EX_FLAG_PIN)
+                        proc->modules.entries[idx].pinned = true;
+                    else if (!(flags & Win64::GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT) &&
+                             proc->modules.entries[idx].is_dll)
+                        proc->modules.entries[idx].ref_count++;
+                }
+            }
+        }
+        restore_interrupts(irq);
+        if (!result) return ENOENT_VALUE;
+        return Memory::Virtual::copy_to_user(out_hmodule_va, &result, sizeof(result))
+            ? 0 : P18_EFAULT;
+#endif
+    }
+
+    int32_t disable_thread_library_calls_for_current(uint64_t hmodule)
+    {
+#if defined(HEARTOS_SCHEDULER_HOST_TEST)
+        (void)hmodule;
+        return EINVAL_VALUE;
+#else
+        const uint64_t irq = save_and_disable_interrupts();
+        ProcessControlBlock* const proc = find_process(Scheduler::current_process_id());
+        if (!proc || proc->state == State::Exited)
+        {
+            restore_interrupts(irq);
+            return ESRCH_VALUE;
+        }
+        const int idx = proc->modules.find_by_base(hmodule);
+        if (idx < 0 || !proc->modules.entries[idx].is_dll)
+        {
+            restore_interrupts(irq);
+            return EBADF_VALUE;
+        }
+        proc->modules.entries[idx].disable_thread_calls = true;
+        restore_interrupts(irq);
+        return 0;
+#endif
+    }
+
+    int64_t get_proc_address_ex_for_current(uint64_t hmodule,
+                                            uint64_t name_or_ordinal)
+    {
+#if defined(HEARTOS_SCHEDULER_HOST_TEST)
+        (void)hmodule; (void)name_or_ordinal;
+        return EINVAL_VALUE;
+#else
+        if (!hmodule || !name_or_ordinal) return EINVAL_VALUE;
+        const bool by_ordinal = (name_or_ordinal <= 0xFFFFULL);
+        uint16_t ord = by_ordinal ? static_cast<uint16_t>(name_or_ordinal) : 0;
+        char sym[64]{};
+        if (!by_ordinal)
+        {
+            for (size_t i = 0; i + 1 < sizeof(sym); ++i)
+            {
+                char ch = 0;
+                if (!Memory::Virtual::copy_from_user(&ch, name_or_ordinal + i, 1))
+                    return P18_EFAULT;
+                if (ch == 0) break;
+                sym[i] = ch;
+            }
+            if (!sym[0]) return EINVAL_VALUE;
+        }
+
+        const uint64_t irq = save_and_disable_interrupts();
+        ProcessControlBlock* const proc = find_process(Scheduler::current_process_id());
+        if (!proc || proc->state == State::Exited)
+        {
+            restore_interrupts(irq);
+            return ESRCH_VALUE;
+        }
+        WinAPI::BuiltinModule bm{};
+        char mod_name[Win64::MAX_MODULE_NAME_LEN]{};
+        if (WinAPI::builtin_module_from_handle(proc->id, hmodule, &bm))
+        {
+            if (by_ordinal || !WinAPI::builtin_module_name(bm, mod_name, sizeof(mod_name)))
+            {
+                restore_interrupts(irq);
+                return ESRCH_VALUE;
+            }
+            uint64_t addr = 0;
+            const bool ok = WinAPI::resolve_export(mod_name, sym, proc->pe_stub_base, &addr);
+            restore_interrupts(irq);
+            return ok ? static_cast<int64_t>(addr) : ESRCH_VALUE;
+        }
+        const int idx = proc->modules.find_by_base(hmodule);
+        if (idx < 0)
+        {
+            restore_interrupts(irq);
+            return EBADF_VALUE;
+        }
+        p19_copy_str(mod_name, sizeof(mod_name), proc->modules.entries[idx].name);
+        const int64_t res = p19_resolve_export_recursive(proc, mod_name, sym, ord, by_ordinal, 0);
+        restore_interrupts(irq);
+        return res;
+#endif
+    }
+
+    int64_t create_file_mapping_for_current(uint64_t hfile, uint32_t protect,
+                                            uint64_t max_size,
+                                            const char* name)
+    {
+#if defined(HEARTOS_SCHEDULER_HOST_TEST)
+        (void)hfile; (void)protect; (void)max_size; (void)name;
+        return EINVAL_VALUE;
+#else
+        /* Reject execute/COW/unknown protection flags strictly (W^X). */
+        if (protect != Win64::MAP_PAGE_READONLY && protect != Win64::MAP_PAGE_READWRITE)
+            return EINVAL_VALUE;
+        const bool is_anon = (hfile == UINT64_MAX || hfile == 0);
+        if (is_anon && max_size == 0)
+            return EINVAL_VALUE;
+        if (max_size > Win64::MAX_MAPPING_BYTES)
+            return EINVAL_VALUE;
+
+        const uint64_t irq = save_and_disable_interrupts();
+        ProcessControlBlock* const proc = find_process(Scheduler::current_process_id());
+        if (!proc || proc->state == State::Exited)
+        {
+            restore_interrupts(irq);
+            return ESRCH_VALUE;
+        }
+        int slot = -1;
+        for (size_t i = 0; i < Win64::MAX_FILE_MAPPINGS; ++i)
+        {
+            if (name && name[0] && proc->file_mappings[i].used &&
+                Win64::str_eq_ci(proc->file_mappings[i].name, name))
+            {
+                proc->file_mappings[i].ref_count++;
+                restore_interrupts(irq);
+                return static_cast<int64_t>(Win64::FIRST_MAPPING_HANDLE + i);
+            }
+            if (slot < 0 && !proc->file_mappings[i].used) slot = static_cast<int>(i);
+        }
+        if (slot < 0)
+        {
+            restore_interrupts(irq);
+            return ENOMEM_VALUE;
+        }
+
+        uint64_t size = max_size;
+        uint32_t fd = 0;
+        if (!is_anon)
+        {
+            if (hfile > UINT32_MAX)
+            {
+                restore_interrupts(irq);
+                return EBADF_VALUE;
+            }
+            fd = static_cast<uint32_t>(hfile);
+            if (fd < Process::FIRST_FILE_DESCRIPTOR ||
+                fd - Process::FIRST_FILE_DESCRIPTOR >= MAX_PROCESS_FILE_DESCRIPTORS ||
+                !proc->file_descriptors[fd - Process::FIRST_FILE_DESCRIPTOR].used)
+            {
+                restore_interrupts(irq);
+                return EBADF_VALUE;
+            }
+            if (size == 0)
+            {
+                const int64_t fsz = get_file_size(fd);
+                if (fsz <= 0 || static_cast<uint64_t>(fsz) > Win64::MAX_MAPPING_BYTES)
+                {
+                    restore_interrupts(irq);
+                    return EINVAL_VALUE;
+                }
+                size = static_cast<uint64_t>(fsz);
+            }
+        }
+        const uint32_t pages = static_cast<uint32_t>((size + 4095ULL) / 4096ULL);
+        if (pages == 0 || pages > Win64::MAX_MAPPING_PAGES)
+        {
+            restore_interrupts(irq);
+            return EINVAL_VALUE;
+        }
+
+        ProcessFileMapping& fm = proc->file_mappings[slot];
+        fm = {};
+        fm.used = true;
+        fm.writable = (protect == Win64::MAP_PAGE_READWRITE);
+        fm.file_backed = !is_anon;
+        fm.file_descriptor = fd;
+        fm.ref_count = 1;
+        fm.byte_size = size;
+        if (name && name[0]) p19_copy_str(fm.name, sizeof(fm.name), name);
+        for (uint32_t p = 0; p < pages; ++p)
+        {
+            const uint64_t phys = Memory::Physical::allocate_page();
+            if (!phys)
+            {
+                for (uint32_t q = 0; q < p; ++q)
+                    Memory::Physical::free_page(fm.physical_pages[q]);
+                fm = {};
+                restore_interrupts(irq);
+                return ENOMEM_VALUE;
+            }
+            fm.physical_pages[p] = phys;
+            fm.page_count++;
+        }
+        if (fm.file_backed)
+        {
+            /* Copy initial file contents into allocated pages (bounded). */
+            (void)seek_file_from(fd, 0, VFS::SeekOrigin::Begin);
+            uint64_t rem = size;
+            for (uint32_t p = 0; p < pages && rem > 0; ++p)
+            {
+                const size_t chunk = rem > 4096 ? 4096 : static_cast<size_t>(rem);
+                uint8_t* ptr = Memory::phys_to_ptr(fm.physical_pages[p]);
+                (void)read_file(fd, ptr, chunk);
+                rem -= chunk;
+            }
+        }
+        restore_interrupts(irq);
+        return static_cast<int64_t>(Win64::FIRST_MAPPING_HANDLE + slot);
+#endif
+    }
+
+    int64_t open_file_mapping_for_current(uint32_t access, const char* name)
+    {
+#if defined(HEARTOS_SCHEDULER_HOST_TEST)
+        (void)access; (void)name;
+        return EINVAL_VALUE;
+#else
+        if (!name || !name[0]) return EINVAL_VALUE;
+        if (access != Win64::FILE_MAP_READ && access != Win64::FILE_MAP_WRITE &&
+            access != Win64::FILE_MAP_ALL_ACCESS)
+            return EINVAL_VALUE;
+        const uint64_t irq = save_and_disable_interrupts();
+        ProcessControlBlock* const proc = find_process(Scheduler::current_process_id());
+        if (!proc || proc->state == State::Exited)
+        {
+            restore_interrupts(irq);
+            return ESRCH_VALUE;
+        }
+        for (size_t i = 0; i < Win64::MAX_FILE_MAPPINGS; ++i)
+        {
+            if (proc->file_mappings[i].used &&
+                Win64::str_eq_ci(proc->file_mappings[i].name, name))
+            {
+                if ((access == Win64::FILE_MAP_WRITE || access == Win64::FILE_MAP_ALL_ACCESS) &&
+                    !proc->file_mappings[i].writable)
+                {
+                    restore_interrupts(irq);
+                    return -13; /* EACCES */
+                }
+                proc->file_mappings[i].ref_count++;
+                restore_interrupts(irq);
+                return static_cast<int64_t>(Win64::FIRST_MAPPING_HANDLE + i);
+            }
+        }
+        restore_interrupts(irq);
+        return ENOENT_VALUE;
+#endif
+    }
+
+    int64_t map_view_of_file_for_current(uint64_t hmap, uint32_t access,
+                                        uint64_t offset, uint64_t bytes)
+    {
+#if defined(HEARTOS_SCHEDULER_HOST_TEST)
+        (void)hmap; (void)access; (void)offset; (void)bytes;
+        return EINVAL_VALUE;
+#else
+        if ((offset & 0xFFFULL) != 0) return EINVAL_VALUE;
+        if (access != Win64::FILE_MAP_READ && access != Win64::FILE_MAP_WRITE &&
+            access != Win64::FILE_MAP_ALL_ACCESS)
+            return EINVAL_VALUE;
+        const uint64_t irq = save_and_disable_interrupts();
+        ProcessControlBlock* const proc = find_process(Scheduler::current_process_id());
+        if (!proc || proc->state == State::Exited)
+        {
+            restore_interrupts(irq);
+            return ESRCH_VALUE;
+        }
+        if (hmap < Win64::FIRST_MAPPING_HANDLE ||
+            hmap >= Win64::FIRST_MAPPING_HANDLE + Win64::MAX_FILE_MAPPINGS)
+        {
+            restore_interrupts(irq);
+            return EBADF_VALUE;
+        }
+        const uint32_t midx = static_cast<uint32_t>(hmap - Win64::FIRST_MAPPING_HANDLE);
+        ProcessFileMapping& fm = proc->file_mappings[midx];
+        if (!fm.used || offset >= fm.byte_size)
+        {
+            restore_interrupts(irq);
+            return EINVAL_VALUE;
+        }
+        const bool want_write = (access == Win64::FILE_MAP_WRITE ||
+                                 access == Win64::FILE_MAP_ALL_ACCESS);
+        if (want_write && !fm.writable)
+        {
+            restore_interrupts(irq);
+            return -13; /* EACCES */
+        }
+        const uint64_t max_rem = fm.byte_size - offset;
+        const uint64_t map_len = (bytes == 0) ? max_rem : bytes;
+        if (map_len == 0 || map_len > max_rem)
+        {
+            restore_interrupts(irq);
+            return EINVAL_VALUE;
+        }
+        const uint32_t first_page = static_cast<uint32_t>(offset / 4096ULL);
+        const uint32_t pages = static_cast<uint32_t>((map_len + 4095ULL) / 4096ULL);
+        if (first_page + pages > fm.page_count)
+        {
+            restore_interrupts(irq);
+            return EINVAL_VALUE;
+        }
+        int vslot = -1;
+        for (size_t i = 0; i < Win64::MAX_MAP_VIEWS; ++i)
+        {
+            if (!proc->map_views[i].used) { vslot = static_cast<int>(i); break; }
+        }
+        if (vslot < 0)
+        {
+            restore_interrupts(irq);
+            return ENOMEM_VALUE;
+        }
+        const uint64_t base_va = P19_MAP_WINDOW_BASE +
+            static_cast<uint64_t>(vslot) * P19_MAP_WINDOW_STRIDE;
+        Memory::Virtual::AddressSpace space{};
+        space.root_physical_address = proc->address_space_root;
+        const Memory::Virtual::UserPagePermissions perms = want_write
+            ? Memory::Virtual::USER_PAGE_READ_WRITE
+            : Memory::Virtual::USER_PAGE_READ;
+        for (uint32_t p = 0; p < pages; ++p)
+        {
+            if (!Memory::Virtual::map_user_page(
+                    &space, base_va + static_cast<uint64_t>(p) * 4096ULL,
+                    fm.physical_pages[first_page + p], perms))
+            {
+                for (uint32_t q = 0; q < p; ++q)
+                    Memory::Virtual::unmap_user_page(
+                        &space, base_va + static_cast<uint64_t>(q) * 4096ULL);
+                restore_interrupts(irq);
+                return ENOMEM_VALUE;
+            }
+        }
+        proc->map_views[vslot] = {true, want_write, midx, base_va, offset, map_len, pages};
+        restore_interrupts(irq);
+        return static_cast<int64_t>(base_va);
+#endif
+    }
+
+    int32_t unmap_view_of_file_for_current(uint64_t base)
+    {
+#if defined(HEARTOS_SCHEDULER_HOST_TEST)
+        (void)base;
+        return EINVAL_VALUE;
+#else
+        const uint64_t irq = save_and_disable_interrupts();
+        ProcessControlBlock* const proc = find_process(Scheduler::current_process_id());
+        if (!proc || proc->state == State::Exited)
+        {
+            restore_interrupts(irq);
+            return ESRCH_VALUE;
+        }
+        for (size_t i = 0; i < Win64::MAX_MAP_VIEWS; ++i)
+        {
+            if (proc->map_views[i].used && proc->map_views[i].base_va == base)
+            {
+                Memory::Virtual::AddressSpace space{};
+                space.root_physical_address = proc->address_space_root;
+                for (uint32_t p = 0; p < proc->map_views[i].page_count; ++p)
+                    Memory::Virtual::unmap_user_page(
+                        &space, base + static_cast<uint64_t>(p) * 4096ULL);
+                proc->map_views[i] = {};
+                restore_interrupts(irq);
+                return 0;
+            }
+        }
+        restore_interrupts(irq);
+        return EINVAL_VALUE;
+#endif
+    }
+
+    int32_t flush_view_of_file_for_current(uint64_t base, uint64_t bytes)
+    {
+#if defined(HEARTOS_SCHEDULER_HOST_TEST)
+        (void)base; (void)bytes;
+        return EINVAL_VALUE;
+#else
+        const uint64_t irq = save_and_disable_interrupts();
+        ProcessControlBlock* const proc = find_process(Scheduler::current_process_id());
+        if (!proc || proc->state == State::Exited)
+        {
+            restore_interrupts(irq);
+            return ESRCH_VALUE;
+        }
+        for (size_t i = 0; i < Win64::MAX_MAP_VIEWS; ++i)
+        {
+            const ProcessMapView& mv = proc->map_views[i];
+            if (mv.used && mv.base_va == base)
+            {
+                const ProcessFileMapping& fm = proc->file_mappings[mv.mapping_index];
+                if (bytes > mv.byte_size)
+                {
+                    restore_interrupts(irq);
+                    return EINVAL_VALUE;
+                }
+                if (fm.file_backed && mv.writable)
+                {
+                    const uint64_t total = bytes ? bytes : mv.byte_size;
+                    (void)seek_file_from(fm.file_descriptor,
+                                         static_cast<int64_t>(mv.offset_bytes),
+                                         VFS::SeekOrigin::Begin);
+                    uint64_t rem = total;
+                    const uint32_t first_p = static_cast<uint32_t>(mv.offset_bytes / 4096ULL);
+                    for (uint32_t p = 0; p < mv.page_count && rem > 0; ++p)
+                    {
+                        const size_t chunk = rem > 4096 ? 4096 : static_cast<size_t>(rem);
+                        const uint8_t* ptr = Memory::phys_to_ptr(fm.physical_pages[first_p + p]);
+                        (void)write_file(fm.file_descriptor, ptr, chunk);
+                        rem -= chunk;
+                    }
+                }
+                restore_interrupts(irq);
+                return 0;
+            }
+        }
+        restore_interrupts(irq);
+        return EINVAL_VALUE;
+#endif
+    }
+
+    int32_t get_overlapped_result_for_current(uint64_t hfile,
+                                              uint64_t overlapped_va,
+                                              uint64_t bytes_va, bool wait)
+    {
+#if defined(HEARTOS_SCHEDULER_HOST_TEST)
+        (void)hfile; (void)overlapped_va; (void)bytes_va; (void)wait;
+        return EINVAL_VALUE;
+#else
+        (void)wait;
+        if (hfile == 0 || hfile == UINT64_MAX) return EBADF_VALUE;
+        Win64::Overlapped64 ov{};
+        if (!overlapped_va || !bytes_va ||
+            !Memory::Virtual::copy_from_user(&ov, overlapped_va, sizeof(ov)) ||
+            !Memory::Virtual::user_range_writable(bytes_va, sizeof(uint32_t)))
+            return P18_EFAULT;
+        /* Truthful synchronous model: report STATUS_PENDING (0x103) as incomplete
+           rather than fabricating completion. Only already-completed Internal==0
+           succeeds with its recorded InternalHigh byte count. */
+        if (ov.internal == 0x103ULL)
+            return -11; /* EAGAIN / incomplete */
+        const uint32_t transferred = static_cast<uint32_t>(ov.internal_high);
+        return Memory::Virtual::copy_to_user(bytes_va, &transferred, sizeof(transferred))
+            ? 0 : P18_EFAULT;
+#endif
+    }
+
+    int32_t reg_open_or_create_for_current(uint64_t hkey, const char* subkey,
+                                           uint32_t flags,
+                                           uint64_t out_hkey_va)
+    {
+#if defined(HEARTOS_SCHEDULER_HOST_TEST)
+        (void)hkey; (void)subkey; (void)flags; (void)out_hkey_va;
+        return Win64::REG_ERR_INVALID_PARAM;
+#else
+        const uint64_t irq = save_and_disable_interrupts();
+        ProcessControlBlock* const proc = find_process(Scheduler::current_process_id());
+        if (!proc || proc->state == State::Exited)
+        {
+            restore_interrupts(irq);
+            return Win64::REG_ERR_INVALID_HANDLE;
+        }
+        if (flags == 2)
+        {
+            const int32_t rc = proc->registry.close_key(hkey);
+            restore_interrupts(irq);
+            return rc;
+        }
+        uint64_t out = 0;
+        const int32_t rc = proc->registry.open_or_create(hkey, subkey, flags == 1, &out);
+        restore_interrupts(irq);
+        if (rc != 0) return rc;
+        return Memory::Virtual::copy_to_user(out_hkey_va, &out, sizeof(out))
+            ? Win64::REG_OK : Win64::REG_ERR_OUTOFMEMORY;
+#endif
+    }
+
+    int32_t reg_query_value_for_current(uint64_t hkey, const char* name,
+                                        uint64_t out_type_va,
+                                        uint64_t req_bundle_va)
+    {
+#if defined(HEARTOS_SCHEDULER_HOST_TEST)
+        (void)hkey; (void)name; (void)out_type_va; (void)req_bundle_va;
+        return Win64::REG_ERR_INVALID_PARAM;
+#else
+        uint64_t bundle[2]{};
+        if (!Memory::Virtual::copy_from_user(bundle, req_bundle_va, sizeof(bundle)))
+            return Win64::REG_ERR_INVALID_PARAM;
+        const uint64_t data_va = bundle[0];
+        const uint64_t size_va = bundle[1];
+        uint32_t type = 0;
+        uint32_t sz = 0;
+        if (size_va && !Memory::Virtual::copy_from_user(&sz, size_va, sizeof(sz)))
+            return Win64::REG_ERR_INVALID_PARAM;
+        uint8_t tmp[Win64::MAX_REG_DATA_BYTES]{};
+        uint32_t inout = sz;
+        const uint64_t irq = save_and_disable_interrupts();
+        ProcessControlBlock* const proc = find_process(Scheduler::current_process_id());
+        if (!proc || proc->state == State::Exited)
+        {
+            restore_interrupts(irq);
+            return Win64::REG_ERR_INVALID_HANDLE;
+        }
+        const int32_t rc = proc->registry.query_value(
+            hkey, name, out_type_va ? &type : nullptr,
+            data_va ? tmp : nullptr, size_va ? &inout : nullptr);
+        restore_interrupts(irq);
+        if (out_type_va && (rc == 0 || rc == Win64::REG_ERR_MORE_DATA))
+            (void)Memory::Virtual::copy_to_user(out_type_va, &type, sizeof(type));
+        if (size_va && (rc == 0 || rc == Win64::REG_ERR_MORE_DATA))
+            (void)Memory::Virtual::copy_to_user(size_va, &inout, sizeof(inout));
+        if (rc == 0 && data_va && inout > 0)
+        {
+            if (!Memory::Virtual::copy_to_user(data_va, tmp, inout))
+                return Win64::REG_ERR_INVALID_PARAM;
+        }
+        return rc;
+#endif
+    }
+
+    int32_t reg_set_value_for_current(uint64_t hkey, const char* name,
+                                      uint32_t type, uint64_t req_bundle_va)
+    {
+#if defined(HEARTOS_SCHEDULER_HOST_TEST)
+        (void)hkey; (void)name; (void)type; (void)req_bundle_va;
+        return Win64::REG_ERR_INVALID_PARAM;
+#else
+        uint64_t bundle[2]{};
+        if (!Memory::Virtual::copy_from_user(bundle, req_bundle_va, sizeof(bundle)))
+            return Win64::REG_ERR_INVALID_PARAM;
+        const uint64_t data_va = bundle[0];
+        const uint32_t sz = static_cast<uint32_t>(bundle[1]);
+        if (sz > Win64::MAX_REG_DATA_BYTES) return Win64::REG_ERR_INVALID_PARAM;
+        uint8_t tmp[Win64::MAX_REG_DATA_BYTES]{};
+        if (sz > 0 && !Memory::Virtual::copy_from_user(tmp, data_va, sz))
+            return Win64::REG_ERR_INVALID_PARAM;
+        const uint64_t irq = save_and_disable_interrupts();
+        ProcessControlBlock* const proc = find_process(Scheduler::current_process_id());
+        if (!proc || proc->state == State::Exited)
+        {
+            restore_interrupts(irq);
+            return Win64::REG_ERR_INVALID_HANDLE;
+        }
+        const int32_t rc = proc->registry.set_value(hkey, name, type, tmp, sz);
+        restore_interrupts(irq);
+        return rc;
+#endif
+    }
+
+    int32_t reg_delete_value_for_current(uint64_t hkey, const char* name)
+    {
+#if defined(HEARTOS_SCHEDULER_HOST_TEST)
+        (void)hkey; (void)name;
+        return Win64::REG_ERR_INVALID_PARAM;
+#else
+        const uint64_t irq = save_and_disable_interrupts();
+        ProcessControlBlock* const proc = find_process(Scheduler::current_process_id());
+        if (!proc || proc->state == State::Exited)
+        {
+            restore_interrupts(irq);
+            return Win64::REG_ERR_INVALID_HANDLE;
+        }
+        const int32_t rc = proc->registry.delete_value(hkey, name);
+        restore_interrupts(irq);
+        return rc;
+#endif
+    }
+
+    int32_t reg_enum_for_current(uint64_t hkey, uint32_t index, bool is_value,
+                                 uint64_t req_bundle_va)
+    {
+#if defined(HEARTOS_SCHEDULER_HOST_TEST)
+        (void)hkey; (void)index; (void)is_value; (void)req_bundle_va;
+        return Win64::REG_ERR_INVALID_PARAM;
+#else
+        uint64_t bundle[5]{};
+        const size_t need = is_value ? sizeof(bundle) : 16;
+        if (!Memory::Virtual::copy_from_user(bundle, req_bundle_va, need))
+            return Win64::REG_ERR_INVALID_PARAM;
+        const uint64_t name_va = bundle[0];
+        const uint64_t nchars_va = bundle[1];
+        uint32_t nchars = 0;
+        if (!name_va || !nchars_va ||
+            !Memory::Virtual::copy_from_user(&nchars, nchars_va, sizeof(nchars)))
+            return Win64::REG_ERR_INVALID_PARAM;
+        char name_buf[Win64::MAX_REG_NAME_LEN]{};
+        uint32_t inout_chars = nchars < Win64::MAX_REG_NAME_LEN ? nchars : Win64::MAX_REG_NAME_LEN;
+        uint32_t type = 0;
+        uint32_t dsize = 0;
+        uint8_t dbuf[Win64::MAX_REG_DATA_BYTES]{};
+        const uint64_t type_va = is_value ? bundle[2] : 0;
+        const uint64_t data_va = is_value ? bundle[3] : 0;
+        const uint64_t dsize_va = is_value ? bundle[4] : 0;
+        if (dsize_va && !Memory::Virtual::copy_from_user(&dsize, dsize_va, sizeof(dsize)))
+            return Win64::REG_ERR_INVALID_PARAM;
+
+        const uint64_t irq = save_and_disable_interrupts();
+        ProcessControlBlock* const proc = find_process(Scheduler::current_process_id());
+        if (!proc || proc->state == State::Exited)
+        {
+            restore_interrupts(irq);
+            return Win64::REG_ERR_INVALID_HANDLE;
+        }
+        const int32_t rc = is_value
+            ? proc->registry.enum_value(hkey, index, name_buf, &inout_chars,
+                                          type_va ? &type : nullptr,
+                                          data_va ? dbuf : nullptr,
+                                          dsize_va ? &dsize : nullptr)
+            : proc->registry.enum_key(hkey, index, name_buf, &inout_chars);
+        restore_interrupts(irq);
+        (void)Memory::Virtual::copy_to_user(nchars_va, &inout_chars, sizeof(inout_chars));
+        if (rc == 0)
+        {
+            (void)Memory::Virtual::copy_to_user(name_va, name_buf, inout_chars + 1);
+            if (is_value)
+            {
+                if (type_va) (void)Memory::Virtual::copy_to_user(type_va, &type, sizeof(type));
+                if (dsize_va) (void)Memory::Virtual::copy_to_user(dsize_va, &dsize, sizeof(dsize));
+                if (data_va && dsize > 0) (void)Memory::Virtual::copy_to_user(data_va, dbuf, dsize);
+            }
+        }
+        return rc;
+#endif
     }
 }

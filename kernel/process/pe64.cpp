@@ -497,7 +497,7 @@ namespace PE64
     }
 
     bool inspect(const FileView& view, ImagePlan* plan, Error* error,
-                 bool allow_static_tls)
+                 bool allow_static_tls, bool allow_dll)
     {
         if (error)
             *error = Error::None;
@@ -551,8 +551,9 @@ namespace PE64
         if (read_u16(optional) != IMAGE_NT_OPTIONAL_HDR64_MAGIC)
             return fail(Error::UnsupportedOptionalHeader, error);
         if ((characteristics & IMAGE_FILE_EXECUTABLE_IMAGE) == 0 ||
-            (characteristics & IMAGE_FILE_DLL) != 0)
+            (!allow_dll && (characteristics & IMAGE_FILE_DLL) != 0))
             return fail(Error::InvalidHeader, error);
+        plan->is_dll = (characteristics & IMAGE_FILE_DLL) != 0;
         if (section_count == 0 || section_count > MAX_SECTIONS)
             return fail(Error::TooManySections, error);
 
@@ -587,6 +588,20 @@ namespace PE64
         plan->entry = preferred_base + entry_rva;
         plan->image_size = image_size_field;
         plan->headers_size = headers_size;
+        if (directory_count > 0)
+        {
+            if (!read_view_u32(view, optional_offset + PE32_PLUS_FIXED_SIZE,
+                               &plan->export_rva) ||
+                !read_view_u32(view, optional_offset + PE32_PLUS_FIXED_SIZE + 4,
+                               &plan->export_size))
+                return fail(Error::TruncatedPEHeader, error);
+            if ((plan->export_rva == 0) != (plan->export_size == 0) ||
+                (plan->export_rva != 0 &&
+                 (plan->export_size < 40 ||
+                  plan->export_rva >= image_size_field ||
+                  plan->export_size > image_size_field - plan->export_rva)))
+                return fail(Error::InvalidHeader, error);
+        }
         if (directory_count > 1)
         {
             if (!read_view_u32(view, optional_offset + PE32_PLUS_FIXED_SIZE + 8,
@@ -691,8 +706,8 @@ namespace PE64
                 entry_is_executable = true;
         }
 
-        if (entry_rva == 0 || entry_rva >= image_size_field ||
-            !entry_is_executable)
+        if ((!plan->is_dll && entry_rva == 0) ||
+            (entry_rva != 0 && (entry_rva >= image_size_field || !entry_is_executable)))
             return fail(Error::InvalidEntryPoint, error);
         /* Dynamic TLS APIs do not initialize an image's static TLS template,
            index/vector or callbacks. Require explicit opt-in before accepting
@@ -732,10 +747,100 @@ namespace PE64
     }
 
     bool inspect(const uint8_t* image, size_t image_size, ImagePlan* plan,
-                 Error* error, bool allow_static_tls)
+                 Error* error, bool allow_static_tls, bool allow_dll)
     {
         return inspect(make_file_view(image, image_size), plan, error,
-                       allow_static_tls);
+                       allow_static_tls, allow_dll);
+    }
+
+    bool find_export(const uint8_t* mapped_image, size_t mapped_size,
+                     uint32_t export_rva, uint32_t export_size,
+                     const char* name, uint16_t ordinal, bool by_ordinal,
+                     uint32_t* out_rva, bool* is_forwarder,
+                     char* forwarder_out, size_t forwarder_capacity)
+    {
+        if (out_rva) *out_rva = 0;
+        if (is_forwarder) *is_forwarder = false;
+        if (forwarder_out && forwarder_capacity) forwarder_out[0] = '\0';
+        if (!mapped_image || export_rva == 0 || export_size < 40 ||
+            export_rva >= mapped_size || export_size > mapped_size - export_rva ||
+            (!by_ordinal && (!name || !name[0])) || !out_rva || !is_forwarder)
+            return false;
+
+        constexpr uint32_t MAX_EXPORTS_SCAN = 4096;
+        const uint8_t* dir = mapped_image + export_rva;
+        const uint32_t ord_base = read_u32(dir + 16);
+        const uint32_t num_funcs = read_u32(dir + 20);
+        const uint32_t num_names = read_u32(dir + 24);
+        const uint32_t addr_funcs = read_u32(dir + 28);
+        const uint32_t addr_names = read_u32(dir + 32);
+        const uint32_t addr_ords = read_u32(dir + 36);
+        if (num_funcs == 0 || num_funcs > MAX_EXPORTS_SCAN ||
+            num_names > MAX_EXPORTS_SCAN ||
+            addr_funcs >= mapped_size ||
+            static_cast<uint64_t>(num_funcs) * 4 > mapped_size - addr_funcs)
+            return false;
+
+        uint32_t func_index = UINT32_MAX;
+        if (by_ordinal)
+        {
+            if (ordinal < ord_base) return false;
+            const uint32_t idx = static_cast<uint32_t>(ordinal) - ord_base;
+            if (idx >= num_funcs) return false;
+            func_index = idx;
+        }
+        else
+        {
+            if (num_names == 0 || addr_names >= mapped_size || addr_ords >= mapped_size ||
+                static_cast<uint64_t>(num_names) * 4 > mapped_size - addr_names ||
+                static_cast<uint64_t>(num_names) * 2 > mapped_size - addr_ords)
+                return false;
+            for (uint32_t i = 0; i < num_names; ++i)
+            {
+                const uint32_t nrva = read_u32(mapped_image + addr_names + i * 4);
+                if (nrva >= mapped_size) return false;
+                size_t j = 0;
+                bool match = true;
+                while (true)
+                {
+                    if (nrva + j >= mapped_size || j >= 128) { match = false; break; }
+                    const char a = static_cast<char>(mapped_image[nrva + j]);
+                    const char b = name[j];
+                    if (a != b) { match = false; break; }
+                    if (a == '\0') break;
+                    ++j;
+                }
+                if (match)
+                {
+                    const uint16_t ord_idx = read_u16(mapped_image + addr_ords + i * 2);
+                    if (ord_idx >= num_funcs) return false;
+                    func_index = ord_idx;
+                    break;
+                }
+            }
+        }
+        if (func_index == UINT32_MAX) return false;
+        const uint32_t rva = read_u32(mapped_image + addr_funcs + func_index * 4);
+        if (rva == 0 || rva >= mapped_size) return false;
+        if (rva >= export_rva && rva < export_rva + export_size)
+        {
+            *is_forwarder = true;
+            if (forwarder_out && forwarder_capacity > 1)
+            {
+                size_t k = 0;
+                while (k + 1 < forwarder_capacity && rva + k < export_rva + export_size)
+                {
+                    const char c = static_cast<char>(mapped_image[rva + k]);
+                    forwarder_out[k] = c;
+                    if (c == '\0') break;
+                    ++k;
+                }
+                forwarder_out[k] = '\0';
+            }
+            return true;
+        }
+        *out_rva = rva;
+        return true;
     }
 
     bool page_permissions(const ImagePlan* plan, uint32_t page_rva,

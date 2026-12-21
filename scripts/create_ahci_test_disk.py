@@ -98,9 +98,9 @@ def make_long_name_entries(name: str, short_name: bytes):
 
 
 def main() -> None:
-    if len(sys.argv) not in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32):
+    if len(sys.argv) not in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33):
         raise SystemExit(
-            f"usage: {sys.argv[0]} OUTPUT.img [HELLO.ELF ... [EXTTEST.EXE [P18TEST.EXE]]]"
+            f"usage: {sys.argv[0]} OUTPUT.img [HELLO.ELF ... [P18TEST.EXE [P19TEST.EXE]]]"
         )
 
     image_path = pathlib.Path(sys.argv[1])
@@ -144,6 +144,9 @@ def main() -> None:
     p18_pe = pathlib.Path(sys.argv[31]).read_bytes() if len(sys.argv) >= 32 else None
     if p18_pe is not None and (not p18_pe or len(p18_pe) > 4096):
         raise SystemExit("P18TEST.EXE must fit within the 4096-byte VFS file limit")
+    p19_pe = pathlib.Path(sys.argv[32]).read_bytes() if len(sys.argv) >= 33 else None
+    if p19_pe is not None and (not p19_pe or len(p19_pe) > 4096):
+        raise SystemExit("P19TEST.EXE must fit within the 4096-byte VFS file limit")
     if console_pe is not None and (not console_pe or len(console_pe) > 4096):
         raise SystemExit("COUTTEST.EXE must fit within the 4096-byte VFS file limit")
     if crt_pe is not None and (not crt_pe or len(crt_pe) > 4096):
@@ -300,7 +303,9 @@ def main() -> None:
     ext_cluster_count = (len(ext_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE if ext_pe is not None else 0
     p18_first_cluster = ext_first_cluster + ext_cluster_count
     p18_cluster_count = (len(p18_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE if p18_pe is not None else 0
-    root_extra_cluster = p18_first_cluster + p18_cluster_count
+    p19_first_cluster = p18_first_cluster + p18_cluster_count
+    p19_cluster_count = (len(p19_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE if p19_pe is not None else 0
+    root_extra_cluster = p19_first_cluster + p19_cluster_count
     image_path.parent.mkdir(parents=True, exist_ok=True)
 
     entries = bytearray(ENTRY_COUNT * ENTRY_SIZE)
@@ -540,6 +545,10 @@ def main() -> None:
         for index in range(p18_cluster_count):
             nxt = p18_first_cluster + index + 1 if index + 1 < p18_cluster_count else 0x0FFFFFFF
             struct.pack_into("<I", fat, (p18_first_cluster + index) * 4, nxt)
+    if p19_pe is not None:
+        for index in range(p19_cluster_count):
+            nxt = p19_first_cluster + index + 1 if index + 1 < p19_cluster_count else 0x0FFFFFFF
+            struct.pack_into("<I", fat, (p19_first_cluster + index) * 4, nxt)
     if line_pe is not None:
         for index in range(line_cluster_count):
             next_cluster = (line_first_cluster + index + 1
@@ -717,6 +726,11 @@ def main() -> None:
             root_extra_directory[start:start + 32] = make_directory_entry(
                 b"P18TEST EXE", 0x20, p18_first_cluster, len(p18_pe))
             directory_slot += 1
+        if p19_pe is not None:
+            start = directory_slot * 32
+            root_extra_directory[start:start + 32] = make_directory_entry(
+                b"P19TEST EXE", 0x20, p19_first_cluster, len(p19_pe))
+            directory_slot += 1
         if directory_slot * 32 > len(root_extra_directory):
             raise SystemExit("extra root directory entries exceed allocated clusters")
 
@@ -879,6 +893,9 @@ def main() -> None:
         if p18_pe is not None:
             image.seek((first_data_lba + p18_first_cluster - 2) * SECTOR_SIZE)
             image.write(p18_pe)
+        if p19_pe is not None:
+            image.seek((first_data_lba + p19_first_cluster - 2) * SECTOR_SIZE)
+            image.write(p19_pe)
         if line_pe is not None:
             image.seek((first_data_lba + line_first_cluster - 2) * SECTOR_SIZE)
             image.write(line_pe)

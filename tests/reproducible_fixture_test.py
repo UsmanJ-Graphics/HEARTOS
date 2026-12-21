@@ -42,6 +42,7 @@ FIXTURE_SCRIPTS = (
     ("build_crt_file_pe64.py", "FILETEST.EXE", ()),
     ("build_crt_ext_pe64.py", "EXTTEST.EXE", ()),
     ("build_phase18_pe64.py", "P18TEST.EXE", ()),
+    ("build_phase19_pe64.py", "P19TEST.EXE", ()),
 )
 
 
@@ -86,6 +87,7 @@ def build_fixture_set(directory):
         "FILETEST.EXE": directory / "FILETEST.EXE",
         "EXTTEST.EXE": directory / "EXTTEST.EXE",
         "P18TEST.EXE": directory / "P18TEST.EXE",
+        "P19TEST.EXE": directory / "P19TEST.EXE",
     }
     for script, name, extra_args in FIXTURE_SCRIPTS:
         subprocess.run(
@@ -132,6 +134,7 @@ def build_fixture_set(directory):
             str(outputs["FILETEST.EXE"]),
             str(outputs["EXTTEST.EXE"]),
             str(outputs["P18TEST.EXE"]),
+            str(outputs["P19TEST.EXE"]),
         ],
         cwd=ROOT,
         check=True,

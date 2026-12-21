@@ -544,7 +544,16 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         if (!Process::WinAPI::builtin_module_from_handle(
                 Process::current_id(), saved_rcx, &module))
         {
-            Scheduler::set_current_last_error(ERROR_MOD_NOT_FOUND);
+            /* Fall back to dynamically loaded PE DLLs owned by this process. */
+            const int64_t dyn_addr = Process::get_proc_address_ex_for_current(
+                saved_rcx, argument3);
+            if (dyn_addr > 0)
+            {
+                number = static_cast<uint64_t>(dyn_addr);
+                return 0;
+            }
+            Scheduler::set_current_last_error(
+                dyn_addr == -3 ? ERROR_PROC_NOT_FOUND : ERROR_MOD_NOT_FOUND);
             number = 0;
             return 0;
         }
@@ -1404,6 +1413,173 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         const int32_t rc = Process::rtl_virtual_unwind(
             static_cast<uint32_t>(argument1), argument2, argument3,
             bundle[0], bundle[1], saved_r9 + 16);
+        number = static_cast<uint64_t>(static_cast<int64_t>(rc));
+        return 0;
+    }
+
+    /* ---- Phase 19 syscalls (102..118) ---- */
+    auto copy_user_ansi_or_wide = [](char* dst, size_t cap, uint64_t src, bool is_wide) -> bool {
+        if (!dst || cap == 0 || !src) return false;
+        size_t i = 0;
+        for (; i + 1 < cap; ++i)
+        {
+            if (is_wide)
+            {
+                uint16_t ch = 0;
+                if (!Memory::Virtual::copy_from_user(&ch, src + i * 2, 2)) return false;
+                if (ch == 0) break;
+                if (ch > 0x7F) return false;
+                dst[i] = static_cast<char>(ch);
+            }
+            else
+            {
+                char ch = 0;
+                if (!Memory::Virtual::copy_from_user(&ch, src + i, 1)) return false;
+                if (ch == 0) break;
+                dst[i] = ch;
+            }
+        }
+        dst[i] = '\0';
+        return true;
+    };
+    if (number == Syscall::LOAD_LIBRARY)
+    {
+        char lib_path[64]{};
+        if (!copy_user_ansi_or_wide(lib_path, sizeof(lib_path), argument1, argument3 != 0))
+        { number = EFAULT_VALUE; return 0; }
+        const int32_t rc = Process::load_library_for_current(
+            lib_path, static_cast<uint32_t>(argument2), saved_r9);
+        number = static_cast<uint64_t>(static_cast<int64_t>(rc));
+        return 0;
+    }
+    if (number == Syscall::FREE_LIBRARY)
+    {
+        const int32_t rc = Process::free_library_for_current(
+            argument1, argument2, static_cast<uint32_t>(argument3));
+        number = static_cast<uint64_t>(static_cast<int64_t>(rc));
+        return 0;
+    }
+    if (number == Syscall::GET_MODULE_HANDLE_EX)
+    {
+        const int32_t rc = Process::get_module_handle_ex_for_current(
+            static_cast<uint32_t>(argument1), argument2, argument3, saved_r9 != 0);
+        number = static_cast<uint64_t>(static_cast<int64_t>(rc));
+        return 0;
+    }
+    if (number == Syscall::GET_PROC_ADDRESS_EX)
+    {
+        const int64_t rc = Process::get_proc_address_ex_for_current(argument1, argument2);
+        number = static_cast<uint64_t>(rc);
+        return 0;
+    }
+    if (number == Syscall::DISABLE_THREAD_LIB_CALLS)
+    {
+        const int32_t rc = Process::disable_thread_library_calls_for_current(argument1);
+        number = static_cast<uint64_t>(static_cast<int64_t>(rc));
+        return 0;
+    }
+    if (number == Syscall::CREATE_FILE_MAPPING)
+    {
+        char map_name[64]{};
+        const char* name_ptr = nullptr;
+        if (saved_r9 != 0)
+        {
+            if (!copy_user_ansi_or_wide(map_name, sizeof(map_name), saved_r9, false))
+            { number = EFAULT_VALUE; return 0; }
+            name_ptr = map_name;
+        }
+        const int64_t rc = Process::create_file_mapping_for_current(
+            argument1, static_cast<uint32_t>(argument2), argument3, name_ptr);
+        number = static_cast<uint64_t>(rc);
+        return 0;
+    }
+    if (number == Syscall::OPEN_FILE_MAPPING)
+    {
+        char map_name[64]{};
+        if (!copy_user_ansi_or_wide(map_name, sizeof(map_name), argument3, saved_r9 != 0))
+        { number = EFAULT_VALUE; return 0; }
+        const int64_t rc = Process::open_file_mapping_for_current(
+            static_cast<uint32_t>(argument1), map_name);
+        number = static_cast<uint64_t>(rc);
+        return 0;
+    }
+    if (number == Syscall::MAP_VIEW_OF_FILE)
+    {
+        const int64_t rc = Process::map_view_of_file_for_current(
+            argument1, static_cast<uint32_t>(argument2), argument3, saved_r9);
+        number = static_cast<uint64_t>(rc);
+        return 0;
+    }
+    if (number == Syscall::UNMAP_VIEW_OF_FILE)
+    {
+        const int32_t rc = Process::unmap_view_of_file_for_current(argument1);
+        number = static_cast<uint64_t>(static_cast<int64_t>(rc));
+        return 0;
+    }
+    if (number == Syscall::FLUSH_VIEW_OF_FILE)
+    {
+        const int32_t rc = Process::flush_view_of_file_for_current(argument1, argument2);
+        number = static_cast<uint64_t>(static_cast<int64_t>(rc));
+        return 0;
+    }
+    if (number == Syscall::GET_OVERLAPPED_RESULT)
+    {
+        const int32_t rc = Process::get_overlapped_result_for_current(
+            argument1, argument2, argument3, saved_r9 != 0);
+        number = static_cast<uint64_t>(static_cast<int64_t>(rc));
+        return 0;
+    }
+    if (number == Syscall::REG_OPEN_OR_CREATE)
+    {
+        char subkey[64]{};
+        const char* sk_ptr = nullptr;
+        if (argument3 != 2)
+        {
+            if (!copy_user_ansi_or_wide(subkey, sizeof(subkey), argument2, false))
+            { number = static_cast<uint64_t>(-87); return 0; }
+            sk_ptr = subkey;
+        }
+        const int32_t rc = Process::reg_open_or_create_for_current(
+            argument1, sk_ptr, static_cast<uint32_t>(argument3), saved_r9);
+        number = static_cast<uint64_t>(static_cast<int64_t>(rc));
+        return 0;
+    }
+    if (number == Syscall::REG_QUERY_VALUE)
+    {
+        char valname[64]{};
+        if (argument2 != 0 && !copy_user_ansi_or_wide(valname, sizeof(valname), argument2, false))
+        { number = static_cast<uint64_t>(-87); return 0; }
+        const int32_t rc = Process::reg_query_value_for_current(
+            argument1, argument2 ? valname : "", argument3, saved_r9);
+        number = static_cast<uint64_t>(static_cast<int64_t>(rc));
+        return 0;
+    }
+    if (number == Syscall::REG_SET_VALUE)
+    {
+        char valname[64]{};
+        if (argument2 != 0 && !copy_user_ansi_or_wide(valname, sizeof(valname), argument2, false))
+        { number = static_cast<uint64_t>(-87); return 0; }
+        const int32_t rc = Process::reg_set_value_for_current(
+            argument1, argument2 ? valname : "",
+            static_cast<uint32_t>(argument3), saved_r9);
+        number = static_cast<uint64_t>(static_cast<int64_t>(rc));
+        return 0;
+    }
+    if (number == Syscall::REG_DELETE_VALUE)
+    {
+        char valname[64]{};
+        if (argument2 != 0 && !copy_user_ansi_or_wide(valname, sizeof(valname), argument2, false))
+        { number = static_cast<uint64_t>(-87); return 0; }
+        const int32_t rc = Process::reg_delete_value_for_current(
+            argument1, argument2 ? valname : "");
+        number = static_cast<uint64_t>(static_cast<int64_t>(rc));
+        return 0;
+    }
+    if (number == Syscall::REG_ENUM)
+    {
+        const int32_t rc = Process::reg_enum_for_current(
+            argument1, static_cast<uint32_t>(argument2),
+            argument3 != 0, saved_r9);
         number = static_cast<uint64_t>(static_cast<int64_t>(rc));
         return 0;
     }

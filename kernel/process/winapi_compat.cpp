@@ -6,6 +6,7 @@
 #include "crt_file_stubs.hpp"
 #include "crt_ext_stubs.hpp"
 #include "phase18_stubs.hpp"
+#include "phase19_stubs.hpp"
 
 namespace
 {
@@ -358,6 +359,14 @@ namespace WinAPI
             equal_ascii_case_insensitive(import.name, "_setjmp") ||
             equal_ascii_case_insensitive(import.name, "longjmp") ||
             equal_ascii_case_insensitive(import.name, "signal") ||
+            equal_ascii_case_insensitive(import.name, "__dllonexit") ||
+            equal_ascii_case_insensitive(import.name, "__pioinfo") ||
+            equal_ascii_case_insensitive(import.name, "_ftime") ||
+            equal_ascii_case_insensitive(import.name, "strftime") ||
+            equal_ascii_case_insensitive(import.name, "wcsftime") ||
+            equal_ascii_case_insensitive(import.name, "getwc") ||
+            equal_ascii_case_insensitive(import.name, "putwc") ||
+            equal_ascii_case_insensitive(import.name, "ungetwc") ||
             equal_ascii_case_insensitive(import.name, "_errno") ||
             equal_ascii_case_insensitive(import.name, "__doserrno") ||
             equal_ascii_case_insensitive(import.name, "__getmainargs") ||
@@ -425,10 +434,13 @@ equal_ascii_case_insensitive(import.name, "getc") ||
             equal_ascii_case_insensitive(module.name, "MSVCRT.dll") ||
             equal_ascii_case_insensitive(module.name, "UCRTBASE.dll") ||
             starts_ascii_case_insensitive(module.name, "api-ms-win-crt-");
+        const bool advapi_module =
+            equal_ascii_case_insensitive(module.name, "ADVAPI32.dll");
         const bool supported_module =
             equal_ascii_case_insensitive(module.name, "KERNEL32.dll") ||
             equal_ascii_case_insensitive(module.name, "KERNELBASE.dll") ||
             starts_ascii_case_insensitive(module.name, "api-ms-win-core-") ||
+            advapi_module ||
             crt_module;
         if (!supported_module)
         {
@@ -976,6 +988,98 @@ equal_ascii_case_insensitive(import.name, "getc") ||
             else if (equal_ascii_case_insensitive(import.name, "SetUnhandledExceptionFilter")) offset = P18_SET_UEF_OFFSET;
             else offset = P18_UEF_OFFSET;
         }
+        else if (equal_ascii_case_insensitive(import.name, "__dllonexit") ||
+                 equal_ascii_case_insensitive(import.name, "__pioinfo") ||
+                 equal_ascii_case_insensitive(import.name, "_ftime") ||
+                 equal_ascii_case_insensitive(import.name, "strftime") ||
+                 equal_ascii_case_insensitive(import.name, "wcsftime") ||
+                 equal_ascii_case_insensitive(import.name, "getwc") ||
+                 equal_ascii_case_insensitive(import.name, "putwc") ||
+                 equal_ascii_case_insensitive(import.name, "ungetwc"))
+        {
+            if (!equal_ascii_case_insensitive(module.name, "MSVCRT.dll"))
+            {
+                if (error) *error = Error::UnsupportedImport;
+                return false;
+            }
+            if (equal_ascii_case_insensitive(import.name, "__dllonexit")) offset = P19_DLLONEXIT_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "__pioinfo")) offset = P19_PIOINFO_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "_ftime")) offset = P19_FTIME_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "strftime")) offset = P19_STRFTIME_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "wcsftime")) offset = P19_WCSFTIME_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "getwc")) offset = P19_GETWC_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "putwc")) offset = P19_PUTWC_OFFSET;
+            else offset = P19_UNGETWC_OFFSET;
+        }
+        else if (equal_ascii_case_insensitive(import.name, "LoadLibraryA") ||
+                 equal_ascii_case_insensitive(import.name, "LoadLibraryW") ||
+                 equal_ascii_case_insensitive(import.name, "LoadLibraryExA") ||
+                 equal_ascii_case_insensitive(import.name, "LoadLibraryExW") ||
+                 equal_ascii_case_insensitive(import.name, "FreeLibrary") ||
+                 equal_ascii_case_insensitive(import.name, "GetModuleHandleExA") ||
+                 equal_ascii_case_insensitive(import.name, "GetModuleHandleExW") ||
+                 equal_ascii_case_insensitive(import.name, "DisableThreadLibraryCalls") ||
+                 equal_ascii_case_insensitive(import.name, "CreateFileMappingA") ||
+                 equal_ascii_case_insensitive(import.name, "CreateFileMappingW") ||
+                 equal_ascii_case_insensitive(import.name, "OpenFileMappingA") ||
+                 equal_ascii_case_insensitive(import.name, "OpenFileMappingW") ||
+                 equal_ascii_case_insensitive(import.name, "MapViewOfFile") ||
+                 equal_ascii_case_insensitive(import.name, "MapViewOfFileEx") ||
+                 equal_ascii_case_insensitive(import.name, "UnmapViewOfFile") ||
+                 equal_ascii_case_insensitive(import.name, "FlushViewOfFile") ||
+                 equal_ascii_case_insensitive(import.name, "GetOverlappedResult") ||
+                 equal_ascii_case_insensitive(import.name, "CancelIo") ||
+                 equal_ascii_case_insensitive(import.name, "CancelIoEx"))
+        {
+            if (!equal_ascii_case_insensitive(module.name, "KERNEL32.dll") &&
+                !equal_ascii_case_insensitive(module.name, "KERNELBASE.dll"))
+            {
+                if (error) *error = Error::UnsupportedImport;
+                return false;
+            }
+            if (equal_ascii_case_insensitive(import.name, "LoadLibraryA")) offset = P19_LOAD_LIBRARY_A_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "LoadLibraryW")) offset = P19_LOAD_LIBRARY_W_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "LoadLibraryExA")) offset = P19_LOAD_LIBRARY_EX_A_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "LoadLibraryExW")) offset = P19_LOAD_LIBRARY_EX_W_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "FreeLibrary")) offset = P19_FREE_LIBRARY_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "GetModuleHandleExA")) offset = P19_GMHE_A_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "GetModuleHandleExW")) offset = P19_GMHE_W_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "DisableThreadLibraryCalls")) offset = P19_DISABLE_TLC_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "CreateFileMappingA")) offset = P19_CREATE_FM_A_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "CreateFileMappingW")) offset = P19_CREATE_FM_W_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "OpenFileMappingA")) offset = P19_OPEN_FM_A_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "OpenFileMappingW")) offset = P19_OPEN_FM_W_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "MapViewOfFile")) offset = P19_MAP_VIEW_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "MapViewOfFileEx")) offset = P19_MAP_VIEW_EX_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "UnmapViewOfFile")) offset = P19_UNMAP_VIEW_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "FlushViewOfFile")) offset = P19_FLUSH_VIEW_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "GetOverlappedResult")) offset = P19_GET_OVERLAPPED_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "CancelIo")) offset = P19_CANCEL_IO_OFFSET;
+            else offset = P19_CANCEL_IO_EX_OFFSET;
+        }
+        else if (equal_ascii_case_insensitive(import.name, "RegOpenKeyExA") ||
+                 equal_ascii_case_insensitive(import.name, "RegCreateKeyExA") ||
+                 equal_ascii_case_insensitive(import.name, "RegQueryValueExA") ||
+                 equal_ascii_case_insensitive(import.name, "RegSetValueExA") ||
+                 equal_ascii_case_insensitive(import.name, "RegDeleteValueA") ||
+                 equal_ascii_case_insensitive(import.name, "RegCloseKey") ||
+                 equal_ascii_case_insensitive(import.name, "RegEnumKeyExA") ||
+                 equal_ascii_case_insensitive(import.name, "RegEnumValueA"))
+        {
+            if (!advapi_module)
+            {
+                if (error) *error = Error::UnsupportedImport;
+                return false;
+            }
+            if (equal_ascii_case_insensitive(import.name, "RegOpenKeyExA")) offset = P19_REG_OPEN_A_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "RegCreateKeyExA")) offset = P19_REG_CREATE_A_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "RegQueryValueExA")) offset = P19_REG_QUERY_A_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "RegSetValueExA")) offset = P19_REG_SET_A_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "RegDeleteValueA")) offset = P19_REG_DELETE_A_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "RegCloseKey")) offset = P19_REG_CLOSE_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "RegEnumKeyExA")) offset = P19_REG_ENUM_KEY_A_OFFSET;
+            else offset = P19_REG_ENUM_VAL_A_OFFSET;
+        }
         else if (equal_ascii_case_insensitive(import.name, "wcslen"))
             offset = CRT_WCSLEN_OFFSET;
         else if (equal_ascii_case_insensitive(import.name, "GetModuleHandleA"))
@@ -1152,7 +1256,11 @@ equal_ascii_case_insensitive(import.name, "getc") ||
             offset == P18_BEGINTHREADEX_OFFSET || offset == P18_ENDTHREADEX_OFFSET ||
             offset == P18_LOCK_OFFSET || offset == P18_UNLOCK_OFFSET ||
             offset == P18_C_SPECIFIC_HANDLER_OFFSET || offset == P18_SETJMP_OFFSET ||
-            offset == P18_LONGJMP_OFFSET || offset == P18_SIGNAL_OFFSET;
+            offset == P18_LONGJMP_OFFSET || offset == P18_SIGNAL_OFFSET ||
+            offset == P19_DLLONEXIT_OFFSET || offset == P19_PIOINFO_OFFSET ||
+            offset == P19_FTIME_OFFSET || offset == P19_STRFTIME_OFFSET ||
+            offset == P19_WCSFTIME_OFFSET || offset == P19_GETWC_OFFSET ||
+            offset == P19_PUTWC_OFFSET || offset == P19_UNGETWC_OFFSET;
         if (crt_module != crt_export)
         {
             if (error)
@@ -3584,6 +3692,14 @@ equal_ascii_case_insensitive(import.name, "getc") ||
         if (!page || page_size < STUB_PAGE_SIZE) return false;
         static_assert(sizeof(phase18_stubs) == STUB_PAGE_SIZE, "Phase 18 stub page size");
         copy_code(page, 0, phase18_stubs, sizeof(phase18_stubs));
+        return true;
+    }
+
+    bool build_phase19_code_page(uint8_t* page, size_t page_size)
+    {
+        if (!page || page_size < STUB_PAGE_SIZE) return false;
+        static_assert(sizeof(phase19_stubs) == STUB_PAGE_SIZE, "Phase 19 stub page size");
+        copy_code(page, 0, phase19_stubs, sizeof(phase19_stubs));
         return true;
     }
 
