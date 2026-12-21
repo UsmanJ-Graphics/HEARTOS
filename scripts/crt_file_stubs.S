@@ -186,6 +186,12 @@ fwrite:
  jmp transfer
 console_write:
  jmp old_fwrite
+.org 0x9b6
+raw_open:
+ mov edx,edx
+ push 86
+ pop rax
+ jmp raw_call
 .org 0x9c0
 transfer:
  test rdx,rdx
@@ -384,6 +390,11 @@ tell_fail:
 .org 0xc40
 rewind:
  jmp rewind_impl
+.org 0xc45
+raw_result:
+ test rax,rax
+ js fail
+ ret
 .org 0xc50
 fgetpos:
  sub rsp,0x38
@@ -408,6 +419,12 @@ feof:
  mov eax,[rax+24]
  and eax,0x10
  ret
+.org 0xc91
+raw_close:
+ lea rdx,[rip+slots]
+ push 87
+ pop rax
+ jmp raw_call
 .org 0xca0
 ferror:
  call status_slot
@@ -593,6 +610,12 @@ gets_empty:
 gets_fail:
  xor eax,eax
  ret
+.org 0xf0e
+raw_call:
+ sub rsp,0x28
+ call syscall
+ add rsp,0x28
+ jmp raw_result
 .org 0xf20
 file_fputs:
  lea rax,[rip+state+0xa00]
@@ -692,3 +715,5 @@ lseek_call:
  test rax,rax
  js fail
  ret
+.org 0xffc
+.long 0

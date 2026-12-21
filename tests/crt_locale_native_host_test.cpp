@@ -4,7 +4,12 @@
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
 #include <sys/mman.h>
+#endif
 
 namespace {
     int callback_order = 0;
@@ -16,6 +21,15 @@ namespace {
 int main()
 {
     using namespace Process::WinAPI;
+#ifdef _WIN32
+    void* page = VirtualAlloc(nullptr, STUB_PAGE_SIZE, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!page) return 1;
+    auto* bytes = static_cast<uint8_t*>(page);
+    DWORD old_prot = 0;
+    if (!build_stub_page(bytes, STUB_PAGE_SIZE) ||
+        !VirtualProtect(page, STUB_PAGE_SIZE, PAGE_EXECUTE_READ, &old_prot))
+        return VirtualFree(page, 0, MEM_RELEASE), 1;
+#else
     void* page = mmap(nullptr, STUB_PAGE_SIZE, PROT_READ | PROT_WRITE,
                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (page == MAP_FAILED) return 1;
@@ -23,6 +37,7 @@ int main()
     if (!build_stub_page(bytes, STUB_PAGE_SIZE) ||
         mprotect(page, STUB_PAGE_SIZE, PROT_READ | PROT_EXEC) != 0)
         return munmap(page, STUB_PAGE_SIZE), 1;
+#endif
     using Case = uint32_t (__attribute__((ms_abi)) *)(uint64_t);
     using Coll = int (__attribute__((ms_abi)) *)(const void*, const void*);
     using Xfrm = size_t (__attribute__((ms_abi)) *)(void*, const void*, size_t);
@@ -38,6 +53,16 @@ int main()
         address != 0x50000000 + CRT_LC_CODEPAGE_OFFSET ||
         resolve_export("UCRTBASE.dll", "___lc_codepage_func", 0x50000000, &address) ||
         resolve_export("KERNEL32.dll", "___lc_codepage_func", 0x50000000, &address)) ok = false;
+#ifdef _WIN32
+    void* ext = VirtualAlloc(nullptr, 2 * STUB_PAGE_SIZE, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+    if (!ext) return 1;
+    auto* state = static_cast<uint8_t*>(ext);
+    auto* ext_bytes = state + STUB_PAGE_SIZE;
+    const uint8_t cmd[] = "LOCTEST.EXE";
+    if (!build_crt_state_page(state, STUB_PAGE_SIZE, cmd, sizeof(cmd), reinterpret_cast<uint64_t>(state))) return 1;
+    if (!build_crt_code_page(ext_bytes, STUB_PAGE_SIZE) ||
+        !VirtualProtect(ext_bytes, STUB_PAGE_SIZE, PAGE_EXECUTE_READ, &old_prot)) return 1;
+#else
     void* ext = mmap(nullptr, 2 * STUB_PAGE_SIZE, PROT_READ | PROT_WRITE,
                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (ext == MAP_FAILED) return 1;
@@ -47,6 +72,7 @@ int main()
     if (!build_crt_state_page(state, STUB_PAGE_SIZE, cmd, sizeof(cmd), reinterpret_cast<uint64_t>(state))) return 1;
     if (!build_crt_code_page(ext_bytes, STUB_PAGE_SIZE) ||
         mprotect(ext_bytes, STUB_PAGE_SIZE, PROT_READ | PROT_EXEC) != 0) return 1;
+#endif
     using Codepage = unsigned (__attribute__((ms_abi)) *)();
     auto codepage = reinterpret_cast<Codepage>(ext_bytes + CRT_LC_CODEPAGE_OFFSET - CRT_CODE_OFFSET);
     if (codepage() != 0) ok = false;
@@ -90,7 +116,11 @@ int main()
         address != 0x50000000 + CRT_ISWCTYPE_OFFSET ||
         resolve_export("UCRTBASE.dll", "iswctype", 0x50000000, &address) ||
         resolve_export("KERNEL32.dll", "iswctype", 0x50000000, &address)) ok = false;
+#ifdef _WIN32
+    VirtualFree(ext, 0, MEM_RELEASE);
+#else
     munmap(ext, 2 * STUB_PAGE_SIZE);
+#endif
     for (uint32_t c = 0; c < 65536; ++c)
     {
         const uint32_t l = c >= 'A' && c <= 'Z' ? c + 32 : c;
@@ -122,7 +152,11 @@ int main()
     if (callback_order != 12) ok = false;
     init(callbacks + 5, callbacks);
     if (callback_order != 12) ok = false;
+#ifdef _WIN32
+    VirtualFree(page, 0, MEM_RELEASE);
+#else
     munmap(page, STUB_PAGE_SIZE);
+#endif
     if (!ok) return std::fputs("FAIL: C-locale synthetic stubs\n",stderr), 1;
     std::puts("PASS: C-locale synthetic Win64 stubs, all 65536 WCHARs, unsigned comparisons, transform bounds; _initterm order/null/empty ranges");
     return 0;

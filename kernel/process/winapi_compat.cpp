@@ -4,6 +4,7 @@
 #include "crt_input_stubs.hpp"
 #include "crt_line_stubs.hpp"
 #include "crt_file_stubs.hpp"
+#include "crt_ext_stubs.hpp"
 
 namespace
 {
@@ -314,7 +315,40 @@ namespace WinAPI
             equal_ascii_case_insensitive(import.name, "towlower") ||
             equal_ascii_case_insensitive(import.name, "towupper") ||
             equal_ascii_case_insensitive(import.name, "_initterm") ||
-            equal_ascii_case_insensitive(import.name, "_atexit") ||
+            equal_ascii_case_insensitive(import.name, "_onexit") ||
+            equal_ascii_case_insensitive(import.name, "atexit") ||
+            equal_ascii_case_insensitive(import.name, "_cexit") ||
+            equal_ascii_case_insensitive(import.name, "exit") ||
+            equal_ascii_case_insensitive(import.name, "_exit") ||
+            equal_ascii_case_insensitive(import.name, "abort") ||
+            equal_ascii_case_insensitive(import.name, "_amsg_exit") ||
+            equal_ascii_case_insensitive(import.name, "__set_app_type") ||
+            equal_ascii_case_insensitive(import.name, "__setusermatherr") ||
+            equal_ascii_case_insensitive(import.name, "__lconv_init") ||
+            equal_ascii_case_insensitive(import.name, "_fstat64") ||
+            equal_ascii_case_insensitive(import.name, "_eof") ||
+            equal_ascii_case_insensitive(import.name, "_telli64") ||
+            equal_ascii_case_insensitive(import.name, "_tell") ||
+            equal_ascii_case_insensitive(import.name, "_lseek") ||
+            equal_ascii_case_insensitive(import.name, "_setmode") ||
+            equal_ascii_case_insensitive(import.name, "strerror") ||
+            equal_ascii_case_insensitive(import.name, "strnlen") ||
+            equal_ascii_case_insensitive(import.name, "strchr") ||
+            equal_ascii_case_insensitive(import.name, "strrchr") ||
+            equal_ascii_case_insensitive(import.name, "strncpy") ||
+            equal_ascii_case_insensitive(import.name, "isdigit") ||
+            equal_ascii_case_insensitive(import.name, "isalpha") ||
+            equal_ascii_case_insensitive(import.name, "isalnum") ||
+            equal_ascii_case_insensitive(import.name, "isxdigit") ||
+            equal_ascii_case_insensitive(import.name, "toupper") ||
+            equal_ascii_case_insensitive(import.name, "tolower") ||
+            equal_ascii_case_insensitive(import.name, "strtoull") ||
+            equal_ascii_case_insensitive(import.name, "strtoll") ||
+            equal_ascii_case_insensitive(import.name, "strtoul") ||
+            equal_ascii_case_insensitive(import.name, "strtol") ||
+            equal_ascii_case_insensitive(import.name, "atoi") ||
+            equal_ascii_case_insensitive(import.name, "atol") ||
+            equal_ascii_case_insensitive(import.name, "_atoi64") ||
             equal_ascii_case_insensitive(import.name, "_errno") ||
             equal_ascii_case_insensitive(import.name, "__doserrno") ||
             equal_ascii_case_insensitive(import.name, "__getmainargs") ||
@@ -324,6 +358,8 @@ namespace WinAPI
             equal_ascii_case_insensitive(import.name, "__initenv") ||
             equal_ascii_case_insensitive(import.name, "_write") ||
             equal_ascii_case_insensitive(import.name, "__iob_func") ||
+            equal_ascii_case_insensitive(import.name, "_open") ||
+            equal_ascii_case_insensitive(import.name, "_close") ||
             equal_ascii_case_insensitive(import.name, "_fdopen") ||
             equal_ascii_case_insensitive(import.name, "_fileno") ||
             equal_ascii_case_insensitive(import.name, "fputc") ||
@@ -335,9 +371,7 @@ namespace WinAPI
             equal_ascii_case_insensitive(import.name, "fprintf") ||
             equal_ascii_case_insensitive(import.name, "vfprintf") ||
             equal_ascii_case_insensitive(import.name, "sprintf") ||
-            equal_ascii_case_insensitive(import.name, "_snprintf") ||
             equal_ascii_case_insensitive(import.name, "_read") ||
-            equal_ascii_case_insensitive(import.name, "_itoa") ||
 equal_ascii_case_insensitive(import.name, "getc") ||
                  equal_ascii_case_insensitive(import.name, "fgetc") ||
              equal_ascii_case_insensitive(import.name, "ungetc") ||
@@ -695,6 +729,8 @@ equal_ascii_case_insensitive(import.name, "getc") ||
         }
         else if (equal_ascii_case_insensitive(import.name, "_write") ||
                  equal_ascii_case_insensitive(import.name, "__iob_func") ||
+                 equal_ascii_case_insensitive(import.name, "_open") ||
+                 equal_ascii_case_insensitive(import.name, "_close") ||
                  equal_ascii_case_insensitive(import.name, "_fdopen") ||
                  equal_ascii_case_insensitive(import.name, "_fileno") ||
                  equal_ascii_case_insensitive(import.name, "fputc") ||
@@ -710,6 +746,8 @@ equal_ascii_case_insensitive(import.name, "getc") ||
             }
             if (equal_ascii_case_insensitive(import.name, "_write")) offset = CRT_WRITE_OFFSET;
             else if (equal_ascii_case_insensitive(import.name, "__iob_func")) offset = CRT_IOB_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "_open")) offset = CRT_OPEN_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "_close")) offset = CRT_CLOSE_OFFSET;
             else if (equal_ascii_case_insensitive(import.name, "_fdopen")) offset = CRT_FDOPEN_OFFSET;
             else if (equal_ascii_case_insensitive(import.name, "_fileno")) offset = CRT_FILENO_OFFSET;
             else if (equal_ascii_case_insensitive(import.name, "fputc") ||
@@ -791,6 +829,81 @@ equal_ascii_case_insensitive(import.name, "getc") ||
             else if (equal_ascii_case_insensitive(import.name, "getc") || equal_ascii_case_insensitive(import.name, "fgetc")) offset = CRT_FILE_GETC_OFFSET;
             else if (equal_ascii_case_insensitive(import.name, "ungetc")) offset = CRT_FILE_UNGETC_OFFSET;
             else offset = CRT_FILE_FGETS_OFFSET;
+        }
+        else if (equal_ascii_case_insensitive(import.name, "_onexit") ||
+                 equal_ascii_case_insensitive(import.name, "atexit") ||
+                 equal_ascii_case_insensitive(import.name, "_cexit") ||
+                 equal_ascii_case_insensitive(import.name, "exit") ||
+                 equal_ascii_case_insensitive(import.name, "_exit") ||
+                 equal_ascii_case_insensitive(import.name, "abort") ||
+                 equal_ascii_case_insensitive(import.name, "_amsg_exit") ||
+                 equal_ascii_case_insensitive(import.name, "__set_app_type") ||
+                 equal_ascii_case_insensitive(import.name, "__setusermatherr") ||
+                 equal_ascii_case_insensitive(import.name, "__lconv_init") ||
+                 equal_ascii_case_insensitive(import.name, "_fstat64") ||
+                 equal_ascii_case_insensitive(import.name, "_eof") ||
+                 equal_ascii_case_insensitive(import.name, "_telli64") ||
+                 equal_ascii_case_insensitive(import.name, "_tell") ||
+                 equal_ascii_case_insensitive(import.name, "_lseek") ||
+                 equal_ascii_case_insensitive(import.name, "_setmode") ||
+                 equal_ascii_case_insensitive(import.name, "strerror") ||
+                 equal_ascii_case_insensitive(import.name, "strnlen") ||
+                 equal_ascii_case_insensitive(import.name, "strchr") ||
+                 equal_ascii_case_insensitive(import.name, "strrchr") ||
+                 equal_ascii_case_insensitive(import.name, "strncpy") ||
+                 equal_ascii_case_insensitive(import.name, "isdigit") ||
+                 equal_ascii_case_insensitive(import.name, "isalpha") ||
+                 equal_ascii_case_insensitive(import.name, "isalnum") ||
+                 equal_ascii_case_insensitive(import.name, "isxdigit") ||
+                 equal_ascii_case_insensitive(import.name, "toupper") ||
+                 equal_ascii_case_insensitive(import.name, "tolower") ||
+                 equal_ascii_case_insensitive(import.name, "strtoull") ||
+                 equal_ascii_case_insensitive(import.name, "strtoll") ||
+                 equal_ascii_case_insensitive(import.name, "strtoul") ||
+                 equal_ascii_case_insensitive(import.name, "strtol") ||
+                 equal_ascii_case_insensitive(import.name, "atoi") ||
+                 equal_ascii_case_insensitive(import.name, "atol") ||
+                 equal_ascii_case_insensitive(import.name, "_atoi64"))
+        {
+            if (!equal_ascii_case_insensitive(module.name, "MSVCRT.dll"))
+            {
+                if (error) *error = Error::UnsupportedImport;
+                return false;
+            }
+            if (equal_ascii_case_insensitive(import.name, "_onexit")) offset = CRT_ONEXIT_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "atexit")) offset = CRT_ATEXIT_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "_cexit")) offset = CRT_CEXIT_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "exit")) offset = CRT_EXIT_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "_exit")) offset = CRT_UNDERSCORE_EXIT_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "abort")) offset = CRT_ABORT_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "_amsg_exit")) offset = CRT_AMSG_EXIT_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "__set_app_type")) offset = CRT_SET_APP_TYPE_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "__setusermatherr")) offset = CRT_SETUSERMATHERR_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "__lconv_init")) offset = CRT_LCONV_INIT_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "_fstat64")) offset = CRT_FSTAT64_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "_eof")) offset = CRT_EOF_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "_telli64")) offset = CRT_TELLI64_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "_tell")) offset = CRT_TELL_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "_lseek")) offset = CRT_LSEEK_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "_setmode")) offset = CRT_SETMODE_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "strerror")) offset = CRT_STRERROR_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "strnlen")) offset = CRT_STRNLEN_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "strchr")) offset = CRT_STRCHR_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "strrchr")) offset = CRT_STRRCHR_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "strncpy")) offset = CRT_STRNCPY_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "isdigit")) offset = CRT_ISDIGIT_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "isalpha")) offset = CRT_ISALPHA_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "isalnum")) offset = CRT_ISALNUM_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "isxdigit")) offset = CRT_ISXDIGIT_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "toupper")) offset = CRT_TOUPPER_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "tolower")) offset = CRT_TOLOWER_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "strtoull")) offset = CRT_STRTOULL_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "strtoll")) offset = CRT_STRTOLL_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "strtoul")) offset = CRT_STRTOUL_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "strtol")) offset = CRT_STRTOL_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "atoi")) offset = CRT_ATOI_OFFSET;
+            else if (equal_ascii_case_insensitive(import.name, "atol")) offset = CRT_ATOL_OFFSET;
+            else offset = CRT_ATOI64_OFFSET;
         }
         else if (equal_ascii_case_insensitive(import.name, "wcslen"))
             offset = CRT_WCSLEN_OFFSET;
@@ -954,7 +1067,7 @@ equal_ascii_case_insensitive(import.name, "getc") ||
             offset == CRT_ACMDLN_OFFSET ||
             offset == CRT_INITENV_OFFSET ||
             offset == CRT_WRITE_OFFSET || offset == CRT_IOB_OFFSET ||
-            offset == CRT_FDOPEN_OFFSET || offset == CRT_FILENO_OFFSET || offset == CRT_FPUTC_OFFSET ||
+            offset == CRT_OPEN_OFFSET || offset == CRT_CLOSE_OFFSET || offset == CRT_FDOPEN_OFFSET || offset == CRT_FILENO_OFFSET || offset == CRT_FPUTC_OFFSET ||
             offset == CRT_FPUTS_OFFSET || offset == CRT_FWRITE_OFFSET ||
             offset == CRT_FFLUSH_OFFSET || offset == CRT_PRINTF_OFFSET ||
             offset == CRT_FPRINTF_OFFSET || offset == CRT_VFPRINTF_OFFSET || offset == CRT_SPRINTF_OFFSET ||
@@ -963,7 +1076,8 @@ equal_ascii_case_insensitive(import.name, "getc") ||
             offset == CRT_FGETPOS_OFFSET || offset == CRT_FSETPOS_OFFSET || offset == CRT_FSEEK_OFFSET || offset == CRT_FTELL_OFFSET || offset == CRT_REWIND_OFFSET ||
             offset == CRT_FEOF_OFFSET || offset == CRT_FERROR_OFFSET || offset == CRT_CLEARERR_OFFSET ||
             offset == CRT_FOPEN_OFFSET || offset == CRT_FCLOSE_OFFSET || offset == CRT_FREAD_OFFSET || offset == CRT_FILE_FWRITE_OFFSET ||
-            offset == CRT_READ_OFFSET || offset == CRT_GETC_OFFSET || offset == CRT_UNGETC_OFFSET || offset == CRT_FGETS_OFFSET;
+            offset == CRT_READ_OFFSET || offset == CRT_GETC_OFFSET || offset == CRT_UNGETC_OFFSET || offset == CRT_FGETS_OFFSET ||
+            (offset >= CRT_CODE2_OFFSET && offset < CRT_CODE2_OFFSET + STUB_PAGE_SIZE);
         if (crt_module != crt_export)
         {
             if (error)
@@ -3379,6 +3493,14 @@ equal_ascii_case_insensitive(import.name, "getc") ||
         copy_code(page, 0x7d0, filelength_code, sizeof(filelength_code));
         static_assert(0x800 + sizeof(crt_file_stubs) <= STUB_PAGE_SIZE, "file extension bounds");
         copy_code(page, 0x800, crt_file_stubs, sizeof(crt_file_stubs));
+        return true;
+    }
+
+    bool build_crt_code2_page(uint8_t* page, size_t page_size)
+    {
+        if (!page || page_size < STUB_PAGE_SIZE) return false;
+        static_assert(sizeof(crt_ext_stubs) == STUB_PAGE_SIZE, "CRT ext page size");
+        copy_code(page, 0, crt_ext_stubs, sizeof(crt_ext_stubs));
         return true;
     }
 

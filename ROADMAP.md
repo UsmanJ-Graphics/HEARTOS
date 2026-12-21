@@ -203,4 +203,7 @@ checked only by the boot self-tests (`make run-uefi`).
 - Dynamic linking and broader Win32 compatibility
 
 - [x] C10 target import audit and existing CRT file-stream dynamic resolver parity (host checks; 97/145 static and dynamic matches)
-- [ ] C10 QEMU regression; remaining 48 target import entries and runtime semantics
+- [x] Phase 17-A.14/A.15 bounded CRT ext page (`crt_ext_stubs.S`, 34 MSVCRT exports), `EXTTEST.EXE` (4096 bytes), cross-platform host tests, and aggregate `make test` wiring (host verified on Windows MSYS2)
+- [x] Phase 17-A.16 exact `baap programming.exe` import matrix reconciliation (116/145 static and dynamic matches, 0 mismatches; 29 unresolved documented in `docs/PHASE17_COMPLETION_REPORT.md`)
+- [ ] Linux full `make test`, UEFI image build, and QEMU guest acceptance (`FILETEST.EXE`, `EXTTEST.EXE`, and regression fixtures)
+- [ ] Remaining 29 target import entries (Phase 18 threads/context/SEH/unwind, Phase 19 DLL/CRT internals, 6 deferred CRT time/wide-stream APIs)

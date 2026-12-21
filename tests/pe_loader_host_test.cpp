@@ -624,14 +624,19 @@ namespace Process
             using namespace Process::WinAPI;
             const uint64_t crt = stub_base + CRT_STATE_OFFSET;
             const uint64_t ext = stub_base + CRT_CODE_OFFSET;
-            uint64_t data_pa = 0, code_pa = 0, cmd_pa = 0;
-            V::UserPagePermissions data_perms = 0, code_perms = 0;
+            const uint64_t ext2 = stub_base + CRT_CODE2_OFFSET;
+            uint64_t data_pa = 0, code_pa = 0, code2_pa = 0, cmd_pa = 0;
+            V::UserPagePermissions data_perms = 0, code_perms = 0, code2_perms = 0;
             const bool mapped = V::translate_user_in_address_space(&g_child.space,crt,&data_pa,true) &&
                 V::translate_user_in_address_space(&g_child.space,ext,&code_pa,false) &&
+                V::translate_user_in_address_space(&g_child.space,ext2,&code2_pa,false) &&
                 V::translate_user_in_address_space(&g_child.space,stub_base+PAGE,&cmd_pa,false) &&
                 V::user_page_permissions_in_address_space(&g_child.space,crt,&data_perms) &&
-                V::user_page_permissions_in_address_space(&g_child.space,ext,&code_perms);
-            CHECK(mapped && data_perms == V::USER_PAGE_READ_WRITE && code_perms == V::USER_PAGE_READ_EXECUTE);
+                V::user_page_permissions_in_address_space(&g_child.space,ext,&code_perms) &&
+                V::user_page_permissions_in_address_space(&g_child.space,ext2,&code2_perms);
+            CHECK(mapped && data_perms == V::USER_PAGE_READ_WRITE &&
+                  code_perms == V::USER_PAGE_READ_EXECUTE &&
+                  code2_perms == V::USER_PAGE_READ_EXECUTE);
             if (mapped)
             {
                 const auto* state = Memory::phys_to_ptr(data_pa);
@@ -663,7 +668,7 @@ namespace Process
             uint8_t startup[80]{};
             const uint8_t expected[16] = {1,2,3,4,5,6,7,8,0,0,0,0,0,0,0,0};
             uint64_t callback1 = 0, callback2 = 0, entry = 0;
-            bool ok = user_gs_base == user_stack_top + 40 + 3 * PAGE &&
+            bool ok = user_gs_base == user_stack_top + 40 + 4 * PAGE &&
                 user_entry == user_gs_base + PAGE &&
                 read(image_base + 0x20f0, &index, 4) && index == 0 &&
                 read(user_gs_base + 0x30, &self, 8) && self == user_gs_base &&
@@ -707,7 +712,7 @@ namespace Process
             const uint64_t image_base = g_child.gs_base ?
                 g_child.stack_top + 40 - (g_child.image_pages + 6) * PAGE : g_child.entry - PAGE;
             const uint64_t image_end = image_base + g_child.image_pages * PAGE;
-            const uint64_t end = g_child.stack_top + 40 + (g_child.gs_base ? 5 * PAGE : 2 * PAGE);
+            const uint64_t end = g_child.stack_top + 40 + (g_child.gs_base ? 6 * PAGE : 3 * PAGE);
             const bool range_ok = g_child.active && process_id == 42 &&
                 allocation_base == image_base && base == g_child.tracked_end &&
                 size != 0 && (base % PAGE) == 0 && (size % PAGE) == 0 &&
@@ -747,7 +752,7 @@ namespace Process
         if (!g_child.active || process_id != 42)
             return false;
         CHECK(g_child.tracked_count > 0);
-        CHECK(g_child.tracked_end == g_child.stack_top + 40 + (g_child.gs_base ? 5 * PAGE : 2 * PAGE));
+        CHECK(g_child.tracked_end == g_child.stack_top + 40 + (g_child.gs_base ? 6 * PAGE : 3 * PAGE));
         if (exit_code)
             *exit_code = 77;
         const bool destroyed = V::destroy_address_space(&g_child.space);

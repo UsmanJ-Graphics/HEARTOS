@@ -43,7 +43,7 @@ def build(path):
     iats = {}
     for i,(dll,names) in enumerate((
         ('KERNEL32.dll',('ExitProcess','SetLastError','GetLastError','CreateFileA')),
-        ('MSVCRT.dll',('fopen','fclose','fread','fwrite','printf','fseek','ftell','rewind','feof','ferror','clearerr','fgetc','ungetc','fputc','fgets','fputs','fflush','fgetpos','fsetpos','setvbuf','_fileno','_filelengthi64','_lseeki64','_fdopen')),
+        ('MSVCRT.dll',('fopen','fclose','fread','fwrite','printf','fseek','ftell','rewind','feof','ferror','clearerr','fgetc','ungetc','fputc','fgets','fputs','fflush','fgetpos','fsetpos','setvbuf','_fileno','_filelengthi64','_lseeki64','_fdopen','_open','_close','_read','_write')),
     )):
         mod=alloc(dll.encode()+b'\0')
         ilt=alloc(bytes((len(names)+1)*8),8)
@@ -58,7 +58,7 @@ def build(path):
     wm=alloc(b'wb\0'); rm=alloc(b'rb\0'); am=alloc(b'a+b\0')
     payload=alloc(b'Hello HeartOS!\0')
     output=alloc(bytes(15)); linebuf=alloc(bytes(32)); suffix=alloc(b'\n\0'); saved_pos=alloc(bytes(8),8)
-    success=alloc(b'Win64 CRT file stream and fdopen round trip passed.\n\0')
+    success=alloc(b'Win64 CRT file stream, fdopen and raw descriptor round trip passed.\n\0')
     code=bytearray(); failures=[]
     def emit(b): code.extend(b)
     def rel(op,rva): emit(op+struct.pack('<i',rva-(0x1000+len(code)+len(op)+4)))
@@ -164,6 +164,7 @@ def build(path):
     call('_lseeki64'); emit(b'\x48\x83\xf8\x01'); branch()
     attach(rm); branch(0x84); emit(b'\x49\x89\xc4')
     attach(rm); branch() # duplicate ownership rejected
+    emit(b'\x44\x89\xe9'); call('_close'); imm(b'\x3d',-1); branch() # stream owns fd
     emit(b'\x4c\x89\xe1'); call('_fileno'); emit(b'\x44\x39\xe8'); branch()
     emit(b'\x4c\x89\xe1'); call('ftell'); imm(b'\x3d',1); branch()
     emit(b'\x4c\x89\xe1'); call('fgetc'); imm(b'\x3d',ord('e')); branch()
@@ -171,6 +172,18 @@ def build(path):
     attach(rm); branch() # stale descriptor rejected
     emit(b'\x44\x89\xe9'); call('_filelengthi64'); emit(b'\x48\x83\xf8\xff'); branch()
     imm(b'\xb9',-1); rel(b'\x48\x8d\x15',rm); call('_fdopen'); emit(b'\x48\x85\xc0'); branch()
+    # Raw binary descriptor round trip, then reject a stale descriptor.
+    rel(b'\x48\x8d\x0d',path_rva); imm(b'\xba',0x8002); emit(b'\x45\x31\xc0')
+    call('_open'); emit(b'\x83\xf8\xff'); branch(0x84)
+    emit(b'\x41\x89\xc5')
+    emit(b'\x44\x89\xe9'); rel(b'\x48\x8d\x15',suffix); imm(b'\x41\xb8',1)
+    call('_write'); imm(b'\x3d',1); branch()
+    seek64(0,0,0)
+    emit(b'\x44\x89\xe9'); rel(b'\x48\x8d\x15',output); imm(b'\x41\xb8',1)
+    call('_read'); imm(b'\x3d',1); branch()
+    rel(b'\x48\x8d\x0d',output); emit(b'\x80\x39\x0a'); branch()
+    emit(b'\x44\x89\xe9'); call('_close'); emit(b'\x85\xc0'); branch()
+    emit(b'\x44\x89\xe9'); call('_close'); imm(b'\x3d',-1); branch()
     rel(b'\x48\x8d\x0d',success); call('printf')
     imm(b'\xb9',0); call('ExitProcess'); emit(b'\x0f\x0b')
     fail=len(code); imm(b'\xb9',1); call('ExitProcess'); emit(b'\x0f\x0b')

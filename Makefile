@@ -421,8 +421,11 @@ $(BUILD)/LINETEST.EXE: scripts/build_crt_line_pe64.py | $(BUILD)
 $(BUILD)/FILETEST.EXE: scripts/build_crt_file_pe64.py | $(BUILD)
 	$(PYTHON) $< $@
 
-prepare-ahci-launcher-disk: $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF $(BUILD)/BADPTR.ELF $(BUILD)/LOWBASE.EXE $(BUILD)/REALLOC.EXE $(BUILD)/ATOMTEST.EXE $(BUILD)/TLSTEST.EXE $(BUILD)/CRITSECT.EXE $(BUILD)/STRTEST.EXE $(BUILD)/DBCSTEST.EXE $(BUILD)/WIDETEST.EXE $(BUILD)/MODULETEST.EXE $(BUILD)/VIRTUALQUERY.EXE $(BUILD)/VPROTECT.EXE $(BUILD)/TERMTEST.EXE $(BUILD)/TLSREJ.EXE $(BUILD)/LOCTEST.EXE $(BUILD)/TLSINIT.EXE $(BUILD)/CLOCKTST.EXE $(BUILD)/CRTTEST.EXE $(BUILD)/COUTTEST.EXE $(BUILD)/CINTEST.EXE $(BUILD)/LINETEST.EXE $(BUILD)/FILETEST.EXE | $(BUILD)
-	$(PYTHON) scripts/create_ahci_test_disk.py $(AHCI_LAUNCHER_DISK) $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF $(BUILD)/BADPTR.ELF $(BUILD)/LOWBASE.EXE $(BUILD)/REALLOC.EXE $(BUILD)/ATOMTEST.EXE $(BUILD)/TLSTEST.EXE $(BUILD)/CRITSECT.EXE $(BUILD)/STRTEST.EXE $(BUILD)/DBCSTEST.EXE $(BUILD)/WIDETEST.EXE $(BUILD)/MODULETEST.EXE $(BUILD)/VIRTUALQUERY.EXE $(BUILD)/VPROTECT.EXE $(BUILD)/TERMTEST.EXE $(BUILD)/TLSREJ.EXE $(BUILD)/LOCTEST.EXE $(BUILD)/TLSINIT.EXE $(BUILD)/CLOCKTST.EXE $(BUILD)/CRTTEST.EXE $(BUILD)/COUTTEST.EXE $(BUILD)/CINTEST.EXE $(BUILD)/LINETEST.EXE $(BUILD)/FILETEST.EXE
+$(BUILD)/EXTTEST.EXE: scripts/build_crt_ext_pe64.py | $(BUILD)
+	$(PYTHON) $< $@
+
+prepare-ahci-launcher-disk: $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF $(BUILD)/BADPTR.ELF $(BUILD)/LOWBASE.EXE $(BUILD)/REALLOC.EXE $(BUILD)/ATOMTEST.EXE $(BUILD)/TLSTEST.EXE $(BUILD)/CRITSECT.EXE $(BUILD)/STRTEST.EXE $(BUILD)/DBCSTEST.EXE $(BUILD)/WIDETEST.EXE $(BUILD)/MODULETEST.EXE $(BUILD)/VIRTUALQUERY.EXE $(BUILD)/VPROTECT.EXE $(BUILD)/TERMTEST.EXE $(BUILD)/TLSREJ.EXE $(BUILD)/LOCTEST.EXE $(BUILD)/TLSINIT.EXE $(BUILD)/CLOCKTST.EXE $(BUILD)/CRTTEST.EXE $(BUILD)/COUTTEST.EXE $(BUILD)/CINTEST.EXE $(BUILD)/LINETEST.EXE $(BUILD)/FILETEST.EXE $(BUILD)/EXTTEST.EXE | $(BUILD)
+	$(PYTHON) scripts/create_ahci_test_disk.py $(AHCI_LAUNCHER_DISK) $(BUILD)/HELLO.ELF $(BUILD)/PROBE.ELF $(BUILD)/CAPTEST.ELF $(BUILD)/HELLO.EXE $(BUILD)/MEMTEST.EXE $(BUILD)/BADWRITE.ELF $(BUILD)/BADPTR.ELF $(BUILD)/LOWBASE.EXE $(BUILD)/REALLOC.EXE $(BUILD)/ATOMTEST.EXE $(BUILD)/TLSTEST.EXE $(BUILD)/CRITSECT.EXE $(BUILD)/STRTEST.EXE $(BUILD)/DBCSTEST.EXE $(BUILD)/WIDETEST.EXE $(BUILD)/MODULETEST.EXE $(BUILD)/VIRTUALQUERY.EXE $(BUILD)/VPROTECT.EXE $(BUILD)/TERMTEST.EXE $(BUILD)/TLSREJ.EXE $(BUILD)/LOCTEST.EXE $(BUILD)/TLSINIT.EXE $(BUILD)/CLOCKTST.EXE $(BUILD)/CRTTEST.EXE $(BUILD)/COUTTEST.EXE $(BUILD)/CINTEST.EXE $(BUILD)/LINETEST.EXE $(BUILD)/FILETEST.EXE $(BUILD)/EXTTEST.EXE
 
 $(BUILD)/fat32_path_host_test: tests/fat32_path_host_test.cpp kernel/filesystem/fat32.cpp kernel/filesystem/vfs.cpp kernel/filesystem/fat32.hpp kernel/filesystem/vfs.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \
@@ -444,13 +447,13 @@ $(BUILD)/elf64_host_test: tests/elf64_host_test.cpp kernel/process/elf64.cpp ker
 test-elf64: $(BUILD)/elf64_host_test
 	$(BUILD)/elf64_host_test
 
-$(BUILD)/pe64_host_test: tests/pe64_host_test.cpp kernel/process/pe64.cpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/pe64.hpp kernel/process/crt_file_stubs.hpp | $(BUILD)
+$(BUILD)/pe64_host_test: tests/pe64_host_test.cpp kernel/process/pe64.cpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/pe64.hpp kernel/process/crt_file_stubs.hpp kernel/process/crt_ext_stubs.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. $< kernel/process/pe64.cpp kernel/process/winapi_compat.cpp -o $@
 
 test-pe64: $(BUILD)/pe64_host_test
 	$(BUILD)/pe64_host_test
 
-$(BUILD)/pe_loader_host_test: tests/pe_loader_host_test.cpp kernel/process/pe_loader.cpp kernel/process/pe64.cpp kernel/filesystem/vfs.cpp kernel/memory/virtual.cpp kernel/memory/physical.cpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/pe64.hpp kernel/process/crt_file_stubs.hpp | $(BUILD)
+$(BUILD)/pe_loader_host_test: tests/pe_loader_host_test.cpp kernel/process/pe_loader.cpp kernel/process/pe64.cpp kernel/filesystem/vfs.cpp kernel/memory/virtual.cpp kernel/memory/physical.cpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/pe64.hpp kernel/process/crt_file_stubs.hpp kernel/process/crt_ext_stubs.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \
 		tests/pe_loader_host_test.cpp kernel/process/pe_loader.cpp \
 		kernel/process/pe64.cpp kernel/process/winapi_compat.cpp \
@@ -460,7 +463,7 @@ $(BUILD)/pe_loader_host_test: tests/pe_loader_host_test.cpp kernel/process/pe_lo
 test-pe-loader: $(BUILD)/pe_loader_host_test
 	$(BUILD)/pe_loader_host_test
 
-$(BUILD)/winapi_compat_host_test: tests/winapi_compat_host_test.cpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/pe64.hpp kernel/process/crt_file_stubs.hpp | $(BUILD)
+$(BUILD)/winapi_compat_host_test: tests/winapi_compat_host_test.cpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/pe64.hpp kernel/process/crt_file_stubs.hpp kernel/process/crt_ext_stubs.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. $< kernel/process/winapi_compat.cpp -o $@
 
 test-winapi-compat: $(BUILD)/winapi_compat_host_test
@@ -543,7 +546,7 @@ $(BUILD)/virtual_memory_host_test: tests/virtual_memory_host_test.cpp kernel/mem
 test-virtual-memory: $(BUILD)/virtual_memory_host_test
 	$(BUILD)/virtual_memory_host_test
 
-$(BUILD)/elf64_disk_host_test: tests/elf64_disk_host_test.cpp kernel/process/elf64.cpp kernel/process/pe64.cpp kernel/filesystem/fat32.cpp kernel/filesystem/vfs.cpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/pe64.hpp kernel/process/crt_file_stubs.hpp | $(BUILD)
+$(BUILD)/elf64_disk_host_test: tests/elf64_disk_host_test.cpp kernel/process/elf64.cpp kernel/process/pe64.cpp kernel/filesystem/fat32.cpp kernel/filesystem/vfs.cpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/pe64.hpp kernel/process/crt_file_stubs.hpp kernel/process/crt_ext_stubs.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \
 		tests/elf64_disk_host_test.cpp kernel/process/elf64.cpp \
 		kernel/process/pe64.cpp kernel/process/winapi_compat.cpp \
@@ -631,10 +634,17 @@ kernel/process/crt_file_stubs.hpp: scripts/crt_file_stubs.S scripts/generate_crt
 .PHONY: test-crt-file-generated
 test-crt-file-generated: kernel/process/crt_file_stubs.hpp
 	$(PYTHON) scripts/generate_crt_file_pe64.py --check $<
+
+kernel/process/crt_ext_stubs.hpp: scripts/crt_ext_stubs.S scripts/generate_crt_ext_pe64.py
+	$(PYTHON) scripts/generate_crt_ext_pe64.py $@
+
+.PHONY: test-crt-ext-generated
+test-crt-ext-generated: kernel/process/crt_ext_stubs.hpp
+	$(PYTHON) scripts/generate_crt_ext_pe64.py --check $<
 test-reproducible-fixtures:
 	$(PYTHON) tests/reproducible_fixture_test.py
 
-$(BUILD)/winapi_compat.o: kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/pe64.hpp kernel/process/crt_console_stubs.hpp kernel/process/crt_format_stubs.hpp kernel/process/crt_input_stubs.hpp kernel/process/crt_file_stubs.hpp | $(BUILD)
+$(BUILD)/winapi_compat.o: kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/pe64.hpp kernel/process/crt_console_stubs.hpp kernel/process/crt_format_stubs.hpp kernel/process/crt_input_stubs.hpp kernel/process/crt_file_stubs.hpp kernel/process/crt_ext_stubs.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 # Host check of the generated CAPTEST.ELF bytes; does not run ring-3 code.
@@ -691,6 +701,17 @@ test:
 	$(MAKE) test-reproducible-fixtures
 	$(MAKE) test-capability-probe
 	$(MAKE) test-overwrite-pointer-probe
+	$(MAKE) test-crt-file-generated
+	$(MAKE) test-crt-file
+	$(MAKE) test-crt-ext-generated
+	$(MAKE) test-crt-ext
+	$(MAKE) test-crt-console
+	$(MAKE) test-crt-format
+	$(MAKE) test-crt-input
+	$(MAKE) test-crt-line
+	$(MAKE) test-crt-startup
+	$(MAKE) test-crt-locale-c11
+	$(MAKE) test-rtc-utc
 	$(MAKE) test-syscall-buffer-probe
 
 test-filesystem: $(BUILD)/fat32_path_host_test prepare-ahci-test-disk
@@ -783,10 +804,19 @@ test-crt-line: $(BUILD)/crt_line_host_test
 $(BUILD)/crt_file_native.bin: scripts/crt_file_stubs.S | $(BUILD)
 	as --64 --defsym NATIVE_TEST=1 $< -o $(BUILD)/crt_file_native.o
 	objcopy -O binary -j .text $(BUILD)/crt_file_native.o $@
-$(BUILD)/crt_file_host_test: tests/crt_file_host_test.cpp kernel/process/winapi_compat.cpp kernel/process/crt_file_stubs.hpp | $(BUILD)
+$(BUILD)/crt_file_host_test: tests/crt_file_host_test.cpp kernel/process/winapi_compat.cpp kernel/process/crt_file_stubs.hpp kernel/process/crt_console.hpp kernel/process/winapi_compat.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. tests/crt_file_host_test.cpp kernel/process/winapi_compat.cpp -o $@
 test-crt-file: test-crt-file-generated $(BUILD)/crt_file_native.bin $(BUILD)/crt_file_host_test
 	$(BUILD)/crt_file_host_test $(BUILD)/crt_file_native.bin
+
+.PHONY: test-crt-ext
+$(BUILD)/crt_ext_native.bin: scripts/crt_ext_stubs.S | $(BUILD)
+	as --64 --defsym NATIVE_TEST=1 $< -o $(BUILD)/crt_ext_native.o
+	objcopy -O binary -j .text $(BUILD)/crt_ext_native.o $@
+$(BUILD)/crt_ext_host_test: tests/crt_ext_host_test.cpp kernel/process/winapi_compat.cpp kernel/process/crt_ext_stubs.hpp kernel/process/crt_file_stubs.hpp kernel/process/winapi_compat.hpp | $(BUILD)
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. tests/crt_ext_host_test.cpp kernel/process/winapi_compat.cpp -o $@
+test-crt-ext: test-crt-ext-generated $(BUILD)/crt_file_native.bin $(BUILD)/crt_ext_native.bin $(BUILD)/crt_ext_host_test
+	$(BUILD)/crt_ext_host_test $(BUILD)/crt_file_native.bin $(BUILD)/crt_ext_native.bin
 
 .PHONY: test-crt-locale-c11
 

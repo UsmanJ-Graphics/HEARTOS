@@ -116,10 +116,52 @@ constexpr uint32_t SET_LAST_ERROR_OFFSET = 0x680;
     constexpr uint32_t TLS_GET_VALUE_OFFSET = 0x137;
     constexpr uint32_t TLS_SET_VALUE_OFFSET = 0x141;
 
-    // Separate process-private RW state and RX extension, immediately after
+    // Separate process-private RW state and RX extensions, immediately after
     // the four stack pages. Old 4 KiB stub and command-line offsets do not move.
     constexpr uint32_t CRT_STATE_OFFSET = 0x6000;
     constexpr uint32_t CRT_CODE_OFFSET = 0x7000;
+    constexpr uint32_t CRT_CODE2_OFFSET = 0x8000;
+    constexpr uint32_t CRT_EXIT_STATE = 0xe20;
+    constexpr uint32_t CRT_APP_TYPE = 0xe24;
+    constexpr uint32_t CRT_ONEXIT_COUNT = 0xe28;
+    constexpr uint32_t CRT_USER_MATHERR = 0xe30;
+    constexpr uint32_t CRT_ONEXIT_TABLE = 0xe40;
+    constexpr size_t CRT_ONEXIT_MAX = 32;
+    constexpr uint32_t CRT_ONEXIT_OFFSET = CRT_CODE2_OFFSET + 0x000;
+    constexpr uint32_t CRT_ATEXIT_OFFSET = CRT_CODE2_OFFSET + 0x040;
+    constexpr uint32_t CRT_CEXIT_OFFSET = CRT_CODE2_OFFSET + 0x080;
+    constexpr uint32_t CRT_EXIT_OFFSET = CRT_CODE2_OFFSET + 0x0e0;
+    constexpr uint32_t CRT_UNDERSCORE_EXIT_OFFSET = CRT_CODE2_OFFSET + 0x110;
+    constexpr uint32_t CRT_ABORT_OFFSET = CRT_CODE2_OFFSET + 0x130;
+    constexpr uint32_t CRT_AMSG_EXIT_OFFSET = CRT_CODE2_OFFSET + 0x150;
+    constexpr uint32_t CRT_SET_APP_TYPE_OFFSET = CRT_CODE2_OFFSET + 0x190;
+    constexpr uint32_t CRT_SETUSERMATHERR_OFFSET = CRT_CODE2_OFFSET + 0x1a0;
+    constexpr uint32_t CRT_LCONV_INIT_OFFSET = CRT_CODE2_OFFSET + 0x1b0;
+    constexpr uint32_t CRT_FSTAT64_OFFSET = CRT_CODE2_OFFSET + 0x200;
+    constexpr uint32_t CRT_EOF_OFFSET = CRT_CODE2_OFFSET + 0x2a0;
+    constexpr uint32_t CRT_TELLI64_OFFSET = CRT_CODE2_OFFSET + 0x310;
+    constexpr uint32_t CRT_TELL_OFFSET = CRT_CODE2_OFFSET + 0x320;
+    constexpr uint32_t CRT_LSEEK_OFFSET = CRT_CODE2_OFFSET + 0x360;
+    constexpr uint32_t CRT_SETMODE_OFFSET = CRT_CODE2_OFFSET + 0x3a0;
+    constexpr uint32_t CRT_STRERROR_OFFSET = CRT_CODE2_OFFSET + 0x410;
+    constexpr uint32_t CRT_STRNLEN_OFFSET = CRT_CODE2_OFFSET + 0x4c0;
+    constexpr uint32_t CRT_STRCHR_OFFSET = CRT_CODE2_OFFSET + 0x4e0;
+    constexpr uint32_t CRT_STRRCHR_OFFSET = CRT_CODE2_OFFSET + 0x510;
+    constexpr uint32_t CRT_STRNCPY_OFFSET = CRT_CODE2_OFFSET + 0x540;
+    constexpr uint32_t CRT_ISDIGIT_OFFSET = CRT_CODE2_OFFSET + 0x580;
+    constexpr uint32_t CRT_ISALPHA_OFFSET = CRT_CODE2_OFFSET + 0x598;
+    constexpr uint32_t CRT_ISALNUM_OFFSET = CRT_CODE2_OFFSET + 0x5b8;
+    constexpr uint32_t CRT_ISXDIGIT_OFFSET = CRT_CODE2_OFFSET + 0x5e0;
+    constexpr uint32_t CRT_TOUPPER_OFFSET = CRT_CODE2_OFFSET + 0x610;
+    constexpr uint32_t CRT_TOLOWER_OFFSET = CRT_CODE2_OFFSET + 0x630;
+    constexpr uint32_t CRT_STRTOULL_OFFSET = CRT_CODE2_OFFSET + 0x800;
+    constexpr uint32_t CRT_STRTOLL_OFFSET = CRT_CODE2_OFFSET + 0x840;
+    constexpr uint32_t CRT_STRTOUL_OFFSET = CRT_CODE2_OFFSET + 0x8c0;
+    constexpr uint32_t CRT_STRTOL_OFFSET = CRT_CODE2_OFFSET + 0x900;
+    constexpr uint32_t CRT_ATOI_OFFSET = CRT_CODE2_OFFSET + 0x960;
+    constexpr uint32_t CRT_ATOL_OFFSET = CRT_CODE2_OFFSET + 0x970;
+    constexpr uint32_t CRT_ATOI64_OFFSET = CRT_CODE2_OFFSET + 0x980;
+    static_assert(CRT_ONEXIT_TABLE + CRT_ONEXIT_MAX * 8 <= STUB_PAGE_SIZE, "CRT onexit table bounds");
     constexpr uint32_t CRT_ERRNO_OFFSET = CRT_CODE_OFFSET;
     constexpr uint32_t CRT_DOSERRNO_OFFSET = CRT_CODE_OFFSET + 0x10;
     constexpr uint32_t CRT_GETMAINARGS_OFFSET = CRT_CODE_OFFSET + 0x20;
@@ -150,6 +192,8 @@ constexpr uint32_t SET_LAST_ERROR_OFFSET = 0x680;
     constexpr uint32_t CRT_LOCALECONV_OFFSET = CRT_CODE_OFFSET + 0x7c0;
     constexpr uint32_t CRT_LCONV = 0xb10;
     constexpr uint32_t CRT_LCONV_STRINGS = CRT_LCONV + 88;
+    constexpr uint32_t CRT_OPEN_OFFSET = CRT_CODE_OFFSET + 0x9b6;
+    constexpr uint32_t CRT_CLOSE_OFFSET = CRT_CODE_OFFSET + 0xc91;
     constexpr uint32_t CRT_FDOPEN_OFFSET = CRT_CODE_OFFSET + 0xb2c;
     constexpr uint32_t CRT_FOPEN_OFFSET = CRT_CODE_OFFSET + 0x800;
     constexpr uint32_t CRT_FCLOSE_OFFSET = CRT_CODE_OFFSET + 0x920;
@@ -173,7 +217,8 @@ constexpr uint32_t SET_LAST_ERROR_OFFSET = 0x680;
     constexpr uint32_t CRT_FSETPOS_OFFSET = CRT_CODE_OFFSET + 0xdf0;
     constexpr uint32_t CRT_FILE_SLOTS = 0xc00;
     static_assert(CRT_LCONV >= 0xb04 && CRT_LCONV_STRINGS + 3 <= CRT_FILE_SLOTS, "locale state bounds");
-    static_assert(CRT_FILE_SLOTS + 8 * 48 <= STUB_PAGE_SIZE, "file slots bounds");
+    static_assert(CRT_FILE_SLOTS + 8 * 48 <= 0xe00, "file slots/native hooks overlap");
+    static_assert(0xe10 <= CRT_EXIT_STATE, "native hooks/exit state overlap");
     constexpr uint32_t CRT_LINE_THUNK = 0x780;
     constexpr uint32_t CRT_INPUT_PUSHBACK = 0xb00;
     constexpr uint32_t CRT_CONSOLE_THUNK = 0x3c0;
@@ -198,6 +243,7 @@ constexpr uint32_t SET_LAST_ERROR_OFFSET = 0x680;
                               const uint8_t* command_line, size_t command_line_size,
                               uint64_t guest_base);
     bool build_crt_code_page(uint8_t* page, size_t page_size);
+    bool build_crt_code2_page(uint8_t* page, size_t page_size);
 
     enum class Error : uint8_t
     {

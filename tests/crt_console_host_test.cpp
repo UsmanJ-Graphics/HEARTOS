@@ -21,6 +21,14 @@ template<class T> T read(const uint8_t* p, size_t offset)
 
 static void test_copy()
 {
+    CHECK(crt_file_io_route(false,0,99,3,256)==0);
+    CHECK(crt_file_io_route(true,2,1,3,256)==0);
+    CHECK(crt_file_io_route(false,3,99,3,256)==1);
+    CHECK(crt_file_io_route(true,3,0,3,256)==2);
+    CHECK(crt_file_io_route(true,3,1,3,256)==-1);
+    CHECK(crt_file_io_route(false,256,0,3,256)==-1);
+    CHECK(crt_file_io_route(true,UINT32_MAX,0,3,256)==-1);
+
     constexpr uint64_t base=0x2000;
     char backing[257]{};
     std::string output;

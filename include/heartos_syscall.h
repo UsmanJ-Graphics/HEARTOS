@@ -121,6 +121,8 @@
 #define HEARTOS_SYSCALL_CRT_CONSOLE_FGETS 84
 /* Validate descriptor access/append mode for bounded CRT fdopen. */
 #define HEARTOS_SYSCALL_CRT_FDOPEN 85
+#define HEARTOS_SYSCALL_CRT_OPEN 86
+#define HEARTOS_SYSCALL_CRT_CLOSE 87
 /* Bounded module-name and built-in export lookup for the current process. */
 #define HEARTOS_SYSCALL_GET_BUILTIN_MODULE_HANDLE 76
 #define HEARTOS_SYSCALL_GET_BUILTIN_PROC_ADDRESS 77

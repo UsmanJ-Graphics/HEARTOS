@@ -367,9 +367,9 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
     /* The frame points at vector,error,RIP,CS,RFLAGS; saved GP registers
        immediately precede it in the order documented by isr.asm. */
     uint64_t& number = interrupt_frame[-1]; /* saved RAX */
-    const uint64_t argument1 = interrupt_frame[-7]; /* saved RDI */
-    const uint64_t argument2 = interrupt_frame[-6]; /* saved RSI */
-    const uint64_t argument3 = interrupt_frame[-4]; /* saved RDX */
+    uint64_t argument1 = interrupt_frame[-7]; /* saved RDI */
+    uint64_t argument2 = interrupt_frame[-6]; /* saved RSI */
+    uint64_t argument3 = interrupt_frame[-4]; /* saved RDX */
     const uint64_t argument4 = interrupt_frame[-2]; /* saved RBX */
     const uint64_t argument5 = interrupt_frame[-8]; /* saved R8 */
     const uint64_t saved_rcx = interrupt_frame[-3];
@@ -739,6 +739,24 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
             __asm__ __volatile__("sti; hlt; cli" ::: "memory");
         number = 0;
         return 0;
+    }
+
+    // Raw CRT descriptor I/O shares the existing file syscall validation.
+    // Console descriptors and string-mode console writes retain their old path.
+    if (number == Syscall::CRT_CONSOLE_READ || number == Syscall::CRT_CONSOLE_WRITE)
+    {
+        const auto route = Process::WinAPI::crt_file_io_route(
+            number == Syscall::CRT_CONSOLE_WRITE, saved_rcx, saved_r9,
+            Process::FIRST_FILE_DESCRIPTOR, Process::FIRST_EVENT_HANDLE);
+        if (route != 0)
+        {
+            number = route < 0 ? EBADF_VALUE :
+                (route == 1 ? Syscall::READ_FILE : Syscall::WRITE_FILE);
+            if (route < 0) return 0;
+            argument1 = saved_rcx;
+            argument2 = argument3;
+            argument3 = argument5;
+        }
     }
 
     if (number == Syscall::CRT_CONSOLE_READ || number == Syscall::CRT_CONSOLE_FGETS)
@@ -1234,6 +1252,29 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         return 0;
     }
 
+    if (number == Syscall::CRT_OPEN)
+    {
+        const int flags = argument2 > UINT32_MAX ? -22 :
+            Process::WinAPI::crt_open_flags(static_cast<uint32_t>(argument2));
+        if (flags < 0) { number = EINVAL_VALUE; return 0; }
+        argument2 = static_cast<uint32_t>(flags);
+        number = Syscall::OPEN_FILE;
+    }
+    if (number == Syscall::CRT_CLOSE)
+    {
+        const uint32_t fd = static_cast<uint32_t>(argument1);
+        if (fd < Process::FIRST_FILE_DESCRIPTOR || fd >= Process::FIRST_EVENT_HANDLE)
+        { number = EBADF_VALUE; return 0; }
+        // Compatibility guard, not an authorization boundary: the FILE slots
+        // are guest-owned. Copy safely before closing any kernel descriptor.
+        uint32_t slots[8 * 12];
+        if (!Memory::Virtual::copy_from_user(slots, argument2, sizeof(slots)))
+        { number = EFAULT_VALUE; return 0; }
+        if (Process::WinAPI::crt_stream_owns_fd(slots, fd))
+        { number = EBADF_VALUE; return 0; }
+        number = static_cast<uint64_t>(static_cast<int64_t>(Process::close_file(fd)));
+        return 0;
+    }
     if (number == Syscall::OPEN_FILE)
     {
         char path[VFS::MAX_PATH_LENGTH + 1];

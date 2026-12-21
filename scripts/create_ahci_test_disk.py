@@ -98,9 +98,9 @@ def make_long_name_entries(name: str, short_name: bytes):
 
 
 def main() -> None:
-    if len(sys.argv) not in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30):
+    if len(sys.argv) not in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31):
         raise SystemExit(
-            f"usage: {sys.argv[0]} OUTPUT.img [HELLO.ELF [PROBE.ELF [CAPABILITY.ELF [HELLO.EXE [MEMTEST.EXE [BADWRITE.ELF [BADPTR.ELF [LOWBASE.EXE [REALLOC.EXE [ATOMTEST.EXE [TLSTEST.EXE [CRITSECT.EXE [STRTEST.EXE [DBCSTEST.EXE [WIDETEST.EXE [MODULETEST.EXE [VIRTUALQUERY.EXE [VPROTECT.EXE [TERMTEST.EXE [TLSREJ.EXE [LOCTEST.EXE [TLSINIT.EXE [CLOCKTST.EXE [CRTTEST.EXE [COUTTEST.EXE [CINTEST.EXE [LINETEST.EXE]]]]]]]]]]]]]]]]]]]]]]]]]]]]]"
+            f"usage: {sys.argv[0]} OUTPUT.img [HELLO.ELF ... [FILETEST.EXE [EXTTEST.EXE]]]"
         )
 
     image_path = pathlib.Path(sys.argv[1])
@@ -138,6 +138,9 @@ def main() -> None:
     file_pe = pathlib.Path(sys.argv[29]).read_bytes() if len(sys.argv) >= 30 else None
     if file_pe is not None and (not file_pe or len(file_pe) > 4096):
         raise SystemExit("FILETEST.EXE must fit within the 4096-byte VFS file limit")
+    ext_pe = pathlib.Path(sys.argv[30]).read_bytes() if len(sys.argv) >= 31 else None
+    if ext_pe is not None and (not ext_pe or len(ext_pe) > 4096):
+        raise SystemExit("EXTTEST.EXE must fit within the 4096-byte VFS file limit")
     if console_pe is not None and (not console_pe or len(console_pe) > 4096):
         raise SystemExit("COUTTEST.EXE must fit within the 4096-byte VFS file limit")
     if crt_pe is not None and (not crt_pe or len(crt_pe) > 4096):
@@ -290,7 +293,9 @@ def main() -> None:
     line_cluster_count = ((len(line_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE if line_pe is not None else 0)
     file_first_cluster = line_first_cluster + line_cluster_count
     file_cluster_count = (len(file_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE if file_pe is not None else 0
-    root_extra_cluster = file_first_cluster + file_cluster_count
+    ext_first_cluster = file_first_cluster + file_cluster_count
+    ext_cluster_count = (len(ext_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE if ext_pe is not None else 0
+    root_extra_cluster = ext_first_cluster + ext_cluster_count
     image_path.parent.mkdir(parents=True, exist_ok=True)
 
     entries = bytearray(ENTRY_COUNT * ENTRY_SIZE)
@@ -522,6 +527,10 @@ def main() -> None:
         for index in range(file_cluster_count):
             nxt = file_first_cluster + index + 1 if index + 1 < file_cluster_count else 0x0FFFFFFF
             struct.pack_into("<I", fat, (file_first_cluster + index) * 4, nxt)
+    if ext_pe is not None:
+        for index in range(ext_cluster_count):
+            nxt = ext_first_cluster + index + 1 if index + 1 < ext_cluster_count else 0x0FFFFFFF
+            struct.pack_into("<I", fat, (ext_first_cluster + index) * 4, nxt)
     if line_pe is not None:
         for index in range(line_cluster_count):
             next_cluster = (line_first_cluster + index + 1
@@ -689,6 +698,11 @@ def main() -> None:
             root_extra_directory[start:start + 32] = make_directory_entry(
                 b"FILETESTEXE", 0x20, file_first_cluster, len(file_pe))
             directory_slot += 1
+        if ext_pe is not None:
+            start = directory_slot * 32
+            root_extra_directory[start:start + 32] = make_directory_entry(
+                b"EXTTEST EXE", 0x20, ext_first_cluster, len(ext_pe))
+            directory_slot += 1
         if directory_slot * 32 > len(root_extra_directory):
             raise SystemExit("extra root directory entries exceed allocated clusters")
 
@@ -845,6 +859,9 @@ def main() -> None:
         if file_pe is not None:
             image.seek((first_data_lba + file_first_cluster - 2) * SECTOR_SIZE)
             image.write(file_pe)
+        if ext_pe is not None:
+            image.seek((first_data_lba + ext_first_cluster - 2) * SECTOR_SIZE)
+            image.write(ext_pe)
         if line_pe is not None:
             image.seek((first_data_lba + line_first_cluster - 2) * SECTOR_SIZE)
             image.write(line_pe)

@@ -1,8 +1,14 @@
 #include "kernel/process/winapi_compat.hpp"
+#include "kernel/process/crt_console.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
 #include <sys/mman.h>
+#endif
 #include <cstdint>
 
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr,"FAIL line %d: %s\n",__LINE__,#x); std::exit(1); } } while (0)
@@ -13,6 +19,17 @@ static bool opened, fail_io, fail_close, append_mode;
 extern "C" __attribute__((ms_abi)) int64_t fake_syscall(
     uint64_t a, uint64_t b, uint64_t c, uint64_t n)
 {
+    if (n==86) {
+        int flags=Process::WinAPI::crt_open_flags(static_cast<uint32_t>(b));
+        if (flags<0) return flags;
+        return fake_syscall(a,flags,0,7);
+    }
+    if (n==87) {
+        if (static_cast<uint32_t>(a)!=3) return -9;
+        const auto* slots=reinterpret_cast<const uint32_t*>(b);
+        if (Process::WinAPI::crt_stream_owns_fd(slots, 3)) return -9;
+        return fake_syscall(3,0,0,11);
+    }
     if (n==7) {
         if (std::strcmp(reinterpret_cast<const char*>(a),"/TEST.TXT")) return -2;
         if (opened) return -24;
@@ -59,9 +76,14 @@ extern "C" __attribute__((ms_abi)) int64_t fake_seek_pointer(
 int main(int argc,char** argv)
 {
     CHECK(argc==2);
+#ifdef _WIN32
+    auto* mem=static_cast<unsigned char*>(VirtualAlloc(nullptr,8192,MEM_COMMIT|MEM_RESERVE,PAGE_EXECUTE_READWRITE));
+    CHECK(mem!=nullptr);
+#else
     auto* mem=static_cast<unsigned char*>(mmap(nullptr,8192,PROT_READ|PROT_WRITE|PROT_EXEC,
         MAP_PRIVATE|MAP_ANONYMOUS,-1,0));
     CHECK(mem!=MAP_FAILED);
+#endif
     auto* code=mem+4096;
     FILE* f=std::fopen(argv[1],"rb"); CHECK(f);
     CHECK(Process::WinAPI::build_crt_code_page(code,4096));
@@ -86,8 +108,33 @@ int main(int argc,char** argv)
     CHECK(Process::WinAPI::resolve_export("MSVCRT.dll","_fdopen",0x50000000,&attach_addr));
     CHECK(attach_addr==0x50000000+Process::WinAPI::CRT_FDOPEN_OFFSET);
     CHECK(!Process::WinAPI::resolve_export("KERNEL32.dll","_fdopen",0x50000000,&attach_addr));
-    CHECK(!Process::WinAPI::resolve_export("MSVCRT.dll","_open",0x50000000,&attach_addr));
-    CHECK(!Process::WinAPI::resolve_export("MSVCRT.dll","_close",0x50000000,&attach_addr));
+    CHECK(Process::WinAPI::resolve_export("MSVCRT.dll","_open",0x50000000,&attach_addr));
+    CHECK(attach_addr==0x50000000+Process::WinAPI::CRT_OPEN_OFFSET);
+    CHECK(Process::WinAPI::resolve_export("MSVCRT.dll","_close",0x50000000,&attach_addr));
+    CHECK(attach_addr==0x50000000+Process::WinAPI::CRT_CLOSE_OFFSET);
+    CHECK(!Process::WinAPI::resolve_export("KERNEL32.dll","_close",0x50000000,&attach_addr));
+    using RawOpen=int (__attribute__((ms_abi)) *)(const char*,int,int);
+    using RawClose=int (__attribute__((ms_abi)) *)(int);
+    auto raw_open=reinterpret_cast<RawOpen>(code+0x9b6);
+    auto raw_close=reinterpret_cast<RawClose>(code+0xc91);
+    CHECK(Process::WinAPI::crt_open_flags(0x8001)==2);
+    CHECK(Process::WinAPI::crt_open_flags(0x8003)==-22);
+    CHECK(Process::WinAPI::crt_open_flags(0x8209)==-22);
+    CHECK(Process::WinAPI::crt_open_flags(0x8000 | 0x4000)==-22);
+    CHECK(raw_open("/TEST.TXT",0,0)==-1 && !opened);
+    CHECK(raw_open("/TEST.TXT",0x8200,0)==-1 && !opened);
+    CHECK(raw_open("/TEST.TXT",0x8501,0)==-1 && !opened);
+    CHECK(raw_open("/TEST.TXT",0x8302,0)==3 && open_flags==15);
+    CHECK(raw_close(0x100)==-1 && opened);
+    void* owned=attach(3,"r+"); CHECK(owned);
+    CHECK(raw_close(3)==-1 && opened);
+    CHECK(close(owned)==0 && !opened);
+    CHECK(raw_close(3)==-1);
+    CHECK(raw_open("/TEST.TXT",0x8000,0)==3 && open_flags==1);
+    fail_close=true; CHECK(raw_close(3)==-1 && opened); fail_close=false;
+    CHECK(raw_close(3)==0 && !opened);
+    CHECK(raw_open("/TEST.TXT",0x8109,0)==3 && open_flags==22);
+    CHECK(raw_close(3)==0);
     CHECK(!attach(3,"r") && !attach(-1,"r") && !attach(0,"r"));
     CHECK(fake_syscall(reinterpret_cast<uint64_t>("/TEST.TXT"),3,0,7)==3);
     length=12; position=4;
@@ -270,6 +317,10 @@ int main(int argc,char** argv)
     stream=open("/TEST.TXT","wb+"); CHECK(stream && tell(stream)==0);
     CHECK(put('W',stream)=='W'); rewind_file(stream); CHECK(get(stream)=='W');
     CHECK(close(stream)==0);
+#ifdef _WIN32
+    CHECK(VirtualFree(mem,0,MEM_RELEASE)!=0);
+#else
     CHECK(munmap(mem,8192)==0);
+#endif
     std::puts("PASS: Win64 file streams, mode validation, chunking, overflow, EOF and stale slots");
 }

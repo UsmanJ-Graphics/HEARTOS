@@ -24,7 +24,7 @@ namespace
         PE_MAX_FILE_SIZE / Memory::Virtual::PAGE_SIZE;
     constexpr size_t PE_MIN_FREE_PAGES_RESERVE = 64;
     constexpr size_t PE_STACK_PAGES = 4;
-    constexpr size_t PE_CRT_PAGES = 2; // state RW, extension RX
+    constexpr size_t PE_CRT_PAGES = 3; // state RW, code1 RX, code2 RX
     constexpr size_t PE_TLS_PAGES = 3; // template, TEB/vector, startup RX
     constexpr size_t PE_MAX_OWNED_PAGES =
         PE_MAX_IMAGE_PAGES + 2 + PE_STACK_PAGES + PE_CRT_PAGES + PE_TLS_PAGES;
@@ -847,16 +847,23 @@ namespace PE64
         // procedure lookup, even in an image with no static CRT imports.
         const uint64_t crt_state = stub_base + WinAPI::CRT_STATE_OFFSET;
         const uint64_t crt_code = stub_base + WinAPI::CRT_CODE_OFFSET;
-        if (crt_state != stack_top || crt_code != stack_top + Memory::Virtual::PAGE_SIZE ||
+        const uint64_t crt_code2 = stub_base + WinAPI::CRT_CODE2_OFFSET;
+        if (crt_state != stack_top ||
+            crt_code != stack_top + Memory::Virtual::PAGE_SIZE ||
+            crt_code2 != stack_top + 2 * Memory::Virtual::PAGE_SIZE ||
             !map_owned_page(&address_space, &owned_count, crt_state,
                             Memory::Virtual::USER_PAGE_READ_WRITE) ||
             !map_owned_page(&address_space, &owned_count, crt_code,
+                            Memory::Virtual::USER_PAGE_READ_EXECUTE) ||
+            !map_owned_page(&address_space, &owned_count, crt_code2,
                             Memory::Virtual::USER_PAGE_READ_EXECUTE) ||
             !WinAPI::build_crt_state_page(pe_stub_page, sizeof(pe_stub_page),
                                          pe_command_line_page, sizeof(pe_command_line_page), crt_state) ||
             !copy_to_child(&address_space, crt_state, pe_stub_page, sizeof(pe_stub_page)) ||
             !WinAPI::build_crt_code_page(pe_stub_page, sizeof(pe_stub_page)) ||
-            !copy_to_child(&address_space, crt_code, pe_stub_page, sizeof(pe_stub_page)))
+            !copy_to_child(&address_space, crt_code, pe_stub_page, sizeof(pe_stub_page)) ||
+            !WinAPI::build_crt_code2_page(pe_stub_page, sizeof(pe_stub_page)) ||
+            !copy_to_child(&address_space, crt_code2, pe_stub_page, sizeof(pe_stub_page)))
         {
             release_image(&address_space, owned_count);
             return launch_error("PE launcher could not initialize CRT startup state.");
@@ -1018,7 +1025,7 @@ namespace PE64
                     add_run(crt_state, crt_state + Memory::Virtual::PAGE_SIZE,
                             Process::WinAPI::PAGE_READWRITE,
                             Process::WinAPI::MEM_PRIVATE) &&
-                    add_run(crt_code, crt_code + Memory::Virtual::PAGE_SIZE,
+                    add_run(crt_code, crt_code2 + Memory::Virtual::PAGE_SIZE,
                             Process::WinAPI::PAGE_EXECUTE_READ,
                             Process::WinAPI::MEM_PRIVATE);
         }
