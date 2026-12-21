@@ -23,7 +23,7 @@ enum
     COLOR_MUTED = 0xB99AA4,
     COLOR_GREEN = 0x00E676,
     FILE_BUFFER_SIZE = HEARTOS_MAX_DIRECTORY_LIST_BYTES,
-    FILE_ENTRY_LIMIT = 48,
+    FILE_ENTRY_LIMIT = 64,
     PREVIEW_SIZE = 768,
     FILE_ROW_HEIGHT = 24,
     TERMINAL_OUTPUT_CAPACITY = 4096,
@@ -1014,13 +1014,51 @@ static int open_selected(BrowserState* state, char* path, size_t selected)
         return 1;
     }
     const size_t length = text_length(child);
+    if (length >= 4 && child[length - 4] == '.' &&
+        ((child[length - 3] == 'E' || child[length - 3] == 'e') &&
+         (child[length - 2] == 'X' || child[length - 2] == 'x') &&
+         (child[length - 1] == 'E' || child[length - 1] == 'e')))
+    {
+        /* Reuse the exact Hrun syscall path: the kernel performs bounded
+         * user copies, ValveManager authorization, PE validation and launch.
+         * The desktop resumes here after the application exits. */
+        const char empty_arguments[] = "";
+        int32_t exit_code = 0;
+        const uint64_t result = call3(HEARTOS_SYSCALL_RUN_PROGRAM,
+            (uint64_t)(uintptr_t)child,
+            (uint64_t)(uintptr_t)empty_arguments,
+            (uint64_t)(uintptr_t)&exit_code);
+        state->preview_length = 0;
+        if (result == 0)
+        {
+            copy_text(state->preview_buffer,
+                      "Application finished. Directory refreshed.",
+                      sizeof(state->preview_buffer));
+        }
+        else if (result == (uint64_t)-13)
+        {
+            copy_text(state->preview_buffer,
+                      "Application launch was denied or cancelled.",
+                      sizeof(state->preview_buffer));
+        }
+        else
+        {
+            copy_text(state->preview_buffer,
+                      "Application could not be launched.",
+                      sizeof(state->preview_buffer));
+        }
+        state->preview_length = text_length(state->preview_buffer);
+        (void)load_directory(state, path);
+        return 2;
+    }
     if (length < 4 || child[length - 4] != '.' ||
         !((child[length - 3] == 'T' || child[length - 3] == 't') &&
           (child[length - 2] == 'X' || child[length - 2] == 'x') &&
           (child[length - 1] == 'T' || child[length - 1] == 't')))
     {
         state->preview_length = 0;
-        copy_text(state->preview_buffer, "Preview supports text files only.",
+        copy_text(state->preview_buffer,
+                  "Select a TXT file or launch an EXE application.",
                   sizeof(state->preview_buffer));
         state->preview_length = text_length(state->preview_buffer);
         return 2;
