@@ -6,13 +6,13 @@ import sys
 
 
 def build(path):
-    out = bytearray(0xc00)
+    out = bytearray(0x1000)
     pe, opt = 0x80, 0x98
     out[:2] = b'MZ'
     struct.pack_into('<I', out, 0x3c, pe)
     struct.pack_into('<IHHIIIHH', out, pe, 0x4550, 0x8664, 2, 0, 0, 0, 0xf0, 0x22)
     struct.pack_into('<H', out, opt, 0x20b)
-    struct.pack_into('<II', out, opt+4, 0x600, 0x400)
+    struct.pack_into('<II', out, opt+4, 0x800, 0x600)
     struct.pack_into('<IIQ', out, opt+16, 0x1000, 0x1000, 0x140000000)
     struct.pack_into('<II', out, opt+32, 0x1000, 0x200)
     struct.pack_into('<HH', out, opt+40, 6, 0)
@@ -22,16 +22,16 @@ def build(path):
     struct.pack_into('<I', out, opt+108, 16)
     struct.pack_into('<II', out, opt+120, 0x2000, 60)
     for off, name, rva, size, raw, flags in (
-        (opt+0xf0, b'.text', 0x1000, 0x600, 0x200, 0x60000020),
-        (opt+0xf0+40, b'.idata', 0x2000, 0x400, 0x800, 0xc0000040),
+        (opt+0xf0, b'.text', 0x1000, 0x800, 0x200, 0x60000020),
+        (opt+0xf0+40, b'.idata', 0x2000, 0x600, 0xa00, 0xc0000040),
     ):
         out[off:off+len(name)] = name
         struct.pack_into('<IIII', out, off+8, size, rva, size, raw)
         struct.pack_into('<I', out, off+36, flags)
     cursor = 0x2040
     def put(rva, data):
-        assert 0x2000 <= rva and rva+len(data) <= 0x2400
-        off = 0x800+rva-0x2000
+        assert 0x2000 <= rva and rva+len(data) <= 0x2600
+        off = 0xa00+rva-0x2000
         out[off:off+len(data)] = data
     def alloc(data, alignment=1):
         nonlocal cursor
@@ -42,8 +42,8 @@ def build(path):
         return rva
     iats = {}
     for i,(dll,names) in enumerate((
-        ('KERNEL32.dll',('ExitProcess','SetLastError','GetLastError')),
-        ('MSVCRT.dll',('fopen','fclose','fread','fwrite','printf','fseek','ftell','rewind','feof','ferror','clearerr','fgetc','ungetc','fputc','fgets','fputs','fflush','fgetpos','fsetpos','setvbuf','_fileno','_filelengthi64','_lseeki64')),
+        ('KERNEL32.dll',('ExitProcess','SetLastError','GetLastError','CreateFileA')),
+        ('MSVCRT.dll',('fopen','fclose','fread','fwrite','printf','fseek','ftell','rewind','feof','ferror','clearerr','fgetc','ungetc','fputc','fgets','fputs','fflush','fgetpos','fsetpos','setvbuf','_fileno','_filelengthi64','_lseeki64','_fdopen')),
     )):
         mod=alloc(dll.encode()+b'\0')
         ilt=alloc(bytes((len(names)+1)*8),8)
@@ -58,7 +58,7 @@ def build(path):
     wm=alloc(b'wb\0'); rm=alloc(b'rb\0'); am=alloc(b'a+b\0')
     payload=alloc(b'Hello HeartOS!\0')
     output=alloc(bytes(15)); linebuf=alloc(bytes(32)); suffix=alloc(b'\n\0'); saved_pos=alloc(bytes(8),8)
-    success=alloc(b'Win64 CRT file stream round trip passed.\n\0')
+    success=alloc(b'Win64 CRT file stream and fdopen round trip passed.\n\0')
     code=bytearray(); failures=[]
     def emit(b): code.extend(b)
     def rel(op,rva): emit(op+struct.pack('<i',rva-(0x1000+len(code)+len(op)+4)))
@@ -138,11 +138,44 @@ def build(path):
     emit(b'\x85\xc0'); branch()
     emit(b'\x4c\x89\xe1'); call('fgetc'); imm(b'\x3d',ord('?')); branch()
     close()
+    # CreateFileA returns a raw read-only descriptor on HeartOS.
+    # Supply all seven Win64 arguments; retain the descriptor in r13d.
+    rel(b'\x48\x8d\x0d',path_rva); imm(b'\xba',0x80000000)
+    emit(b'\x45\x31\xc0\x45\x31\xc9')
+    imm(b'\xc7\x44\x24\x20',3)
+    emit(b'\x31\xc0\x48\x89\x44\x24\x28\x48\x89\x44\x24\x30')
+    call('CreateFileA'); emit(b'\x48\x83\xf8\xff'); branch(0x84)
+    emit(b'\x41\x89\xc5')
+    def attach(mode):
+        emit(b'\x44\x89\xe9'); rel(b'\x48\x8d\x15',mode); call('_fdopen')
+        emit(b'\x48\x85\xc0')
+    # Full-width seek, upper bound, failure atomicity, and negative displacement.
+    def seek64(offset, origin, expected):
+        emit(b'\x44\x89\xe9\x48\xba'+struct.pack('<q',offset))
+        imm(b'\x41\xb8',origin); call('_lseeki64')
+        emit(b'\x48\xb9'+struct.pack('<q',expected)+b'\x48\x39\xc8'); branch()
+    seek64(0xfffffffe,0,0xfffffffe)
+    seek64(1,1,-1)
+    seek64(0,1,0xfffffffe)
+    seek64(-0xfffffffd,1,1)
+    # Failed attachment must leave the descriptor and cursor intact.
+    attach(wm); branch()
+    emit(b'\x44\x89\xe9'); imm(b'\xba',1); emit(b'\x45\x31\xc0')
+    call('_lseeki64'); emit(b'\x48\x83\xf8\x01'); branch()
+    attach(rm); branch(0x84); emit(b'\x49\x89\xc4')
+    attach(rm); branch() # duplicate ownership rejected
+    emit(b'\x4c\x89\xe1'); call('_fileno'); emit(b'\x44\x39\xe8'); branch()
+    emit(b'\x4c\x89\xe1'); call('ftell'); imm(b'\x3d',1); branch()
+    emit(b'\x4c\x89\xe1'); call('fgetc'); imm(b'\x3d',ord('e')); branch()
+    close()
+    attach(rm); branch() # stale descriptor rejected
+    emit(b'\x44\x89\xe9'); call('_filelengthi64'); emit(b'\x48\x83\xf8\xff'); branch()
+    imm(b'\xb9',-1); rel(b'\x48\x8d\x15',rm); call('_fdopen'); emit(b'\x48\x85\xc0'); branch()
     rel(b'\x48\x8d\x0d',success); call('printf')
     imm(b'\xb9',0); call('ExitProcess'); emit(b'\x0f\x0b')
     fail=len(code); imm(b'\xb9',1); call('ExitProcess'); emit(b'\x0f\x0b')
     for pos in failures: struct.pack_into('<i',code,pos+2,fail-pos-6)
-    assert len(code)<=0x600
+    assert len(code)<=0x800
     out[0x200:0x200+len(code)]=code
     path.parent.mkdir(parents=True,exist_ok=True)
     path.write_bytes(out)

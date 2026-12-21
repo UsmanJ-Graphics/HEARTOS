@@ -314,6 +314,7 @@ namespace WinAPI
             equal_ascii_case_insensitive(import.name, "towlower") ||
             equal_ascii_case_insensitive(import.name, "towupper") ||
             equal_ascii_case_insensitive(import.name, "_initterm") ||
+            equal_ascii_case_insensitive(import.name, "_atexit") ||
             equal_ascii_case_insensitive(import.name, "_errno") ||
             equal_ascii_case_insensitive(import.name, "__doserrno") ||
             equal_ascii_case_insensitive(import.name, "__getmainargs") ||
@@ -334,22 +335,24 @@ namespace WinAPI
             equal_ascii_case_insensitive(import.name, "fprintf") ||
             equal_ascii_case_insensitive(import.name, "vfprintf") ||
             equal_ascii_case_insensitive(import.name, "sprintf") ||
+            equal_ascii_case_insensitive(import.name, "_snprintf") ||
             equal_ascii_case_insensitive(import.name, "_read") ||
-            equal_ascii_case_insensitive(import.name, "getc") ||
+            equal_ascii_case_insensitive(import.name, "_itoa") ||
+equal_ascii_case_insensitive(import.name, "getc") ||
                  equal_ascii_case_insensitive(import.name, "fgetc") ||
-            equal_ascii_case_insensitive(import.name, "ungetc") ||
-            equal_ascii_case_insensitive(import.name, "fgets") ||
-            equal_ascii_case_insensitive(import.name, "fopen") ||
-            equal_ascii_case_insensitive(import.name, "fclose") ||
-            equal_ascii_case_insensitive(import.name, "fread") ||
-            equal_ascii_case_insensitive(import.name, "fgetpos") ||
-            equal_ascii_case_insensitive(import.name, "fsetpos") ||
-            equal_ascii_case_insensitive(import.name, "fseek") ||
-            equal_ascii_case_insensitive(import.name, "ftell") ||
-            equal_ascii_case_insensitive(import.name, "rewind") ||
-            equal_ascii_case_insensitive(import.name, "feof") ||
-            equal_ascii_case_insensitive(import.name, "ferror") ||
-            equal_ascii_case_insensitive(import.name, "clearerr");
+             equal_ascii_case_insensitive(import.name, "ungetc") ||
+             equal_ascii_case_insensitive(import.name, "fgets") ||
+             equal_ascii_case_insensitive(import.name, "fopen") ||
+             equal_ascii_case_insensitive(import.name, "fclose") ||
+             equal_ascii_case_insensitive(import.name, "fread") ||
+             equal_ascii_case_insensitive(import.name, "fgetpos") ||
+             equal_ascii_case_insensitive(import.name, "fsetpos") ||
+             equal_ascii_case_insensitive(import.name, "fseek") ||
+             equal_ascii_case_insensitive(import.name, "ftell") ||
+             equal_ascii_case_insensitive(import.name, "rewind") ||
+             equal_ascii_case_insensitive(import.name, "feof") ||
+             equal_ascii_case_insensitive(import.name, "ferror") ||
+             equal_ascii_case_insensitive(import.name, "clearerr");
         if (crt_module != crt_export)
         {
             if (error)

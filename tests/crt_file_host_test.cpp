@@ -27,8 +27,9 @@ extern "C" __attribute__((ms_abi)) int64_t fake_syscall(
     if (n==40) {
         if (c>2) return -22;
         int64_t base=c==0?0:c==1?static_cast<int64_t>(position):static_cast<int64_t>(length);
-        int64_t target=base+static_cast<int64_t>(b);
-        if (target<0 || target>4096) return -22;
+        int64_t displacement=static_cast<int64_t>(b);
+        if (displacement < -base || displacement > INT64_C(0xfffffffe)-base) return -22;
+        int64_t target=base+displacement;
         position=static_cast<size_t>(target); return target;
     }
     if (n==11) { if (fail_close) return -5; opened=false; return 0; }
@@ -49,6 +50,12 @@ extern "C" __attribute__((ms_abi)) int64_t fake_syscall(
     }
     return -22;
 }
+extern "C" __attribute__((ms_abi)) int64_t fake_seek_pointer(
+    uint64_t fd, const int64_t* displacement, uint64_t origin, uint64_t tag)
+{
+    CHECK(tag==0x53465058 && displacement);
+    return fake_syscall(fd,static_cast<uint64_t>(*displacement),origin,40);
+}
 int main(int argc,char** argv)
 {
     CHECK(argc==2);
@@ -62,6 +69,8 @@ int main(int argc,char** argv)
     CHECK(std::fread(code+0x800,1,0x800,f)>0x500); std::fclose(f);
     auto hook=&fake_syscall;
     std::memcpy(mem+0xe00,&hook,sizeof(hook));
+    auto seek_hook=&fake_seek_pointer;
+    std::memcpy(mem+0xe08,&seek_hook,sizeof(seek_hook));
     using Open=void* (__attribute__((ms_abi)) *)(const char*,const char*);
     using Close=int (__attribute__((ms_abi)) *)(void*);
     using IO=size_t (__attribute__((ms_abi)) *)(void*,size_t,size_t,void*);
@@ -77,6 +86,8 @@ int main(int argc,char** argv)
     CHECK(Process::WinAPI::resolve_export("MSVCRT.dll","_fdopen",0x50000000,&attach_addr));
     CHECK(attach_addr==0x50000000+Process::WinAPI::CRT_FDOPEN_OFFSET);
     CHECK(!Process::WinAPI::resolve_export("KERNEL32.dll","_fdopen",0x50000000,&attach_addr));
+    CHECK(!Process::WinAPI::resolve_export("MSVCRT.dll","_open",0x50000000,&attach_addr));
+    CHECK(!Process::WinAPI::resolve_export("MSVCRT.dll","_close",0x50000000,&attach_addr));
     CHECK(!attach(3,"r") && !attach(-1,"r") && !attach(0,"r"));
     CHECK(fake_syscall(reinterpret_cast<uint64_t>("/TEST.TXT"),3,0,7)==3);
     length=12; position=4;
@@ -179,6 +190,11 @@ int main(int argc,char** argv)
     CHECK(lseek(fileno(stream),12,0)==12);
     CHECK(lseek(fileno(stream),3,1)==15);
     CHECK(lseek(fileno(stream),-1,2)==602);
+    CHECK(lseek(fileno(stream),INT64_C(0xfffffffe),0)==INT64_C(0xfffffffe));
+    CHECK(lseek(fileno(stream),-INT64_C(0x80000000)-1,1)==INT64_C(0x7ffffffd));
+    CHECK(lseek(fileno(stream),INT64_C(0xffffffff),0)==-1);
+    CHECK(lseek(fileno(stream),0,1)==INT64_C(0x7ffffffd));
+    CHECK(lseek(fileno(stream),602,0)==602);
     CHECK(lseek(fileno(stream),INT64_MAX,0)==-1);
     CHECK(lseek(fileno(stream),INT64_MIN,0)==-1);
     CHECK(lseek(fileno(stream),0,99)==-1);

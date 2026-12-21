@@ -168,10 +168,7 @@ $(BUILD)/process.o: kernel/process/process.cpp kernel/process/crt_input.hpp kern
 $(BUILD)/elf64.o: kernel/process/elf64.cpp kernel/process/elf64.hpp kernel/memory/user_permissions.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/pe64.o: kernel/process/pe64.cpp kernel/process/pe64.hpp kernel/memory/user_permissions.hpp kernel/process/winapi_compat.hpp | $(BUILD)
-	$(CXX) $(CXXFLAGS) -c $< -o $@
-
-$(BUILD)/winapi_compat.o: kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/pe64.hpp kernel/process/crt_console_stubs.hpp kernel/process/crt_format_stubs.hpp kernel/process/crt_input_stubs.hpp kernel/process/crt_line_stubs.hpp kernel/process/crt_file_stubs.hpp | $(BUILD)
+$(BUILD)/pe64.o: kernel/process/pe64.cpp kernel/process/pe64.hpp kernel/memory/user_permissions.hpp kernel/process/winapi_compat.hpp kernel/process/crt_file_stubs.hpp | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/pe_loader.o: kernel/process/pe_loader.cpp kernel/process/pe_loader.hpp kernel/process/pe64.hpp kernel/process/winapi_compat.hpp kernel/process/process.hpp kernel/filesystem/vfs.hpp kernel/memory/phys_access.hpp kernel/memory/physical.hpp kernel/memory/virtual.hpp kernel/memory/user_permissions.hpp | $(BUILD)
@@ -447,13 +444,13 @@ $(BUILD)/elf64_host_test: tests/elf64_host_test.cpp kernel/process/elf64.cpp ker
 test-elf64: $(BUILD)/elf64_host_test
 	$(BUILD)/elf64_host_test
 
-$(BUILD)/pe64_host_test: tests/pe64_host_test.cpp kernel/process/pe64.cpp kernel/process/pe64.hpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/crt_console_stubs.hpp kernel/process/crt_format_stubs.hpp kernel/process/crt_input_stubs.hpp kernel/process/crt_line_stubs.hpp kernel/process/crt_file_stubs.hpp | $(BUILD)
+$(BUILD)/pe64_host_test: tests/pe64_host_test.cpp kernel/process/pe64.cpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/pe64.hpp kernel/process/crt_file_stubs.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. $< kernel/process/pe64.cpp kernel/process/winapi_compat.cpp -o $@
 
 test-pe64: $(BUILD)/pe64_host_test
 	$(BUILD)/pe64_host_test
 
-$(BUILD)/pe_loader_host_test: tests/pe_loader_host_test.cpp kernel/process/pe_loader.cpp kernel/process/pe_loader.hpp kernel/process/pe64.cpp kernel/process/pe64.hpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/virtual_query.hpp kernel/filesystem/vfs.cpp kernel/filesystem/vfs.hpp kernel/memory/virtual.cpp kernel/memory/virtual.hpp kernel/memory/physical.cpp kernel/memory/physical.hpp kernel/memory/phys_access.hpp kernel/memory/critical_section.hpp kernel/memory/nx.hpp kernel/memory/user_permissions.hpp kernel/process/crt_console_stubs.hpp kernel/process/crt_format_stubs.hpp kernel/process/crt_input_stubs.hpp kernel/process/crt_line_stubs.hpp kernel/process/crt_file_stubs.hpp | $(BUILD)
+$(BUILD)/pe_loader_host_test: tests/pe_loader_host_test.cpp kernel/process/pe_loader.cpp kernel/process/pe64.cpp kernel/filesystem/vfs.cpp kernel/memory/virtual.cpp kernel/memory/physical.cpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/pe64.hpp kernel/process/crt_file_stubs.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \
 		tests/pe_loader_host_test.cpp kernel/process/pe_loader.cpp \
 		kernel/process/pe64.cpp kernel/process/winapi_compat.cpp \
@@ -463,7 +460,7 @@ $(BUILD)/pe_loader_host_test: tests/pe_loader_host_test.cpp kernel/process/pe_lo
 test-pe-loader: $(BUILD)/pe_loader_host_test
 	$(BUILD)/pe_loader_host_test
 
-$(BUILD)/winapi_compat_host_test: tests/winapi_compat_host_test.cpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/winapi_codepage.hpp kernel/process/pe64.hpp kernel/process/crt_console_stubs.hpp kernel/process/crt_format_stubs.hpp kernel/process/crt_input_stubs.hpp kernel/process/crt_line_stubs.hpp kernel/process/crt_file_stubs.hpp | $(BUILD)
+$(BUILD)/winapi_compat_host_test: tests/winapi_compat_host_test.cpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/pe64.hpp kernel/process/crt_file_stubs.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. $< kernel/process/winapi_compat.cpp -o $@
 
 test-winapi-compat: $(BUILD)/winapi_compat_host_test
@@ -546,7 +543,7 @@ $(BUILD)/virtual_memory_host_test: tests/virtual_memory_host_test.cpp kernel/mem
 test-virtual-memory: $(BUILD)/virtual_memory_host_test
 	$(BUILD)/virtual_memory_host_test
 
-$(BUILD)/elf64_disk_host_test: tests/elf64_disk_host_test.cpp kernel/process/elf64.cpp kernel/process/pe64.cpp kernel/process/pe64.hpp kernel/process/winapi_compat.cpp kernel/filesystem/fat32.cpp kernel/filesystem/vfs.cpp kernel/process/crt_console_stubs.hpp kernel/process/crt_format_stubs.hpp kernel/process/crt_input_stubs.hpp kernel/process/crt_line_stubs.hpp kernel/process/crt_file_stubs.hpp | $(BUILD)
+$(BUILD)/elf64_disk_host_test: tests/elf64_disk_host_test.cpp kernel/process/elf64.cpp kernel/process/pe64.cpp kernel/filesystem/fat32.cpp kernel/filesystem/vfs.cpp kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/pe64.hpp kernel/process/crt_file_stubs.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -DHEARTOS_HOST_TEST -I. \
 		tests/elf64_disk_host_test.cpp kernel/process/elf64.cpp \
 		kernel/process/pe64.cpp kernel/process/winapi_compat.cpp \
@@ -628,8 +625,17 @@ $(BUILD)/gui_transition_host_test: tests/gui_transition_host_test.c user/gui/tra
 test-gui-transition: $(BUILD)/gui_transition_host_test
 	$(BUILD)/gui_transition_host_test
 
+kernel/process/crt_file_stubs.hpp: scripts/crt_file_stubs.S scripts/generate_crt_file_pe64.py
+	$(PYTHON) scripts/generate_crt_file_pe64.py $@
+
+.PHONY: test-crt-file-generated
+test-crt-file-generated: kernel/process/crt_file_stubs.hpp
+	$(PYTHON) scripts/generate_crt_file_pe64.py --check $<
 test-reproducible-fixtures:
 	$(PYTHON) tests/reproducible_fixture_test.py
+
+$(BUILD)/winapi_compat.o: kernel/process/winapi_compat.cpp kernel/process/winapi_compat.hpp kernel/process/pe64.hpp kernel/process/crt_console_stubs.hpp kernel/process/crt_format_stubs.hpp kernel/process/crt_input_stubs.hpp kernel/process/crt_file_stubs.hpp | $(BUILD)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 # Host check of the generated CAPTEST.ELF bytes; does not run ring-3 code.
 test-capability-probe:
@@ -779,7 +785,7 @@ $(BUILD)/crt_file_native.bin: scripts/crt_file_stubs.S | $(BUILD)
 	objcopy -O binary -j .text $(BUILD)/crt_file_native.o $@
 $(BUILD)/crt_file_host_test: tests/crt_file_host_test.cpp kernel/process/winapi_compat.cpp kernel/process/crt_file_stubs.hpp | $(BUILD)
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. tests/crt_file_host_test.cpp kernel/process/winapi_compat.cpp -o $@
-test-crt-file: $(BUILD)/crt_file_native.bin $(BUILD)/crt_file_host_test
+test-crt-file: test-crt-file-generated $(BUILD)/crt_file_native.bin $(BUILD)/crt_file_host_test
 	$(BUILD)/crt_file_host_test $(BUILD)/crt_file_native.bin
 
 .PHONY: test-crt-locale-c11
@@ -787,5 +793,5 @@ test-crt-file: $(BUILD)/crt_file_native.bin $(BUILD)/crt_file_host_test
 test-crt-locale-c11: $(BUILD)/crt_locale_native_host_test
 	$(BUILD)/crt_locale_native_host_test
 
-$(BUILD)/crt_locale_native_host_test: tests/crt_locale_native_host_test.cpp kernel/process/winapi_compat.cpp | $(BUILD)
-	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. $^ -o $@
+$(BUILD)/crt_locale_native_host_test: tests/crt_locale_native_host_test.cpp kernel/process/winapi_compat.cpp kernel/process/crt_file_stubs.hpp | $(BUILD)
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -I. $(filter %.cpp,$^) -o $@

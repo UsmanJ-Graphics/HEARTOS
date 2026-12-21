@@ -849,8 +849,8 @@ int main(int argc, char** argv)
     image_size = 0;
     Process::PE64::ImagePlan file_plan{};
     if (VFS::load_file("/FILETEST.EXE", image, sizeof(image), &image_size) != VFS::FileLoadResult::Loaded ||
-        image_size != 3072 || !Process::PE64::inspect(image,image_size,&file_plan) ||
-        file_plan.import_count != 26 || file_plan.import_module_count != 2)
+        image_size != 4096 || !Process::PE64::inspect(image,image_size,&file_plan) ||
+        file_plan.import_count != 28 || file_plan.import_module_count != 2)
         return std::cerr << "FAIL: FILETEST.EXE metadata\n",1;
     for (size_t i=0;i<file_plan.import_count;++i)
     {

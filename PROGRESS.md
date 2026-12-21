@@ -1158,3 +1158,7 @@ MSVCRT `_filelengthi64` queries the existing process-local GET_FILE_SIZE syscall
 ### Phase 17-A.6 — bounded descriptor seek
 
 MSVCRT `_lseeki64` uses the existing process-local scalar SEEK_FILE_EX syscall. Signed 32-bit displacements and origins 0–2 are supported; wider displacements fail with EINVAL without moving the cursor. The return is signed 64-bit, subject to existing VFS cursor bounds. This is not full 64-bit displacement support. Descriptor seeks do not reset FILE pushback or EOF state. Existing stub entries remain unchanged. FILETEST and native regressions exercise descriptor seeking. Guest acceptance pending.
+
+### Phase 17 A.12 — full-width descriptor seek reconciliation
+
+The supplied pre-A.12 QEMU log shows zero boot errors/warnings, nested FAT32 listing success, FILETEST fdopen and CRTTEST argv exit zero. The new A.12 MSVCRT `_lseeki64` uses SEEK_FILE_EX pointer mode with a signed 64-bit displacement, preserving offset 0x7FA8 and the VFS cursor limit 0xFFFFFFFE. Out-of-range seeks fail without moving the cursor; FILE EOF/pushback state is unchanged. Native CRT, WinAPI, VFS and ELF64 disk tests and freestanding WinAPI/PE compilation passed. FILETEST remains 4096 bytes and two standalone builds match. New guest seek acceptance and full fixture reproducibility remain pending. The target executable was absent from the snapshot; Phase 17 remains open.

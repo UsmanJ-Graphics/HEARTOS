@@ -239,7 +239,7 @@ chunk:
  mov eax,8
  cmp qword ptr [rsp+0x38],0
  je perform
- inc eax
+inc eax
 perform:
  call syscall
  test rax,rax
@@ -276,7 +276,7 @@ transfer_done:
 lookup:
  lea r10,[rip+slots]
  mov r11d,8
-lookup_loop:
+ lookup_loop:
  cmp rcx,r10
  je found
  add r10,48
@@ -298,13 +298,13 @@ fdopen:
  jmp mode_start
 .org 0xb40
 syscall:
-.ifdef NATIVE_TEST
+ .ifdef NATIVE_TEST
  sub rsp,0x28
  mov r9d,eax
  call qword ptr [rip+state+0xe00]
  add rsp,0x28
  ret
-.else
+ .else
  push rdi
  push rsi
  mov rdi,rcx
@@ -314,7 +314,7 @@ syscall:
  pop rsi
  pop rdi
  ret
-.endif
+ .endif
 
 /* File positioning and status. Offsets are relative to the CRT code page. */
 .org 0xb60
@@ -454,8 +454,7 @@ status_slot:
  ret
 status_missing:
  xor eax,eax
-status_ret:
- ret
+status_ret: ret
 
 /* Character and line operations. Standard streams retain the C3/C4 paths. */
 .org 0xd30
@@ -641,22 +640,26 @@ puts_fail:
 
 /* Streams are unbuffered. VFS writes complete synchronously in RAM.
    fflush(NULL) and standard streams use the existing console handler. */
-/* Descriptor seek: the scalar syscall accepts signed 32-bit displacements.
- * Sign-extend edx in rax; compare with rdx to verify the value fits:
- *   if sign-extended edx differs from rdx, the offset exceeds 32 bits.
- * On inequality jump to lseek_invalid which fails without moving the cursor.
- * Origins 0–2 are supported; other values are rejected by the syscall.
- * Descriptor seeks do not reset FILE pushback or EOF state. */
+/* Descriptor seek: existing pointer-mode syscall, signed int64_t offset. */
 .org 0xfa8
 lseeki64:
- movsxd rax,edx
- cmp rax,rdx
- jne lseek_invalid
+.ifdef NATIVE_TEST
+ sub rsp,0x38
+ mov [rsp+0x20],rdx
+ lea rdx,[rsp+0x20]
+ mov ecx,ecx
  jmp lseek_call
-lseek_invalid:
-  push -22
-  pop rax
-  jmp fail
+.else
+ push rbx
+ push rdi
+ push rsi
+ push rdx
+ mov rsi,rsp
+ mov edi,ecx
+ mov edx,r8d
+ xor ebx,ebx
+ jmp lseek_call
+.endif
 .org 0xfc0
 file_fflush:
  sub rsp,0x28
@@ -672,12 +675,20 @@ flush_fallback:
 
 .org 0xfe0
 lseek_call:
- sub rsp,0x28
- mov ecx,ecx
+.ifdef NATIVE_TEST
+ mov r9d,0x53465058
+ call qword ptr [rip+state+0xe08]
+ add rsp,0x38
+.else
+ mov r8d,0x53465058
  push 40
  pop rax
- call syscall
- add rsp,0x28
+ int 0x80
+ add rsp,8
+ pop rsi
+ pop rdi
+ pop rbx
+.endif
  test rax,rax
  js fail
  ret
