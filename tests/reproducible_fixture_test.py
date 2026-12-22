@@ -88,6 +88,10 @@ def build_fixture_set(directory):
         "EXTTEST.EXE": directory / "EXTTEST.EXE",
         "P18TEST.EXE": directory / "P18TEST.EXE",
         "P19TEST.EXE": directory / "P19TEST.EXE",
+        **{name + ".EXE": directory / "phase20" / (name + ".EXE")
+           for name in ("P20TEST", "WINTST", "MSGTEST", "INPUTGUI",
+                        "GDITEST", "TEXTGUI", "CTRLTEST", "DLGTEST",
+                        "CLIPTEST", "MULTIWIN", "WINPAD")},
     }
     for script, name, extra_args in FIXTURE_SCRIPTS:
         subprocess.run(
@@ -97,6 +101,12 @@ def build_fixture_set(directory):
             check=True,
             stdout=subprocess.DEVNULL,
         )
+
+    subprocess.run(
+        [sys.executable, str(ROOT / "scripts" / "build_phase20_fixtures.py"),
+         "--out", str(directory / "phase20")],
+        cwd=ROOT, check=True, stdout=subprocess.DEVNULL,
+    )
 
     disk_image = directory / "launcher-test.img"
     subprocess.run(
@@ -135,6 +145,10 @@ def build_fixture_set(directory):
             str(outputs["EXTTEST.EXE"]),
             str(outputs["P18TEST.EXE"]),
             str(outputs["P19TEST.EXE"]),
+            *(str(outputs[name + ".EXE"]) for name in
+              ("P20TEST", "WINTST", "MSGTEST", "INPUTGUI", "GDITEST",
+               "TEXTGUI", "CTRLTEST", "DLGTEST", "CLIPTEST",
+               "MULTIWIN", "WINPAD")),
         ],
         cwd=ROOT,
         check=True,
@@ -476,6 +490,35 @@ def main() -> int:
                     (0x140002240, 0x140002248, 0x140002250, 0x140002258, 8, 0)):
             print("FAIL: TLSINIT.EXE fixture contract")
             return 1
+        phase20_names = ("P20TEST", "WINTST", "MSGTEST", "INPUTGUI",
+                         "GDITEST", "TEXTGUI", "CTRLTEST", "DLGTEST",
+                         "CLIPTEST", "MULTIWIN", "WINPAD")
+        for name in phase20_names:
+            image = first[name + ".EXE"].read_bytes()
+            if len(image) < 0x100 or image[:2] != b"MZ":
+                print(f"FAIL: {name}.EXE is not a complete PE image")
+                return 1
+            pe = struct.unpack_from("<I", image, 0x3C)[0]
+            if pe + 24 > len(image) or image[pe:pe + 4] != b"PE\0\0":
+                print(f"FAIL: {name}.EXE has an invalid PE signature")
+                return 1
+            coff = pe + 4
+            optional = coff + 20
+            optional_size = struct.unpack_from("<H", image, coff + 16)[0]
+            if (struct.unpack_from("<H", image, optional)[0] != 0x20B or
+                    optional_size < 68 or optional + optional_size > len(image)):
+                print(f"FAIL: {name}.EXE has an invalid PE32+ optional header")
+                return 1
+            timestamp = struct.unpack_from("<I", image, coff + 4)[0]
+            checksum = struct.unpack_from("<I", image, optional + 64)[0]
+            if timestamp != 0 or checksum != 0:
+                print(f"FAIL: {name}.EXE is not normalized (timestamp={timestamp:#x}, checksum={checksum:#x})")
+                return 1
+            if digest(first[name + ".EXE"]) != digest(second[name + ".EXE"]):
+                print(f"FAIL: {name}.EXE differs between independent builds")
+                return 1
+            print(f"PASS: {name}.EXE deterministic ({len(image)} bytes, timestamp=0, checksum=0)")
+
         for name in first:
             if digest(first[name]) != digest(second[name]):
                 print(f"FAIL: generated {name} differs between identical builds")

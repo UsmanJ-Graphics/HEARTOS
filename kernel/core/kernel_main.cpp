@@ -1050,6 +1050,8 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                     "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0REALLOC.EXE\0ATOMTEST.EXE\0TLSTEST.EXE\0CRITSECT.EXE\0STRTEST.EXE\0DBCSTEST.EXE\0WIDETEST.EXE\0MODULETEST.EXE\0VIRTUALQUERY.EXE\0VPROTECT.EXE\0TERMTEST.EXE\0TLSREJ.EXE\0LOCTEST.EXE\0TLSINIT.EXE\0CLOCKTST.EXE\0CRTTEST.EXE\0COUTTEST.EXE\0CINTEST.EXE\0LINETEST.EXE\0FILETEST.EXE\0EXTTEST.EXE\0P18TEST.EXE\0P19TEST.EXE\0";
                                 const int64_t listed_bytes = VFS::list_root(
                                     listed_names, sizeof(listed_names));
+                                const char expected_phase20_names[] =
+                                    "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0REALLOC.EXE\0ATOMTEST.EXE\0TLSTEST.EXE\0CRITSECT.EXE\0STRTEST.EXE\0DBCSTEST.EXE\0WIDETEST.EXE\0MODULETEST.EXE\0VIRTUALQUERY.EXE\0VPROTECT.EXE\0TERMTEST.EXE\0TLSREJ.EXE\0LOCTEST.EXE\0TLSINIT.EXE\0CLOCKTST.EXE\0CRTTEST.EXE\0COUTTEST.EXE\0CINTEST.EXE\0LINETEST.EXE\0FILETEST.EXE\0EXTTEST.EXE\0P18TEST.EXE\0P19TEST.EXE\0P20TEST.EXE\0WINTST.EXE\0MSGTEST.EXE\0INPUTGUI.EXE\0GDITEST.EXE\0TEXTGUI.EXE\0CTRLTEST.EXE\0DLGTEST.EXE\0CLIPTEST.EXE\0MULTIWIN.EXE\0WINPAD.EXE\0";
                                 const char* const expected_options[] = {
                                     expected_base_names,
                                     expected_launcher_names,
@@ -1082,7 +1084,8 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                     expected_crt_file_names,
                                     expected_crt_ext_names,
                                     expected_p18_names,
-                                    expected_p19_names
+                                    expected_p19_names,
+                                    expected_phase20_names
                                 };
                                 const size_t expected_lengths[] = {
                                     sizeof(expected_base_names) - 1,
@@ -1116,7 +1119,8 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                     sizeof(expected_crt_file_names) - 1,
                                     sizeof(expected_crt_ext_names) - 1,
                                     sizeof(expected_p18_names) - 1,
-                                    sizeof(expected_p19_names) - 1
+                                    sizeof(expected_p19_names) - 1,
+                                    sizeof(expected_phase20_names) - 1
                                 };
                                 const char persisted_config_name[] =
                                     "HSHELL.CFG";
@@ -1162,60 +1166,6 @@ extern "C" void kmain(HeartOSBootInfo* boot)
                                         }
                                     }
                                 }
-                                // Phase 20 fixtures follow P19TEST in the root directory.
-                                if (!listing_test_passed &&
-                                    listed_bytes >= static_cast<int64_t>(
-                                        sizeof(expected_p19_names) - 1) &&
-                                    listed_bytes <= static_cast<int64_t>(sizeof(listed_names)))
-                                {
-                                    size_t cursor = sizeof(expected_p19_names) - 1;
-                                    const size_t length = static_cast<size_t>(listed_bytes);
-                                    bool matches = true;
-                                    for (size_t index = 0; index < cursor; ++index)
-                                        matches = matches &&
-                                            listed_names[index] == expected_p19_names[index];
-
-                                    const char* const phase20_names[] = {
-                                        "P20TEST.EXE", "WINTST.EXE", "MSGTEST.EXE",
-                                        "INPUTGUI.EXE", "GDITEST.EXE", "TEXTGUI.EXE",
-                                        "CTRLTEST.EXE", "DLGTEST.EXE", "CLIPTEST.EXE",
-                                        "MULTIWIN.EXE", "WINPAD.EXE"
-                                    };
-                                    for (size_t file = 0;
-                                         matches && file < sizeof(phase20_names) / sizeof(phase20_names[0]) &&
-                                             cursor < length;
-                                         ++file)
-                                    {
-                                        const char* name = phase20_names[file];
-                                        for (size_t index = 0; ; ++index)
-                                        {
-                                            if (cursor >= length ||
-                                                listed_names[cursor++] != name[index])
-                                            {
-                                                matches = false;
-                                                break;
-                                            }
-                                            if (name[index] == '\0')
-                                                break;
-                                        }
-                                    }
-                                    if (matches && cursor < length)
-                                    {
-                                        for (size_t index = 0;
-                                             index < sizeof(persisted_config_name);
-                                             ++index)
-                                        {
-                                            if (cursor >= length ||
-                                                listed_names[cursor++] != persisted_config_name[index])
-                                            {
-                                                matches = false;
-                                                break;
-                                            }
-                                        }
-                                    }
-                                    listing_test_passed = matches && cursor == length;
-                                }
-
                                 if (listing_test_passed)
                                     Log::info("FAT32/VFS root listing self-test passed.");
                                 else

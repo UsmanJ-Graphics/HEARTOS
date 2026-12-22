@@ -7,6 +7,7 @@
 #include "crt_ext_stubs.hpp"
 #include "phase18_stubs.hpp"
 #include "phase19_stubs.hpp"
+#include "phase20_stubs.hpp"
 
 namespace
 {
@@ -197,11 +198,126 @@ namespace Process
 {
 namespace WinAPI
 {
+    bool resolve_user32_export(const char* name, uint32_t* out)
+    {
+        if (!name || !out) return false;
+        auto eq = [&](const char* target) { return equal_ascii_case_insensitive(name, target); };
+        if (eq("RegisterClassA")) *out = P20_U32_REGISTER_CLASS_A;
+        else if (eq("RegisterClassW")) *out = P20_U32_REGISTER_CLASS_W;
+        else if (eq("RegisterClassExA")) *out = P20_U32_REGISTER_CLASS_EX_A;
+        else if (eq("RegisterClassExW")) *out = P20_U32_REGISTER_CLASS_EX_W;
+        else if (eq("UnregisterClassA")) *out = P20_U32_UNREGISTER_CLASS_A;
+        else if (eq("UnregisterClassW")) *out = P20_U32_UNREGISTER_CLASS_W;
+        else if (eq("CreateWindowExA")) *out = P20_U32_CREATE_WINDOW_EX_A;
+        else if (eq("CreateWindowExW")) *out = P20_U32_CREATE_WINDOW_EX_W;
+        else if (eq("DestroyWindow")) *out = P20_U32_DESTROY_WINDOW;
+        else if (eq("IsWindow")) *out = P20_U32_IS_WINDOW;
+        else if (eq("ShowWindow")) *out = P20_U32_SHOW_WINDOW;
+        else if (eq("UpdateWindow")) *out = P20_U32_UPDATE_WINDOW;
+        else if (eq("MoveWindow")) *out = P20_U32_MOVE_WINDOW;
+        else if (eq("SetWindowPos")) *out = P20_U32_SET_WINDOW_POS;
+        else if (eq("GetWindowRect")) *out = P20_U32_GET_WINDOW_RECT;
+        else if (eq("GetClientRect")) *out = P20_U32_GET_CLIENT_RECT;
+        else if (eq("GetWindowTextA")) *out = P20_U32_GET_WINDOW_TEXT_A;
+        else if (eq("GetWindowTextW")) *out = P20_U32_GET_WINDOW_TEXT_W;
+        else if (eq("SetWindowTextA")) *out = P20_U32_SET_WINDOW_TEXT_A;
+        else if (eq("SetWindowTextW")) *out = P20_U32_SET_WINDOW_TEXT_W;
+        else if (eq("GetParent")) *out = P20_U32_GET_PARENT;
+        else if (eq("SetParent")) *out = P20_U32_SET_PARENT;
+        else if (eq("EnableWindow")) *out = P20_U32_ENABLE_WINDOW;
+        else if (eq("IsWindowEnabled")) *out = P20_U32_IS_WINDOW_ENABLED;
+        else if (eq("IsWindowVisible")) *out = P20_U32_IS_WINDOW_VISIBLE;
+        else if (eq("GetMessageA") || eq("GetMessageW")) *out = P20_U32_GET_MESSAGE;
+        else if (eq("PeekMessageA") || eq("PeekMessageW")) *out = P20_U32_PEEK_MESSAGE;
+        else if (eq("PostMessageA") || eq("PostMessageW")) *out = P20_U32_POST_MESSAGE;
+        else if (eq("PostQuitMessage")) *out = P20_U32_POST_QUIT_MESSAGE;
+        else if (eq("DefWindowProcA") || eq("DefWindowProcW")) *out = P20_U32_DEF_WINDOW_PROC;
+        else if (eq("DispatchMessageA") || eq("DispatchMessageW")) *out = P20_U32_DISPATCH_MESSAGE;
+        else if (eq("SendMessageA") || eq("SendMessageW")) *out = P20_U32_SEND_MESSAGE;
+        else if (eq("TranslateMessage")) *out = P20_U32_TRANSLATE_MESSAGE;
+        else if (eq("RegisterWindowMessageA")) *out = P20_U32_REGISTER_WM_A;
+        else if (eq("RegisterWindowMessageW")) *out = P20_U32_REGISTER_WM_W;
+        else if (eq("SetFocus")) *out = P20_U32_SET_FOCUS;
+        else if (eq("GetFocus")) *out = P20_U32_GET_FOCUS;
+        else if (eq("SetCapture")) *out = P20_U32_SET_CAPTURE;
+        else if (eq("ReleaseCapture")) *out = P20_U32_RELEASE_CAPTURE;
+        else if (eq("GetCapture")) *out = P20_U32_GET_CAPTURE;
+        else if (eq("SetActiveWindow")) *out = P20_U32_SET_ACTIVE_WINDOW;
+        else if (eq("GetActiveWindow")) *out = P20_U32_GET_ACTIVE_WINDOW;
+        else if (eq("GetForegroundWindow")) *out = P20_U32_GET_FOREGROUND_WINDOW;
+        else if (eq("GetKeyState") || eq("GetAsyncKeyState")) *out = P20_U32_GET_KEY_STATE;
+        else if (eq("GetSystemMetrics")) *out = P20_U32_GET_SYSTEM_METRICS;
+        else if (eq("InvalidateRect")) *out = P20_U32_INVALIDATE_RECT;
+        else if (eq("OpenClipboard")) *out = P20_U32_OPEN_CLIPBOARD;
+        else if (eq("CloseClipboard")) *out = P20_U32_CLOSE_CLIPBOARD;
+        else if (eq("EmptyClipboard")) *out = P20_U32_EMPTY_CLIPBOARD;
+        else if (eq("SetClipboardData")) *out = P20_U32_SET_CLIPBOARD_DATA;
+        else if (eq("GetClipboardData")) *out = P20_U32_GET_CLIPBOARD_DATA;
+        else if (eq("IsClipboardFormatAvailable")) *out = P20_U32_IS_CLIP_AVAIL;
+        else if (eq("SetTimer")) *out = P20_U32_SET_TIMER;
+        else if (eq("KillTimer")) *out = P20_U32_KILL_TIMER;
+        else if (eq("SetWindowLongPtrA") || eq("SetWindowLongPtrW")) *out = P20_U32_SET_WINDOW_LONG_PTR;
+        else if (eq("GetWindowLongPtrA") || eq("GetWindowLongPtrW")) *out = P20_U32_GET_WINDOW_LONG_PTR;
+        else if (eq("GetDlgItem")) *out = P20_U32_GET_DLG_ITEM;
+        else if (eq("MessageBoxA")) *out = P20_U32_MESSAGE_BOX_A;
+        else if (eq("MessageBoxW")) *out = P20_U32_MESSAGE_BOX_W;
+        else if (eq("GetDC")) *out = P20_U32_GET_DC;
+        else if (eq("ReleaseDC")) *out = P20_U32_RELEASE_DC;
+        else if (eq("BeginPaint")) *out = P20_U32_BEGIN_PAINT;
+        else if (eq("EndPaint")) *out = P20_U32_END_PAINT;
+        else if (eq("FillRect")) *out = P20_U32_FILL_RECT;
+        else if (eq("DrawTextA")) *out = P20_U32_DRAW_TEXT_A;
+        else if (eq("DrawTextW")) *out = P20_U32_DRAW_TEXT_W;
+        else if (eq("LoadCursorA") || eq("LoadCursorW")) *out = P20_U32_LOAD_CURSOR;
+        else if (eq("LoadIconA") || eq("LoadIconW")) *out = P20_U32_LOAD_ICON;
+        else if (eq("SendNotifyMessageA") || eq("SendNotifyMessageW")) *out = P20_U32_POST_MESSAGE;
+        else if (eq("GetWindowLongA") || eq("GetWindowLongW")) *out = P20_U32_GET_WINDOW_LONG_PTR;
+        else if (eq("SetWindowLongA") || eq("SetWindowLongW")) *out = P20_U32_SET_WINDOW_LONG_PTR;
+        else return false;
+        return true;
+    }
+
+    bool resolve_gdi32_export(const char* name, uint32_t* out)
+    {
+        if (!name || !out) return false;
+        auto eq = [&](const char* target) { return equal_ascii_case_insensitive(name, target); };
+        if (eq("CreateCompatibleDC")) *out = P20_G32_CREATE_COMPAT_DC;
+        else if (eq("DeleteDC")) *out = P20_G32_DELETE_DC;
+        else if (eq("CreateCompatibleBitmap")) *out = P20_G32_CREATE_COMPAT_BMP;
+        else if (eq("CreateSolidBrush")) *out = P20_G32_CREATE_SOLID_BRUSH;
+        else if (eq("CreatePen")) *out = P20_G32_CREATE_PEN;
+        else if (eq("CreateFontA") || eq("CreateFontW")) *out = P20_G32_CREATE_FONT;
+        else if (eq("CreateFontIndirectA") || eq("CreateFontIndirectW")) *out = P20_G32_CREATE_FONT_INDIRECT;
+        else if (eq("SelectObject")) *out = P20_G32_SELECT_OBJECT;
+        else if (eq("DeleteObject")) *out = P20_G32_DELETE_OBJECT;
+        else if (eq("GetStockObject")) *out = P20_G32_GET_STOCK_OBJECT;
+        else if (eq("MoveToEx")) *out = P20_G32_MOVE_TO_EX;
+        else if (eq("LineTo")) *out = P20_G32_LINE_TO;
+        else if (eq("Rectangle")) *out = P20_G32_RECTANGLE;
+        else if (eq("Ellipse")) *out = P20_G32_ELLIPSE;
+        else if (eq("SetPixel")) *out = P20_G32_SET_PIXEL;
+        else if (eq("GetPixel")) *out = P20_G32_GET_PIXEL;
+        else if (eq("BitBlt")) *out = P20_G32_BIT_BLT;
+        else if (eq("StretchBlt")) *out = P20_G32_STRETCH_BLT;
+        else if (eq("PatBlt")) *out = P20_G32_PAT_BLT;
+        else if (eq("SetBkMode")) *out = P20_G32_SET_BK_MODE;
+        else if (eq("SetTextColor")) *out = P20_G32_SET_TEXT_COLOR;
+        else if (eq("SetBkColor")) *out = P20_G32_SET_BK_COLOR;
+        else if (eq("TextOutA")) *out = P20_G32_TEXT_OUT_A;
+        else if (eq("TextOutW")) *out = P20_G32_TEXT_OUT_W;
+        else if (eq("GetTextMetricsA") || eq("GetTextMetricsW")) *out = P20_G32_GET_TEXT_METRICS;
+        else if (eq("GetTextExtentPoint32A")) *out = P20_G32_GET_TEXT_EXTENT_A;
+        else if (eq("GetTextExtentPoint32W")) *out = P20_G32_GET_TEXT_EXTENT_W;
+        else if (eq("CreateDCA") || eq("CreateDCW")) *out = P20_G32_CREATE_DC;
+        else return false;
+        return true;
+    }
+
     uint64_t builtin_module_handle(uint64_t process_id, BuiltinModule module)
     {
         const uint8_t module_id = static_cast<uint8_t>(module);
         if (process_id == 0 || process_id > 0xFFFFFFFFULL ||
-            module_id == 0 || module_id > 4)
+            module_id == 0 || module_id > 6)
             return 0;
         /* Keep opaque HMODULE values in the canonical lower half, while
            separating tag, 32-bit PID, and module ID fields. */
@@ -217,7 +333,7 @@ namespace WinAPI
             ((handle >> 8) & 0xFFFFFFFFULL) != process_id)
             return false;
         const uint8_t module_id = static_cast<uint8_t>(handle);
-        if (module_id < 1 || module_id > 4 ||
+        if (module_id < 1 || module_id > 6 ||
             (handle & 0xFF) != module_id)
             return false;
         *module = static_cast<BuiltinModule>(module_id);
@@ -236,6 +352,8 @@ namespace WinAPI
         case BuiltinModule::Kernelbase: name = "KERNELBASE.dll"; break;
         case BuiltinModule::Msvcrt: name = "MSVCRT.dll"; break;
         case BuiltinModule::Ucrtbase: name = "UCRTBASE.dll"; break;
+        case BuiltinModule::User32: name = "USER32.dll"; break;
+        case BuiltinModule::Gdi32: name = "GDI32.dll"; break;
         default: return false;
         }
         size_t index = 0;
@@ -281,6 +399,12 @@ namespace WinAPI
             if (error)
                 *error = Error::UnsupportedImport;
             return false;
+        }
+        if (equal_ascii_case_insensitive(module.name, "USER32.dll") ||
+            equal_ascii_case_insensitive(module.name, "GDI32.dll"))
+        {
+            import.by_ordinal = false;
+            return resolve_import(module, import, stub_page, guest_address, error);
         }
         const bool crt_module =
             equal_ascii_case_insensitive(module.name, "MSVCRT.dll") ||
@@ -436,11 +560,17 @@ equal_ascii_case_insensitive(import.name, "getc") ||
             starts_ascii_case_insensitive(module.name, "api-ms-win-crt-");
         const bool advapi_module =
             equal_ascii_case_insensitive(module.name, "ADVAPI32.dll");
+        const bool user32_module =
+            equal_ascii_case_insensitive(module.name, "USER32.dll");
+        const bool gdi32_module =
+            equal_ascii_case_insensitive(module.name, "GDI32.dll");
         const bool supported_module =
             equal_ascii_case_insensitive(module.name, "KERNEL32.dll") ||
             equal_ascii_case_insensitive(module.name, "KERNELBASE.dll") ||
             starts_ascii_case_insensitive(module.name, "api-ms-win-core-") ||
             advapi_module ||
+            user32_module ||
+            gdi32_module ||
             crt_module;
         if (!supported_module)
         {
@@ -453,6 +583,27 @@ equal_ascii_case_insensitive(import.name, "getc") ||
             if (error)
                 *error = Error::UnsupportedOrdinal;
             return false;
+        }
+        if (user32_module || gdi32_module)
+        {
+            uint32_t gui_offset = 0;
+            const bool matched = user32_module
+                ? resolve_user32_export(import.name, &gui_offset)
+                : resolve_gdi32_export(import.name, &gui_offset);
+            if (!matched)
+            {
+                if (error)
+                    *error = Error::UnsupportedImport;
+                return false;
+            }
+            if (stub_page > UINT64_MAX - gui_offset)
+            {
+                if (error)
+                    *error = Error::AddressOutOfRange;
+                return false;
+            }
+            *guest_address = stub_page + gui_offset;
+            return true;
         }
 
         uint32_t offset = 0;
@@ -3696,6 +3847,22 @@ equal_ascii_case_insensitive(import.name, "getc") ||
         if (!page || page_size < STUB_PAGE_SIZE) return false;
         static_assert(sizeof(phase19_stubs) == STUB_PAGE_SIZE, "Phase 19 stub page size");
         copy_code(page, 0, phase19_stubs, sizeof(phase19_stubs));
+        return true;
+    }
+
+    bool build_phase20_user32_page(uint8_t* page, size_t page_size)
+    {
+        if (!page || page_size < STUB_PAGE_SIZE) return false;
+        static_assert(sizeof(phase20_user32_stubs) == STUB_PAGE_SIZE, "Phase 20 USER32 stub page size");
+        copy_code(page, 0, phase20_user32_stubs, sizeof(phase20_user32_stubs));
+        return true;
+    }
+
+    bool build_phase20_gdi32_page(uint8_t* page, size_t page_size)
+    {
+        if (!page || page_size < STUB_PAGE_SIZE) return false;
+        static_assert(sizeof(phase20_gdi32_stubs) == STUB_PAGE_SIZE, "Phase 20 GDI32 stub page size");
+        copy_code(page, 0, phase20_gdi32_stubs, sizeof(phase20_gdi32_stubs));
         return true;
     }
 

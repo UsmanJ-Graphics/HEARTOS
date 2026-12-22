@@ -997,7 +997,31 @@ static void parent_path(char* path)
         copy_text(path, "/", HEARTOS_MAX_FILE_PATH_LENGTH + 1);
 }
 
-static int open_selected(BrowserState* state, char* path, size_t selected)
+static void drain_pending_pointer_events(uint32_t* pointer_x,
+                                         uint32_t* pointer_y,
+                                         uint32_t* pointer_buttons,
+                                         const HeartGuiDisplayInfo* display)
+{
+    uint64_t event = HeartGui_read_mouse_event();
+    while (event & HEARTOS_MOUSE_EVENT_VALID)
+    {
+        int64_t x = (int64_t)*pointer_x + HEARTOS_MOUSE_EVENT_DX(event);
+        int64_t y = (int64_t)*pointer_y - HEARTOS_MOUSE_EVENT_DY(event);
+        if (x < 0) x = 0;
+        if (y < 0) y = 0;
+        if (x >= display->width) x = display->width - 1;
+        if (y >= display->height) y = display->height - 1;
+        *pointer_x = (uint32_t)x;
+        *pointer_y = (uint32_t)y;
+        *pointer_buttons = (uint32_t)HEARTOS_MOUSE_EVENT_BUTTONS(event);
+        event = HeartGui_read_mouse_event();
+    }
+}
+
+static int open_selected(BrowserState* state, char* path, size_t selected,
+                         uint32_t* pointer_x, uint32_t* pointer_y,
+                         uint32_t* pointer_buttons,
+                         const HeartGuiDisplayInfo* display)
 {
     if (selected >= state->directory_entry_count)
         return 0;
@@ -1028,6 +1052,12 @@ static int open_selected(BrowserState* state, char* path, size_t selected)
             (uint64_t)(uintptr_t)child,
             (uint64_t)(uintptr_t)empty_arguments,
             (uint64_t)(uintptr_t)&exit_code);
+        /* The desktop's event ring accumulated input while the synchronous
+         * child ran. Absorb its net motion/button state so stale clicks are
+         * never replayed on the file browser after the child exits. */
+        drain_pending_pointer_events(pointer_x, pointer_y, pointer_buttons,
+                                     display);
+        (void)HeartGui_set_pointer(*pointer_x, *pointer_y, *pointer_buttons);
         state->preview_length = 0;
         if (result == 0)
         {
@@ -1049,7 +1079,7 @@ static int open_selected(BrowserState* state, char* path, size_t selected)
         }
         state->preview_length = text_length(state->preview_buffer);
         (void)load_directory(state, path);
-        return 2;
+        return 3;
     }
     if (length < 4 || child[length - 4] != '.' ||
         !((child[length - 3] == 'T' || child[length - 3] == 't') &&
@@ -1313,7 +1343,9 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
         else if (focus == 1 && window.visible &&
                  (key == '\r' || key == '\n'))
         {
-            const int action = open_selected(&state, path, (size_t)selected);
+            const int action = open_selected(&state, path, (size_t)selected,
+                                              pointer_x, pointer_y,
+                                              pointer_buttons, display);
             if (action == 1)
             {
                 selected = 0;
@@ -1326,7 +1358,7 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                 }
                 redraw = 1;
             }
-            else if (action == 2)
+            else if (action == 2 || action == 3)
             {
                 preview_open = 1;
                 redraw = 1;
@@ -1428,7 +1460,7 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
             if (y >= display->height) y = display->height - 1;
             *pointer_x = (uint32_t)x;
             *pointer_y = (uint32_t)y;
-            const uint32_t buttons =
+            uint32_t buttons =
                 (uint32_t)HEARTOS_MOUSE_EVENT_BUTTONS(event);
             (void)HeartGui_set_pointer(*pointer_x, *pointer_y, buttons);
             const int left_down =
@@ -1691,7 +1723,11 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                         {
                             selected = (int)entry_index;
                             const int action = open_selected(&state, path,
-                                                             entry_index);
+                                                             entry_index,
+                                                             pointer_x,
+                                                             pointer_y,
+                                                             pointer_buttons,
+                                                             display);
                             if (action == 1)
                             {
                                 selected = 0;
@@ -1704,8 +1740,10 @@ static void run_file_browser(const HeartGuiDisplayInfo* display,
                                 }
                                 redraw = 1;
                             }
-                            else if (action == 2)
+                            else if (action == 2 || action == 3)
                             {
+                                if (action == 3)
+                                    buttons = *pointer_buttons;
                                 preview_open = 1;
                                 redraw = 1;
                             }

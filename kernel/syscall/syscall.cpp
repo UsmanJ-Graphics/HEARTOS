@@ -21,6 +21,7 @@
 #include "../process/scheduler.hpp"
 #include "../process/process.hpp"
 #include "../process/winapi_compat.hpp"
+#include "../process/win64_gui.hpp"
 #include "../process/crt_console.hpp"
 #include "../process/crt_format.hpp"
 #include "../process/crt_input.hpp"
@@ -530,6 +531,10 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
             module = Process::WinAPI::BuiltinModule::Msvcrt;
         else if (equal_ascii_case_insensitive(module_name, "UCRTBASE.dll"))
             module = Process::WinAPI::BuiltinModule::Ucrtbase;
+        else if (equal_ascii_case_insensitive(module_name, "USER32.dll"))
+            module = Process::WinAPI::BuiltinModule::User32;
+        else if (equal_ascii_case_insensitive(module_name, "GDI32.dll"))
+            module = Process::WinAPI::BuiltinModule::Gdi32;
         else
         {
             Scheduler::set_current_last_error(126); /* MOD_NOT_FOUND */
@@ -1099,9 +1104,18 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
     {
         const uint32_t x = static_cast<uint32_t>(argument1);
         const uint32_t y = static_cast<uint32_t>(argument1 >> 32);
-        number = VGA::gui_set_pointer(x, y,
-                                      static_cast<uint32_t>(argument2))
-            ? 0 : EINVAL_VALUE;
+        const bool positioned = VGA::gui_set_pointer(
+            x, y, static_cast<uint32_t>(argument2));
+        if (positioned)
+        {
+            /* HDesktop and the Win64 compositor share one screen. Keep the
+             * compositor's pointer origin current so a desktop-launched GUI
+             * application does not jump to a stale default position. */
+            Process::Win64::Gui::set_pointer_position(
+                static_cast<int32_t>(x), static_cast<int32_t>(y),
+                static_cast<uint32_t>(argument2));
+        }
+        number = positioned ? 0 : EINVAL_VALUE;
         return 0;
     }
 
@@ -2110,6 +2124,35 @@ extern "C" uint64_t heartos_syscall_dispatch(uint64_t* interrupt_frame)
         {
             number = static_cast<uint64_t>(static_cast<uint32_t>(priority));
         }
+        return 0;
+    }
+
+    if (number == Syscall::GUI_USER32)
+    {
+        number = Process::Win64::Gui::dispatch_user32(
+            static_cast<uint32_t>(argument1), argument2, argument3,
+            argument4, argument5);
+        return 0;
+    }
+
+    if (number == Syscall::GUI_GDI32)
+    {
+        number = Process::Win64::Gui::dispatch_gdi32(
+            static_cast<uint32_t>(argument1), argument2, argument3,
+            argument4, argument5);
+        return 0;
+    }
+
+    if (number == Syscall::GUI_PRESENT)
+    {
+        number = Process::Win64::Gui::present_desktop() ? 1 : 0;
+        return 0;
+    }
+
+    if (number == Syscall::GUI_POLL_INPUT)
+    {
+        number = Process::Win64::Gui::poll_input(
+            static_cast<uint32_t>(argument1));
         return 0;
     }
 

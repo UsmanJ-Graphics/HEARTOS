@@ -6,6 +6,12 @@
 #include "win64_peb_teb.hpp"
 #include "win64_unwind.hpp"
 #include "win64_phase19.hpp"
+#ifndef HEARTOS_HOST_TEST
+#include "win64_gui.hpp"
+#include "../drivers/vga.hpp"
+#include "../drivers/keyboard.hpp"
+#include "../drivers/mouse.hpp"
+#endif
 #include "pe64.hpp"
 #include "winapi_compat.hpp"
 
@@ -475,6 +481,10 @@ namespace
 
     static void clear_process(ProcessControlBlock* process)
     {
+#ifndef HEARTOS_HOST_TEST
+        if (process->id != 0)
+            Process::Win64::Gui::cleanup_process(process->id);
+#endif
         close_process_files(process);
         process->id = 0;
         process->parent_id = 0;
@@ -1533,6 +1543,27 @@ namespace Process
             clear_process(&processes[index]);
         next_process_id = 1;
         process_table_initialized = true;
+#ifndef HEARTOS_HOST_TEST
+        {
+            Process::Win64::Gui::HostHooks hooks{};
+            hooks.alloc_page = Memory::Physical::allocate_page;
+            hooks.free_page = Memory::Physical::free_page;
+            hooks.phys_to_ptr = Memory::phys_to_ptr;
+            hooks.copy_from_user = Memory::Virtual::copy_from_user;
+            hooks.copy_to_user = Memory::Virtual::copy_to_user;
+            hooks.user_writable = Memory::Virtual::user_range_writable;
+            hooks.current_pid = Scheduler::current_process_id;
+            hooks.get_ticks = Interrupts::timer_ticks;
+            hooks.get_display_size = VGA::get_display_size;
+            hooks.blit_row = VGA::gui_blit_row;
+            hooks.set_pointer = VGA::gui_set_pointer;
+            hooks.restore_console = VGA::restore_console;
+            hooks.read_key = Keyboard::read_key;
+            hooks.read_mouse_event = Mouse::read_gui_event;
+            hooks.flush_mouse_events = Mouse::flush_gui_events;
+            Process::Win64::Gui::install_hooks(hooks);
+        }
+#endif
         restore_interrupts(flags);
         return true;
     }

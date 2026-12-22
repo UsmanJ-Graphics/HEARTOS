@@ -52,9 +52,9 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    char root_names[512]{};
+    char root_names[1024]{};
     constexpr char expected_root_names[] =
-        "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0REALLOC.EXE\0ATOMTEST.EXE\0TLSTEST.EXE\0CRITSECT.EXE\0STRTEST.EXE\0DBCSTEST.EXE\0WIDETEST.EXE\0MODULETEST.EXE\0VIRTUALQUERY.EXE\0VPROTECT.EXE\0TERMTEST.EXE\0TLSREJ.EXE\0LOCTEST.EXE\0TLSINIT.EXE\0CLOCKTST.EXE\0CRTTEST.EXE\0COUTTEST.EXE\0CINTEST.EXE\0LINETEST.EXE\0FILETEST.EXE\0EXTTEST.EXE\0P18TEST.EXE\0P19TEST.EXE\0";
+        "HELLO.TXT\0DOCS/\0RWTEST.TXT\0HELLO.ELF\0PROBE.ELF\0CAPTEST.ELF\0HELLO.EXE\0MEMTEST.EXE\0BADWRITE.ELF\0BADPTR.ELF\0LOWBASE.EXE\0REALLOC.EXE\0ATOMTEST.EXE\0TLSTEST.EXE\0CRITSECT.EXE\0STRTEST.EXE\0DBCSTEST.EXE\0WIDETEST.EXE\0MODULETEST.EXE\0VIRTUALQUERY.EXE\0VPROTECT.EXE\0TERMTEST.EXE\0TLSREJ.EXE\0LOCTEST.EXE\0TLSINIT.EXE\0CLOCKTST.EXE\0CRTTEST.EXE\0COUTTEST.EXE\0CINTEST.EXE\0LINETEST.EXE\0FILETEST.EXE\0EXTTEST.EXE\0P18TEST.EXE\0P19TEST.EXE\0P20TEST.EXE\0WINTST.EXE\0MSGTEST.EXE\0INPUTGUI.EXE\0GDITEST.EXE\0TEXTGUI.EXE\0CTRLTEST.EXE\0DLGTEST.EXE\0CLIPTEST.EXE\0MULTIWIN.EXE\0WINPAD.EXE\0";
     const int64_t root_bytes = VFS::list_root(root_names, sizeof(root_names));
     if (root_bytes != static_cast<int64_t>(sizeof(expected_root_names) - 1))
     {
@@ -902,6 +902,53 @@ int main(int argc, char** argv)
             return std::cerr << "FAIL: P19TEST.EXE import binding\n", 1;
     }
     std::cout << "PASS: P19TEST.EXE FAT32/VFS and Phase 19 runtime imports\n";
+
+    // Phase 20 GUI fixtures exceed the small contiguous VFS cache-file limit;
+    // verify the FAT32 streaming path used by the PE loader, including every
+    // byte of each PE image and every imported API binding.
+    const char* phase20_names[] = {
+        "P20TEST", "WINTST", "MSGTEST", "INPUTGUI", "GDITEST",
+        "TEXTGUI", "CTRLTEST", "DLGTEST", "CLIPTEST", "MULTIWIN", "WINPAD"
+    };
+    struct Phase20Capture { uint8_t bytes[65536]; size_t size; } phase20_capture{};
+    auto phase20_sink = [](size_t offset, const uint8_t* bytes, size_t length,
+                           void* context) -> bool {
+        auto* out = static_cast<Phase20Capture*>(context);
+        if (offset > sizeof(out->bytes) || length > sizeof(out->bytes) - offset)
+            return false;
+        memcpy(out->bytes + offset, bytes, length);
+        if (offset + length > out->size) out->size = offset + length;
+        return true;
+    };
+    for (const char* fixture : phase20_names)
+    {
+        char path[32] = "/";
+        size_t path_length = 1;
+        while (*fixture && path_length + 1 < sizeof(path))
+            path[path_length++] = *fixture++;
+        memcpy(path + path_length, ".EXE", 5);
+        phase20_capture.size = 0;
+        if (VFS::load_file_stream(path, sizeof(phase20_capture.bytes), phase20_sink,
+                                  &phase20_capture, &image_size) != VFS::FileLoadResult::Loaded ||
+            image_size == 0 || image_size != phase20_capture.size)
+            return std::cerr << "FAIL: Phase 20 fixture FAT32 stream " << path << "\n", 1;
+        Process::PE64::ImagePlan gui_plan{};
+        if (!Process::PE64::inspect(phase20_capture.bytes, image_size, &gui_plan) ||
+            gui_plan.import_count == 0)
+            return std::cerr << "FAIL: Phase 20 fixture PE metadata " << path << "\n", 1;
+        for (size_t i = 0; i < gui_plan.import_count; ++i)
+        {
+            const auto& imp = gui_plan.imports[i];
+            uint64_t address = 0;
+            if (!Process::WinAPI::resolve_import(
+                    gui_plan.import_modules[imp.module_index], imp,
+                    0x140003000ULL, &address))
+                return std::cerr << "FAIL: Phase 20 fixture import " << path
+                                 << ":" << imp.name << "\n", 1;
+        }
+        std::cout << "PASS: " << path << " FAT32 stream and GUI imports ("
+                  << gui_plan.import_count << ")\n";
+    }
 
 
 

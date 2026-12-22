@@ -663,27 +663,35 @@ namespace Process
             const uint64_t teb = stub_base + TEB_OFFSET;
             const uint64_t p19 = stub_base + PHASE19_CODE_OFFSET;
             const uint64_t p19d = stub_base + PHASE19_DATA_OFFSET;
-            uint64_t p18_pa = 0, peb_pa = 0, teb_pa = 0, p19_pa = 0, p19d_pa = 0;
-            V::UserPagePermissions p18_perms = 0, peb_perms = 0, teb_perms = 0, p19_perms = 0, p19d_perms = 0;
+            const uint64_t p20u = stub_base + PHASE20_USER32_OFFSET;
+            const uint64_t p20g = stub_base + PHASE20_GDI32_OFFSET;
+            uint64_t p18_pa = 0, peb_pa = 0, teb_pa = 0, p19_pa = 0, p19d_pa = 0, p20u_pa = 0, p20g_pa = 0;
+            V::UserPagePermissions p18_perms = 0, peb_perms = 0, teb_perms = 0, p19_perms = 0, p19d_perms = 0, p20u_perms = 0, p20g_perms = 0;
             CHECK(V::translate_user_in_address_space(&g_child.space, p18, &p18_pa, false) &&
                   V::translate_user_in_address_space(&g_child.space, peb, &peb_pa, true) &&
                   V::translate_user_in_address_space(&g_child.space, teb, &teb_pa, true) &&
                   V::translate_user_in_address_space(&g_child.space, p19, &p19_pa, false) &&
                   V::translate_user_in_address_space(&g_child.space, p19d, &p19d_pa, true) &&
+                  V::translate_user_in_address_space(&g_child.space, p20u, &p20u_pa, false) &&
+                  V::translate_user_in_address_space(&g_child.space, p20g, &p20g_pa, false) &&
                   V::user_page_permissions_in_address_space(&g_child.space, p18, &p18_perms) &&
                   V::user_page_permissions_in_address_space(&g_child.space, peb, &peb_perms) &&
                   V::user_page_permissions_in_address_space(&g_child.space, teb, &teb_perms) &&
                   V::user_page_permissions_in_address_space(&g_child.space, p19, &p19_perms) &&
-                  V::user_page_permissions_in_address_space(&g_child.space, p19d, &p19d_perms));
+                  V::user_page_permissions_in_address_space(&g_child.space, p19d, &p19d_perms) &&
+                  V::user_page_permissions_in_address_space(&g_child.space, p20u, &p20u_perms) &&
+                  V::user_page_permissions_in_address_space(&g_child.space, p20g, &p20g_perms));
             CHECK(p18_perms == V::USER_PAGE_READ_EXECUTE &&
                   peb_perms == V::USER_PAGE_READ_WRITE &&
                   teb_perms == V::USER_PAGE_READ_WRITE &&
                   p19_perms == V::USER_PAGE_READ_EXECUTE &&
-                  p19d_perms == V::USER_PAGE_READ_WRITE);
+                  p19d_perms == V::USER_PAGE_READ_WRITE &&
+                  p20u_perms == V::USER_PAGE_READ_EXECUTE &&
+                  p20g_perms == V::USER_PAGE_READ_EXECUTE);
             CHECK(user_gs_base == teb);
         }
         // Check static-TLS trampoline when present (user_entry points at startup page).
-        if (user_gs_base && user_entry == user_gs_base + 4 * PAGE)
+        if (user_gs_base && user_entry == user_gs_base + 6 * PAGE)
         {
             auto read = [&](uint64_t va, void* dst, size_t len) {
                 uint64_t pa = 0;
@@ -699,13 +707,13 @@ namespace Process
             const uint8_t expected[16] = {1,2,3,4,5,6,7,8,0,0,0,0,0,0,0,0};
             uint64_t callback1 = 0, callback2 = 0, entry = 0;
             bool ok = user_gs_base == user_stack_top + 40 + 5 * PAGE &&
-                user_entry == user_gs_base + 4 * PAGE &&
+                user_entry == user_gs_base + 6 * PAGE &&
                 read(image_base + 0x20f0, &index, 4) && index == 0 &&
                 read(user_gs_base + 0x30, &self, 8) && self == user_gs_base &&
                 read(user_gs_base + 0x08, &top, 8) && top == user_stack_top + 40 &&
                 read(user_gs_base + 0x10, &bottom, 8) && bottom == top - 4 * PAGE &&
                 read(user_gs_base + 0x58, &vector, 8) && vector == user_gs_base + 0x100 &&
-                read(vector, &data, 8) && data == user_gs_base + 3 * PAGE &&
+                read(vector, &data, 8) && data == user_gs_base + 5 * PAGE &&
                 read(data, tls_bytes, sizeof(tls_bytes)) &&
                 std::memcmp(tls_bytes, expected, sizeof(expected)) == 0 &&
                 read(user_entry, startup, sizeof(startup));
@@ -739,11 +747,11 @@ namespace Process
                                  uint64_t allocation_base, uint64_t size,
                                  uint32_t protect, uint32_t type)
         {
-            const bool is_tls = g_child.gs_base && g_child.entry == g_child.gs_base + 4 * PAGE;
+            const bool is_tls = g_child.gs_base && g_child.entry == g_child.gs_base + 6 * PAGE;
             const uint64_t image_base = is_tls ?
                 g_child.stack_top + 40 - (g_child.image_pages + 6) * PAGE : g_child.entry - PAGE;
             const uint64_t image_end = image_base + g_child.image_pages * PAGE;
-            const uint64_t end = g_child.stack_top + 40 + (is_tls ? 10 * PAGE : 8 * PAGE);
+            const uint64_t end = g_child.stack_top + 40 + (is_tls ? 12 * PAGE : 10 * PAGE);
             const bool range_ok = g_child.active && process_id == 42 &&
                 allocation_base == image_base && base == g_child.tracked_end &&
                 size != 0 && (base % PAGE) == 0 && (size % PAGE) == 0 &&
@@ -783,8 +791,8 @@ namespace Process
         if (!g_child.active || process_id != 42)
             return false;
         CHECK(g_child.tracked_count > 0);
-        const bool is_tls = g_child.gs_base && g_child.entry == g_child.gs_base + 4 * PAGE;
-        CHECK(g_child.tracked_end == g_child.stack_top + 40 + (is_tls ? 10 * PAGE : 8 * PAGE));
+        const bool is_tls = g_child.gs_base && g_child.entry == g_child.gs_base + 6 * PAGE;
+        CHECK(g_child.tracked_end == g_child.stack_top + 40 + (is_tls ? 12 * PAGE : 10 * PAGE));
         if (exit_code)
             *exit_code = 77;
         const bool destroyed = V::destroy_address_space(&g_child.space);
@@ -882,7 +890,7 @@ int main()
     g_child.pre_launch_free = baseline_free;
     g_child.image_pages = 3;
     g_child.min_used_pages = 9;
-    g_child.max_used_pages = 26;
+    g_child.max_used_pages = 28;
     g_child.check_low_guard = true;
     CHECK(Process::PE64::launch("/LOWBASE_NORELOC.EXE", "", &exit_code));
     CHECK(exit_code == 77);
@@ -943,7 +951,7 @@ int main()
         g_child.pre_launch_free = free_now;
         g_child.image_pages = 3;
         g_child.min_used_pages = 9;
-        g_child.max_used_pages = 26;
+        g_child.max_used_pages = 28;
         CHECK(Process::PE64::launch("/LOWBASE_RELOC.EXE", "", &exit_code));
         CHECK(g_child.entry == 0x421000ULL);
         CHECK(g_child.verified_child);
@@ -961,7 +969,7 @@ int main()
         g_child.pre_launch_free = free_1g;
         g_child.image_pages = 3;
         g_child.min_used_pages = 9;
-        g_child.max_used_pages = 26;
+        g_child.max_used_pages = 28;
         CHECK(Process::PE64::launch("/LOWBASE_RELOC.EXE", "", &exit_code));
         CHECK(g_child.entry == 0x100001000ULL);
         CHECK(g_child.verified_child);
@@ -1008,7 +1016,7 @@ int main()
         g_child.pre_launch_free = free_now;
         g_child.image_pages = 3;
         g_child.min_used_pages = 9;
-        g_child.max_used_pages = 26;
+        g_child.max_used_pages = 28;
         g_child.check_low_guard = true;
         CHECK(Process::PE64::launch("/LOWBASE_RELOC.EXE", "", &exit_code));
         CHECK(g_child.entry == 0x100001000ULL);
@@ -1023,7 +1031,7 @@ int main()
         g_child.pre_launch_free = free_crt;
         g_child.image_pages = 3;
         g_child.min_used_pages = 9;
-        g_child.max_used_pages = 26;
+        g_child.max_used_pages = 28;
         g_child.extra_iat_rva = 0x2090;
         g_child.extra_stub_offset = Process::WinAPI::CRT_REALLOC_OFFSET;
         CHECK(Process::PE64::launch("/CRT_REALLOC.EXE", "", &exit_code));
@@ -1041,7 +1049,7 @@ int main()
         g_child.pre_launch_free = free_imp;
         g_child.image_pages = 7; // headers + .text + 5 pages of .idata
         g_child.min_used_pages = 12;
-        g_child.max_used_pages = 30;
+        g_child.max_used_pages = 32;
         g_child.primary_iat_rva = 0x2C00; // KERNEL32!ExitProcess (slot 0)
         // 145 imports: k32=73 + 1 null QWORD terminator + ucrt index 71 ("free")
         // -> last IAT slot is at 0x2C00 + (73 + 1 + 71) * 8 = 0x2C00 + 145 * 8.
@@ -1056,7 +1064,7 @@ int main()
         g_child.pre_launch_free = free_imp;
         g_child.image_pages = 7;
         g_child.min_used_pages = 12;
-        g_child.max_used_pages = 30;
+        g_child.max_used_pages = 32;
         g_child.primary_iat_rva = 0x2C00;
         // 256 imports: k32=128 + 1 null QWORD + ucrt index 127 ("free") -> 256*8.
         g_child.extra_iat_rva = 0x2C00 + 256 * 8;
@@ -1238,7 +1246,7 @@ int main()
             g_child.pre_launch_free = free_diag;
             g_child.image_pages = 3;
             g_child.min_used_pages = 12;
-            g_child.max_used_pages = 30;
+            g_child.max_used_pages = 32;
             g_child.fail_create = fail_create;
             const bool launched = Process::PE64::launch("/DIAG.EXE", "", &exit_code);
             CHECK(launched == !fail_create);
@@ -1255,7 +1263,7 @@ int main()
             g_child.pre_launch_free = free_diag;
             g_child.image_pages = 3;
             g_child.min_used_pages = 9;
-            g_child.max_used_pages = 22;
+            g_child.max_used_pages = 24;
             g_child.extra_iat_rva = 0x2060;
             g_child.extra_stub_offset = std::strcmp(name,"_acmdln")==0 ?
                 Process::WinAPI::CRT_ACMDLN_OFFSET : Process::WinAPI::CRT_GETMAINARGS_OFFSET;
@@ -1277,12 +1285,12 @@ int main()
         CHECK(avail() == free_diag);
 
         // Missing named import in unsupported DLL.
-        g_diag_pe = build_diag_pe("USER32.dll", "MessageBoxA", 0, false, true, false);
+        g_diag_pe = build_diag_pe("WS2_32.dll", "WSAStartup", 0, false, true, false);
         g_last_launch_error.clear();
         g_launch_error_count = 0;
         CHECK(!Process::PE64::launch("/DIAG.EXE", "", &exit_code));
         CHECK(g_launch_error_count == 1);
-        CHECK(g_last_launch_error == "PE unsupported import: USER32.dll!MessageBoxA");
+        CHECK(g_last_launch_error == "PE unsupported import: WS2_32.dll!WSAStartup");
         CHECK(avail() == free_diag);
 
         // Missing ordinal import (both supported DLL and unknown DLL).
@@ -1354,7 +1362,7 @@ int main()
         g_child.pre_launch_free = free_diag;
         g_child.image_pages = 3;
         g_child.min_used_pages = 9;
-        g_child.max_used_pages = 26;
+        g_child.max_used_pages = 28;
         g_child.extra_iat_rva = 0x2090;
         g_child.extra_stub_offset = Process::WinAPI::CRT_REALLOC_OFFSET;
         g_last_launch_error.clear();

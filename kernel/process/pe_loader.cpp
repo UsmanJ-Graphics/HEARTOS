@@ -29,7 +29,7 @@ namespace
         PE_MAX_FILE_SIZE / Memory::Virtual::PAGE_SIZE;
     constexpr size_t PE_MIN_FREE_PAGES_RESERVE = 64;
     constexpr size_t PE_STACK_PAGES = 4;
-    constexpr size_t PE_CRT_PAGES = 8; // state RW, code1 RX, code2 RX, p18 RX, peb RW, teb RW, p19 RX, p19data RW
+    constexpr size_t PE_CRT_PAGES = 10; // state RW, code1 RX, code2 RX, p18 RX, peb RW, teb RW, p19 RX, p19data RW, p20_u32 RX, p20_g32 RX
     constexpr size_t PE_TLS_PAGES = 2; // template RW, startup RX (TEB always mapped)
     constexpr size_t PE_MAX_OWNED_PAGES =
         PE_MAX_IMAGE_PAGES + 2 + PE_STACK_PAGES + PE_CRT_PAGES + PE_TLS_PAGES;
@@ -891,6 +891,8 @@ namespace PE64
         const uint64_t teb_va = stub_base + WinAPI::TEB_OFFSET;
         const uint64_t p19_code = stub_base + WinAPI::PHASE19_CODE_OFFSET;
         const uint64_t p19_data = stub_base + WinAPI::PHASE19_DATA_OFFSET;
+        const uint64_t p20_u32 = stub_base + WinAPI::PHASE20_USER32_OFFSET;
+        const uint64_t p20_g32 = stub_base + WinAPI::PHASE20_GDI32_OFFSET;
         if (crt_state != stack_top ||
             crt_code != stack_top + Memory::Virtual::PAGE_SIZE ||
             crt_code2 != stack_top + 2 * Memory::Virtual::PAGE_SIZE ||
@@ -899,6 +901,8 @@ namespace PE64
             teb_va != stack_top + 5 * Memory::Virtual::PAGE_SIZE ||
             p19_code != stack_top + 6 * Memory::Virtual::PAGE_SIZE ||
             p19_data != stack_top + 7 * Memory::Virtual::PAGE_SIZE ||
+            p20_u32 != stack_top + 8 * Memory::Virtual::PAGE_SIZE ||
+            p20_g32 != stack_top + 9 * Memory::Virtual::PAGE_SIZE ||
             !map_owned_page(&address_space, &owned_count, crt_state,
                             Memory::Virtual::USER_PAGE_READ_WRITE) ||
             !map_owned_page(&address_space, &owned_count, crt_code,
@@ -915,6 +919,10 @@ namespace PE64
                             Memory::Virtual::USER_PAGE_READ_EXECUTE) ||
             !map_owned_page(&address_space, &owned_count, p19_data,
                             Memory::Virtual::USER_PAGE_READ_WRITE) ||
+            !map_owned_page(&address_space, &owned_count, p20_u32,
+                            Memory::Virtual::USER_PAGE_READ_EXECUTE) ||
+            !map_owned_page(&address_space, &owned_count, p20_g32,
+                            Memory::Virtual::USER_PAGE_READ_EXECUTE) ||
             !WinAPI::build_crt_state_page(pe_stub_page, sizeof(pe_stub_page),
                                          pe_command_line_page, sizeof(pe_command_line_page), crt_state) ||
             !copy_to_child(&address_space, crt_state, pe_stub_page, sizeof(pe_stub_page)) ||
@@ -927,7 +935,11 @@ namespace PE64
             !WinAPI::build_phase19_code_page(pe_stub_page, sizeof(pe_stub_page)) ||
             !copy_to_child(&address_space, p19_code, pe_stub_page, sizeof(pe_stub_page)) ||
             !Win64::build_p19_data_page(pe_stub_page, sizeof(pe_stub_page), p19_data) ||
-            !copy_to_child(&address_space, p19_data, pe_stub_page, sizeof(pe_stub_page)))
+            !copy_to_child(&address_space, p19_data, pe_stub_page, sizeof(pe_stub_page)) ||
+            !WinAPI::build_phase20_user32_page(pe_stub_page, sizeof(pe_stub_page)) ||
+            !copy_to_child(&address_space, p20_u32, pe_stub_page, sizeof(pe_stub_page)) ||
+            !WinAPI::build_phase20_gdi32_page(pe_stub_page, sizeof(pe_stub_page)) ||
+            !copy_to_child(&address_space, p20_g32, pe_stub_page, sizeof(pe_stub_page)))
         {
             release_image(&address_space, owned_count);
             return launch_error("PE launcher could not initialize CRT startup state.");
@@ -1122,6 +1134,9 @@ namespace PE64
                             Process::WinAPI::MEM_PRIVATE) &&
                     add_run(p19_data, p19_data + Memory::Virtual::PAGE_SIZE,
                             Process::WinAPI::PAGE_READWRITE,
+                            Process::WinAPI::MEM_PRIVATE) &&
+                    add_run(p20_u32, p20_g32 + Memory::Virtual::PAGE_SIZE,
+                            Process::WinAPI::PAGE_EXECUTE_READ,
                             Process::WinAPI::MEM_PRIVATE);
         }
         if (regions_prepared && pe_plan.static_tls.present)

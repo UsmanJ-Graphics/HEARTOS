@@ -128,6 +128,107 @@ constexpr uint32_t SET_LAST_ERROR_OFFSET = 0x680;
     /* Phase 19 runtime RX page and process-local RW data page (__pioinfo, LDR, wide pushback). */
     constexpr uint32_t PHASE19_CODE_OFFSET = 0xC000;
     constexpr uint32_t PHASE19_DATA_OFFSET = 0xD000;
+    /* Phase 20 Windows GUI runtime RX stub pages (USER32.dll and GDI32.dll). */
+    constexpr uint32_t PHASE20_USER32_OFFSET = 0xE000;
+    constexpr uint32_t PHASE20_GDI32_OFFSET = 0xF000;
+    /* USER32.dll stub entry points (match scripts/phase20_user32_stubs.S .org). */
+    constexpr uint32_t P20_U32_REGISTER_CLASS_A = PHASE20_USER32_OFFSET + 0x020;
+    constexpr uint32_t P20_U32_REGISTER_CLASS_W = PHASE20_USER32_OFFSET + 0x050;
+    constexpr uint32_t P20_U32_REGISTER_CLASS_EX_A = PHASE20_USER32_OFFSET + 0x080;
+    constexpr uint32_t P20_U32_REGISTER_CLASS_EX_W = PHASE20_USER32_OFFSET + 0x0B0;
+    constexpr uint32_t P20_U32_UNREGISTER_CLASS_A = PHASE20_USER32_OFFSET + 0x0E0;
+    constexpr uint32_t P20_U32_UNREGISTER_CLASS_W = PHASE20_USER32_OFFSET + 0x110;
+    constexpr uint32_t P20_U32_CREATE_WINDOW_EX_A = PHASE20_USER32_OFFSET + 0x140;
+    constexpr uint32_t P20_U32_CREATE_WINDOW_EX_W = PHASE20_USER32_OFFSET + 0x150;
+    constexpr uint32_t P20_U32_DESTROY_WINDOW = PHASE20_USER32_OFFSET + 0xE70;
+    constexpr uint32_t P20_U32_IS_WINDOW = PHASE20_USER32_OFFSET + 0x270;
+    constexpr uint32_t P20_U32_SHOW_WINDOW = PHASE20_USER32_OFFSET + 0x2A0;
+    constexpr uint32_t P20_U32_UPDATE_WINDOW = PHASE20_USER32_OFFSET + 0x2D0;
+    constexpr uint32_t P20_U32_MOVE_WINDOW = PHASE20_USER32_OFFSET + 0x300;
+    constexpr uint32_t P20_U32_SET_WINDOW_POS = PHASE20_USER32_OFFSET + 0x350;
+    constexpr uint32_t P20_U32_GET_WINDOW_RECT = PHASE20_USER32_OFFSET + 0x3A0;
+    constexpr uint32_t P20_U32_GET_CLIENT_RECT = PHASE20_USER32_OFFSET + 0x3D0;
+    constexpr uint32_t P20_U32_GET_WINDOW_TEXT_A = PHASE20_USER32_OFFSET + 0x400;
+    constexpr uint32_t P20_U32_GET_WINDOW_TEXT_W = PHASE20_USER32_OFFSET + 0x430;
+    constexpr uint32_t P20_U32_SET_WINDOW_TEXT_A = PHASE20_USER32_OFFSET + 0x460;
+    constexpr uint32_t P20_U32_SET_WINDOW_TEXT_W = PHASE20_USER32_OFFSET + 0x490;
+    constexpr uint32_t P20_U32_GET_PARENT = PHASE20_USER32_OFFSET + 0x4C0;
+    constexpr uint32_t P20_U32_SET_PARENT = PHASE20_USER32_OFFSET + 0x4F0;
+    constexpr uint32_t P20_U32_ENABLE_WINDOW = PHASE20_USER32_OFFSET + 0x520;
+    constexpr uint32_t P20_U32_IS_WINDOW_ENABLED = PHASE20_USER32_OFFSET + 0x550;
+    constexpr uint32_t P20_U32_IS_WINDOW_VISIBLE = PHASE20_USER32_OFFSET + 0x580;
+    constexpr uint32_t P20_U32_GET_MESSAGE = PHASE20_USER32_OFFSET + 0x5B0;
+    constexpr uint32_t P20_U32_PEEK_MESSAGE = PHASE20_USER32_OFFSET + 0x5F0;
+    constexpr uint32_t P20_U32_POST_MESSAGE = PHASE20_USER32_OFFSET + 0x630;
+    constexpr uint32_t P20_U32_POST_QUIT_MESSAGE = PHASE20_USER32_OFFSET + 0x660;
+    constexpr uint32_t P20_U32_DEF_WINDOW_PROC = PHASE20_USER32_OFFSET + 0x690;
+    constexpr uint32_t P20_U32_DISPATCH_MESSAGE = PHASE20_USER32_OFFSET + 0x6C0;
+    constexpr uint32_t P20_U32_SEND_MESSAGE = PHASE20_USER32_OFFSET + 0x730;
+    constexpr uint32_t P20_U32_TRANSLATE_MESSAGE = PHASE20_USER32_OFFSET + 0x7B0;
+    constexpr uint32_t P20_U32_REGISTER_WM_A = PHASE20_USER32_OFFSET + 0x7C0;
+    constexpr uint32_t P20_U32_REGISTER_WM_W = PHASE20_USER32_OFFSET + 0x7F0;
+    constexpr uint32_t P20_U32_SET_FOCUS = PHASE20_USER32_OFFSET + 0x820;
+    constexpr uint32_t P20_U32_GET_FOCUS = PHASE20_USER32_OFFSET + 0x850;
+    constexpr uint32_t P20_U32_SET_CAPTURE = PHASE20_USER32_OFFSET + 0x880;
+    constexpr uint32_t P20_U32_RELEASE_CAPTURE = PHASE20_USER32_OFFSET + 0x8B0;
+    constexpr uint32_t P20_U32_GET_CAPTURE = PHASE20_USER32_OFFSET + 0x8E0;
+    constexpr uint32_t P20_U32_SET_ACTIVE_WINDOW = PHASE20_USER32_OFFSET + 0x910;
+    constexpr uint32_t P20_U32_GET_ACTIVE_WINDOW = PHASE20_USER32_OFFSET + 0x940;
+    constexpr uint32_t P20_U32_GET_FOREGROUND_WINDOW = PHASE20_USER32_OFFSET + 0x970;
+    constexpr uint32_t P20_U32_GET_KEY_STATE = PHASE20_USER32_OFFSET + 0x9A0;
+    constexpr uint32_t P20_U32_GET_SYSTEM_METRICS = PHASE20_USER32_OFFSET + 0x9D0;
+    constexpr uint32_t P20_U32_INVALIDATE_RECT = PHASE20_USER32_OFFSET + 0xA00;
+    constexpr uint32_t P20_U32_OPEN_CLIPBOARD = PHASE20_USER32_OFFSET + 0xA30;
+    constexpr uint32_t P20_U32_CLOSE_CLIPBOARD = PHASE20_USER32_OFFSET + 0xA60;
+    constexpr uint32_t P20_U32_EMPTY_CLIPBOARD = PHASE20_USER32_OFFSET + 0xA90;
+    constexpr uint32_t P20_U32_SET_CLIPBOARD_DATA = PHASE20_USER32_OFFSET + 0xAC0;
+    constexpr uint32_t P20_U32_GET_CLIPBOARD_DATA = PHASE20_USER32_OFFSET + 0xAF0;
+    constexpr uint32_t P20_U32_IS_CLIP_AVAIL = PHASE20_USER32_OFFSET + 0xB20;
+    constexpr uint32_t P20_U32_SET_TIMER = PHASE20_USER32_OFFSET + 0xB50;
+    constexpr uint32_t P20_U32_KILL_TIMER = PHASE20_USER32_OFFSET + 0xB80;
+    constexpr uint32_t P20_U32_SET_WINDOW_LONG_PTR = PHASE20_USER32_OFFSET + 0xBB0;
+    constexpr uint32_t P20_U32_GET_WINDOW_LONG_PTR = PHASE20_USER32_OFFSET + 0xBE0;
+    constexpr uint32_t P20_U32_GET_DLG_ITEM = PHASE20_USER32_OFFSET + 0xC10;
+    constexpr uint32_t P20_U32_MESSAGE_BOX_A = PHASE20_USER32_OFFSET + 0xC40;
+    constexpr uint32_t P20_U32_MESSAGE_BOX_W = PHASE20_USER32_OFFSET + 0xC50;
+    constexpr uint32_t P20_U32_GET_DC = PHASE20_USER32_OFFSET + 0xCB0;
+    constexpr uint32_t P20_U32_RELEASE_DC = PHASE20_USER32_OFFSET + 0xCE0;
+    constexpr uint32_t P20_U32_BEGIN_PAINT = PHASE20_USER32_OFFSET + 0xD10;
+    constexpr uint32_t P20_U32_END_PAINT = PHASE20_USER32_OFFSET + 0xD40;
+    constexpr uint32_t P20_U32_FILL_RECT = PHASE20_USER32_OFFSET + 0xD70;
+    constexpr uint32_t P20_U32_DRAW_TEXT_A = PHASE20_USER32_OFFSET + 0xDA0;
+    constexpr uint32_t P20_U32_DRAW_TEXT_W = PHASE20_USER32_OFFSET + 0xDB0;
+    constexpr uint32_t P20_U32_LOAD_CURSOR = PHASE20_USER32_OFFSET + 0xE20;
+    constexpr uint32_t P20_U32_LOAD_ICON = PHASE20_USER32_OFFSET + 0xE50;
+    /* GDI32.dll stub entry points (match scripts/phase20_gdi32_stubs.S .org). */
+    constexpr uint32_t P20_G32_CREATE_COMPAT_DC = PHASE20_GDI32_OFFSET + 0x020;
+    constexpr uint32_t P20_G32_DELETE_DC = PHASE20_GDI32_OFFSET + 0x050;
+    constexpr uint32_t P20_G32_CREATE_COMPAT_BMP = PHASE20_GDI32_OFFSET + 0x080;
+    constexpr uint32_t P20_G32_CREATE_SOLID_BRUSH = PHASE20_GDI32_OFFSET + 0x0B0;
+    constexpr uint32_t P20_G32_CREATE_PEN = PHASE20_GDI32_OFFSET + 0x0E0;
+    constexpr uint32_t P20_G32_CREATE_FONT = PHASE20_GDI32_OFFSET + 0x110;
+    constexpr uint32_t P20_G32_CREATE_FONT_INDIRECT = PHASE20_GDI32_OFFSET + 0x140;
+    constexpr uint32_t P20_G32_SELECT_OBJECT = PHASE20_GDI32_OFFSET + 0x180;
+    constexpr uint32_t P20_G32_DELETE_OBJECT = PHASE20_GDI32_OFFSET + 0x1B0;
+    constexpr uint32_t P20_G32_GET_STOCK_OBJECT = PHASE20_GDI32_OFFSET + 0x1E0;
+    constexpr uint32_t P20_G32_MOVE_TO_EX = PHASE20_GDI32_OFFSET + 0x210;
+    constexpr uint32_t P20_G32_LINE_TO = PHASE20_GDI32_OFFSET + 0x240;
+    constexpr uint32_t P20_G32_RECTANGLE = PHASE20_GDI32_OFFSET + 0x270;
+    constexpr uint32_t P20_G32_ELLIPSE = PHASE20_GDI32_OFFSET + 0x280;
+    constexpr uint32_t P20_G32_SET_PIXEL = PHASE20_GDI32_OFFSET + 0x2F0;
+    constexpr uint32_t P20_G32_GET_PIXEL = PHASE20_GDI32_OFFSET + 0x320;
+    constexpr uint32_t P20_G32_BIT_BLT = PHASE20_GDI32_OFFSET + 0x350;
+    constexpr uint32_t P20_G32_STRETCH_BLT = PHASE20_GDI32_OFFSET + 0x3E0;
+    constexpr uint32_t P20_G32_PAT_BLT = PHASE20_GDI32_OFFSET + 0x480;
+    constexpr uint32_t P20_G32_SET_BK_MODE = PHASE20_GDI32_OFFSET + 0x4D0;
+    constexpr uint32_t P20_G32_SET_TEXT_COLOR = PHASE20_GDI32_OFFSET + 0x500;
+    constexpr uint32_t P20_G32_SET_BK_COLOR = PHASE20_GDI32_OFFSET + 0x530;
+    constexpr uint32_t P20_G32_TEXT_OUT_A = PHASE20_GDI32_OFFSET + 0x560;
+    constexpr uint32_t P20_G32_TEXT_OUT_W = PHASE20_GDI32_OFFSET + 0x570;
+    constexpr uint32_t P20_G32_GET_TEXT_METRICS = PHASE20_GDI32_OFFSET + 0x5E0;
+    constexpr uint32_t P20_G32_GET_TEXT_EXTENT_A = PHASE20_GDI32_OFFSET + 0x610;
+    constexpr uint32_t P20_G32_GET_TEXT_EXTENT_W = PHASE20_GDI32_OFFSET + 0x640;
+    constexpr uint32_t P20_G32_CREATE_DC = PHASE20_GDI32_OFFSET + 0x680;
     constexpr uint32_t P19_DLLONEXIT_OFFSET = PHASE19_CODE_OFFSET + 0x080;
     constexpr uint32_t P19_FTIME_OFFSET = PHASE19_CODE_OFFSET + 0x130;
     constexpr uint32_t P19_GETWC_OFFSET = PHASE19_CODE_OFFSET + 0x1f0;
@@ -313,6 +414,8 @@ constexpr uint32_t SET_LAST_ERROR_OFFSET = 0x680;
     bool build_crt_code2_page(uint8_t* page, size_t page_size);
     bool build_phase18_code_page(uint8_t* page, size_t page_size);
     bool build_phase19_code_page(uint8_t* page, size_t page_size);
+    bool build_phase20_user32_page(uint8_t* page, size_t page_size);
+    bool build_phase20_gdi32_page(uint8_t* page, size_t page_size);
 
     enum class Error : uint8_t
     {
@@ -329,7 +432,9 @@ constexpr uint32_t SET_LAST_ERROR_OFFSET = 0x680;
         Kernel32 = 1,
         Kernelbase = 2,
         Msvcrt = 3,
-        Ucrtbase = 4
+        Ucrtbase = 4,
+        User32 = 5,
+        Gdi32 = 6
     };
 
     uint64_t builtin_module_handle(uint64_t process_id, BuiltinModule module);

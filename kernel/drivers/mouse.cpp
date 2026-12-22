@@ -14,9 +14,14 @@ namespace
     constexpr uint16_t EVENT_QUEUE_MASK = EVENT_QUEUE_SIZE - 1;
     constexpr uint32_t WAIT_LIMIT = 1000000;
 
+    /* Independent broadcast rings: the shell/HDesktop syscall reader and the
+     * Win64 GUI pump must never consume one another's input. */
     uint64_t event_queue[EVENT_QUEUE_SIZE];
     volatile uint16_t queue_head = 0;
     volatile uint16_t queue_tail = 0;
+    uint64_t gui_event_queue[EVENT_QUEUE_SIZE];
+    volatile uint16_t gui_queue_head = 0;
+    volatile uint16_t gui_queue_tail = 0;
     uint8_t packet[3];
     uint8_t packet_index = 0;
     bool initialized = false;
@@ -70,14 +75,24 @@ namespace
     {
         const uint16_t head = queue_head;
         const uint16_t next = (head + 1) & EVENT_QUEUE_MASK;
-        if (next == queue_tail)
-            return;
-
-        event_queue[head] = HEARTOS_MOUSE_EVENT_VALID |
+        const uint64_t event = HEARTOS_MOUSE_EVENT_VALID |
             ((uint64_t)(buttons & 0x07u) << 32) |
             ((uint64_t)(uint16_t)dy << 16) | (uint16_t)dx;
-        __asm__ __volatile__("" : : : "memory");
-        queue_head = next;
+        if (next != queue_tail)
+        {
+            event_queue[head] = event;
+            __asm__ __volatile__("" : : : "memory");
+            queue_head = next;
+        }
+
+        const uint16_t gui_head = gui_queue_head;
+        const uint16_t gui_next = (gui_head + 1) & EVENT_QUEUE_MASK;
+        if (gui_next != gui_queue_tail)
+        {
+            gui_event_queue[gui_head] = event;
+            __asm__ __volatile__("" : : : "memory");
+            gui_queue_head = gui_next;
+        }
     }
 }
 
@@ -87,6 +102,8 @@ namespace Mouse
     {
         queue_head = 0;
         queue_tail = 0;
+        gui_queue_head = 0;
+        gui_queue_tail = 0;
         packet_index = 0;
         initialized = false;
 
@@ -156,16 +173,39 @@ namespace Mouse
         enqueue_event(dx, dy, packet[0]);
     }
 
-    bool read_event(uint64_t* event)
+    static bool read_ring(uint64_t* event, uint64_t* ring,
+                          volatile uint16_t* tail_ptr,
+                          volatile uint16_t* head_ptr)
     {
         if (!initialized || !event)
             return false;
-        const uint16_t tail = queue_tail;
-        if (tail == queue_head)
+        const uint16_t tail = *tail_ptr;
+        if (tail == *head_ptr)
             return false;
         __asm__ __volatile__("" : : : "memory");
-        *event = event_queue[tail];
-        queue_tail = (tail + 1) & EVENT_QUEUE_MASK;
+        *event = ring[tail];
+        *tail_ptr = (tail + 1) & EVENT_QUEUE_MASK;
         return true;
+    }
+
+    bool read_event(uint64_t* event)
+    {
+        return read_ring(event, event_queue, &queue_tail, &queue_head);
+    }
+
+    bool read_gui_event(uint64_t* event)
+    {
+        return read_ring(event, gui_event_queue, &gui_queue_tail, &gui_queue_head);
+    }
+
+    void flush_gui_events()
+    {
+        uint64_t saved_flags = 0;
+        __asm__ __volatile__("pushfq; pop %0; cli"
+                             : "=r"(saved_flags) : : "memory");
+        gui_queue_tail = gui_queue_head;
+        __asm__ __volatile__("" : : : "memory");
+        if (saved_flags & (1ULL << 9))
+            __asm__ __volatile__("sti" : : : "memory");
     }
 }

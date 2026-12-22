@@ -161,6 +161,11 @@
    local thread handle). Returns Win32 priority or sets LastError=6 and returns
    THREAD_PRIORITY_ERROR_RETURN (0x7FFFFFFF). */
 #define HEARTOS_SYSCALL_GET_THREAD_PRIORITY 119
+/* Phase 20 Windows GUI subsystem (USER32 / GDI32 / compositor / input). */
+#define HEARTOS_SYSCALL_GUI_USER32 120
+#define HEARTOS_SYSCALL_GUI_GDI32 121
+#define HEARTOS_SYSCALL_GUI_PRESENT 122
+#define HEARTOS_SYSCALL_GUI_POLL_INPUT 123
 /* Bounded module-name and built-in export lookup for the current process. */
 #define HEARTOS_SYSCALL_GET_BUILTIN_MODULE_HANDLE 76
 #define HEARTOS_SYSCALL_GET_BUILTIN_PROC_ADDRESS 77

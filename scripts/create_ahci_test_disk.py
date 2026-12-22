@@ -98,9 +98,9 @@ def make_long_name_entries(name: str, short_name: bytes):
 
 
 def main() -> None:
-    if len(sys.argv) not in (2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33):
+    if len(sys.argv) < 2 or len(sys.argv) > 44:
         raise SystemExit(
-            f"usage: {sys.argv[0]} OUTPUT.img [HELLO.ELF ... [P18TEST.EXE [P19TEST.EXE]]]"
+            f"usage: {sys.argv[0]} OUTPUT.img [HELLO.ELF ... [P18TEST.EXE [P19TEST.EXE [P20TEST.EXE ... WINPAD.EXE]]]]"
         )
 
     image_path = pathlib.Path(sys.argv[1])
@@ -147,6 +147,15 @@ def main() -> None:
     p19_pe = pathlib.Path(sys.argv[32]).read_bytes() if len(sys.argv) >= 33 else None
     if p19_pe is not None and (not p19_pe or len(p19_pe) > 4096):
         raise SystemExit("P19TEST.EXE must fit within the 4096-byte VFS file limit")
+    phase20_names = ("P20TEST", "WINTST", "MSGTEST", "INPUTGUI", "GDITEST",
+                     "TEXTGUI", "CTRLTEST", "DLGTEST", "CLIPTEST",
+                     "MULTIWIN", "WINPAD")
+    phase20_pes = []
+    for index, name in enumerate(phase20_names, start=33):
+        data = pathlib.Path(sys.argv[index]).read_bytes() if len(sys.argv) > index else None
+        if data is not None and (not data or len(data) > 65536):
+            raise SystemExit(f"{name}.EXE must fit within the 65536-byte VFS file limit")
+        phase20_pes.append(data)
     if console_pe is not None and (not console_pe or len(console_pe) > 4096):
         raise SystemExit("COUTTEST.EXE must fit within the 4096-byte VFS file limit")
     if crt_pe is not None and (not crt_pe or len(crt_pe) > 4096):
@@ -305,7 +314,23 @@ def main() -> None:
     p18_cluster_count = (len(p18_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE if p18_pe is not None else 0
     p19_first_cluster = p18_first_cluster + p18_cluster_count
     p19_cluster_count = (len(p19_pe) + SECTOR_SIZE - 1) // SECTOR_SIZE if p19_pe is not None else 0
-    root_extra_cluster = p19_first_cluster + p19_cluster_count
+    phase20_layout = []
+    next_fixture_cluster = p19_first_cluster + p19_cluster_count
+    for name, data in zip(phase20_names, phase20_pes):
+        count = (len(data) + SECTOR_SIZE - 1) // SECTOR_SIZE if data is not None else 0
+        phase20_layout.append((name, data, next_fixture_cluster, count))
+        next_fixture_cluster += count
+    extra_entry_count = sum(data is not None for data in (
+        dbcs_pe, wide_pe, vprotect_pe, terminate_pe, tls_reject_pe, locale_pe,
+        tls_init_pe, clock_pe, crt_pe, console_pe, input_pe, line_pe, file_pe,
+        ext_pe, p18_pe, p19_pe))
+    if module_pe is not None:
+        extra_entry_count += 1 + len(make_long_name_entries("MODULETEST.EXE", b"MODTEST EXE"))
+    if virtualquery_pe is not None:
+        extra_entry_count += 1 + len(make_long_name_entries("VIRTUALQUERY.EXE", b"VIRTUA~1EXE"))
+    extra_entry_count += sum(data is not None for data in phase20_pes)
+    root_extra_directory_clusters = ((extra_entry_count + 1) * 32 + SECTOR_SIZE - 1) // SECTOR_SIZE
+    root_extra_cluster = next_fixture_cluster
     image_path.parent.mkdir(parents=True, exist_ok=True)
 
     entries = bytearray(ENTRY_COUNT * ENTRY_SIZE)
@@ -374,11 +399,7 @@ def main() -> None:
     struct.pack_into("<I", fat, 0 * 4, 0x0FFFFFF8)
     struct.pack_into("<I", fat, 1 * 4, 0x0FFFFFFF)
     struct.pack_into("<I", fat, 2 * 4,
-                     root_extra_cluster
-                     if (dbcs_pe is not None or wide_pe is not None or module_pe is not None
-                         or virtualquery_pe is not None or vprotect_pe is not None
-                         or terminate_pe is not None or tls_reject_pe is not None or locale_pe is not None or tls_init_pe is not None or clock_pe is not None or crt_pe is not None or console_pe is not None)
-                     else 0x0FFFFFFF)
+                     root_extra_cluster if root_extra_directory_clusters else 0x0FFFFFFF)
     struct.pack_into("<I", fat, 3 * 4, 4)
     struct.pack_into("<I", fat, 4 * 4, 0x0FFFFFFF)
     struct.pack_into("<I", fat, 5 * 4, 0x0FFFFFFF)
@@ -521,17 +542,15 @@ def main() -> None:
             next_cluster = (console_first_cluster + index + 1
                             if index + 1 < console_cluster_count else 0x0FFFFFFF)
             struct.pack_into("<I", fat, (console_first_cluster + index) * 4, next_cluster)
-    if (dbcs_pe is not None or wide_pe is not None or module_pe is not None
-            or virtualquery_pe is not None or vprotect_pe is not None
-            or terminate_pe is not None or tls_reject_pe is not None or locale_pe is not None or tls_init_pe is not None or clock_pe is not None or crt_pe is not None or console_pe is not None):
-        struct.pack_into("<I", fat, root_extra_cluster * 4,
-                         root_extra_cluster + 1 if input_pe is not None else 0x0FFFFFFF)
+    for index in range(root_extra_directory_clusters):
+        next_cluster = (root_extra_cluster + index + 1
+                        if index + 1 < root_extra_directory_clusters else 0x0FFFFFFF)
+        struct.pack_into("<I", fat, (root_extra_cluster + index) * 4, next_cluster)
     if input_pe is not None:
         for index in range(input_cluster_count):
             next_cluster = (input_first_cluster + index + 1
                             if index + 1 < input_cluster_count else 0x0FFFFFFF)
             struct.pack_into("<I", fat, (input_first_cluster + index) * 4, next_cluster)
-        struct.pack_into("<I", fat, (root_extra_cluster + 1) * 4, 0x0FFFFFFF)
 
     if file_pe is not None:
         for index in range(file_cluster_count):
@@ -549,6 +568,11 @@ def main() -> None:
         for index in range(p19_cluster_count):
             nxt = p19_first_cluster + index + 1 if index + 1 < p19_cluster_count else 0x0FFFFFFF
             struct.pack_into("<I", fat, (p19_first_cluster + index) * 4, nxt)
+    for _, data, first_cluster, count in phase20_layout:
+        if data is not None:
+            for index in range(count):
+                nxt = first_cluster + index + 1 if index + 1 < count else 0x0FFFFFFF
+                struct.pack_into("<I", fat, (first_cluster + index) * 4, nxt)
     if line_pe is not None:
         for index in range(line_cluster_count):
             next_cluster = (line_first_cluster + index + 1
@@ -618,10 +642,8 @@ def main() -> None:
             len(crt_string_pe)
         )
     root_extra_directory = None
-    if (dbcs_pe is not None or wide_pe is not None or module_pe is not None
-            or virtualquery_pe is not None or vprotect_pe is not None
-            or terminate_pe is not None or tls_reject_pe is not None or locale_pe is not None or tls_init_pe is not None or clock_pe is not None or crt_pe is not None or console_pe is not None):
-        root_extra_directory = bytearray(SECTOR_SIZE * (2 if input_pe is not None else 1))
+    if root_extra_directory_clusters:
+        root_extra_directory = bytearray(SECTOR_SIZE * root_extra_directory_clusters)
         directory_slot = 0
         if dbcs_pe is not None:
             root_extra_directory[directory_slot * 32:(directory_slot + 1) * 32] = make_directory_entry(
@@ -731,7 +753,14 @@ def main() -> None:
             root_extra_directory[start:start + 32] = make_directory_entry(
                 b"P19TEST EXE", 0x20, p19_first_cluster, len(p19_pe))
             directory_slot += 1
-        if directory_slot * 32 > len(root_extra_directory):
+        for name, data, first_cluster, _ in phase20_layout:
+            if data is not None:
+                short_name = name.encode("ascii").ljust(8, b" ") + b"EXE"
+                start = directory_slot * 32
+                root_extra_directory[start:start + 32] = make_directory_entry(
+                    short_name, 0x20, first_cluster, len(data))
+                directory_slot += 1
+        if (directory_slot + 1) * 32 > len(root_extra_directory):
             raise SystemExit("extra root directory entries exceed allocated clusters")
 
     docs_directory = bytearray(SECTOR_SIZE)
@@ -896,6 +925,10 @@ def main() -> None:
         if p19_pe is not None:
             image.seek((first_data_lba + p19_first_cluster - 2) * SECTOR_SIZE)
             image.write(p19_pe)
+        for _, data, first_cluster, _ in phase20_layout:
+            if data is not None:
+                image.seek((first_data_lba + first_cluster - 2) * SECTOR_SIZE)
+                image.write(data)
         if line_pe is not None:
             image.seek((first_data_lba + line_first_cluster - 2) * SECTOR_SIZE)
             image.write(line_pe)
@@ -974,6 +1007,9 @@ def main() -> None:
         suffix += " and CINTEST.EXE CRT raw console input fixture"
     if line_pe is not None:
         suffix += " and LINETEST.EXE CRT cooked console fixture"
+    for name, data, _, _ in phase20_layout:
+        if data is not None:
+            suffix += f" and {name}.EXE Phase 20 GUI fixture"
     print(f"Created {image_path} with FAT32 read/write fixtures{suffix}.")
 
 
