@@ -98,6 +98,9 @@ namespace
     uint32_t g_max_blit_run = 0;
     uint32_t g_blit_calls = 0;
     bool g_restore_called = false;
+    uint32_t g_background_capture_calls = 0;
+    uint32_t g_background_restore_calls = 0;
+    uint32_t g_background_release_calls = 0;
     uint32_t g_ptr_x = 0, g_ptr_y = 0, g_ptr_btn = 0;
 
     bool sim_get_display_size(uint32_t* w, uint32_t* h)
@@ -131,6 +134,9 @@ namespace
         return true;
     }
 
+    bool sim_capture_background() { ++g_background_capture_calls; return true; }
+    bool sim_restore_background() { ++g_background_restore_calls; return true; }
+    void sim_release_background() { ++g_background_release_calls; }
     void sim_restore_console() { g_restore_called = true; }
 
     /* Input event queues. */
@@ -182,6 +188,9 @@ namespace
         h.get_ticks = sim_get_ticks;
         h.get_display_size = sim_get_display_size;
         h.blit_row = sim_blit_row;
+        h.capture_background = sim_capture_background;
+        h.restore_background = sim_restore_background;
+        h.release_background = sim_release_background;
         h.set_pointer = sim_set_pointer;
         h.restore_console = sim_restore_console;
         h.read_key = sim_read_key;
@@ -460,9 +469,39 @@ namespace
         }
         CHECK(saw_en_change);
 
-        /* Click BUTTON via PS/2 mouse -> BN_CLICKED WM_COMMAND on parent. */
         const int32_t cap_h = static_cast<int32_t>(dispatch_user32(U32_GET_SYSTEM_METRICS, SM_CYCAPTION, 0, 0, 0));
         const int32_t bdr_w = static_cast<int32_t>(dispatch_user32(U32_GET_SYSTEM_METRICS, SM_CXBORDER, 0, 0, 0));
+        /* Multiline EDIT text is top-aligned, advances one line per LF, and
+           accepts Enter as a real line break (not a silently discarded key). */
+        const uint32_t multi_edt = create_test_window(
+            "EDIT", "A\nB", WS_CHILD | WS_VISIBLE | WS_BORDER | 0x0004u,
+            150, 46, 120, 70, hwnd, 104);
+        CHECK(multi_edt != 0);
+        dispatch_user32(U32_SET_FOCUS, multi_edt, 0, 0, 0);
+        CHECK(present_desktop());
+        CHECK(g_background_capture_calls == 1);
+        CHECK(g_background_restore_calls >= 1);
+        const uint32_t restores_before_repeat = g_background_restore_calls;
+        CHECK(present_desktop());
+        CHECK(g_background_capture_calls == 1);
+        CHECK(g_background_restore_calls == restores_before_repeat + 1);
+        const int32_t text_px = 60 + bdr_w + 150 + 4;
+        const int32_t text_py = 50 + cap_h + 46 + 4;
+        bool first_line_ink = false, second_line_ink = false;
+        for (int32_t yy = text_py; yy < text_py + 7; ++yy)
+            for (int32_t xx = text_px; xx < text_px + 6; ++xx)
+                if (g_fb[static_cast<size_t>(yy) * FB_W + xx] == 0) first_line_ink = true;
+        for (int32_t yy = text_py + 8; yy < text_py + 15; ++yy)
+            for (int32_t xx = text_px; xx < text_px + 6; ++xx)
+                if (g_fb[static_cast<size_t>(yy) * FB_W + xx] == 0) second_line_ink = true;
+        CHECK(first_line_ink && second_line_ink);
+        g_keys.push_back('C');
+        g_keys.push_back('\r');
+        poll_input(0);
+        CHECK(dispatch_user32(U32_GET_WINDOW_TEXT, multi_edt, va_of(tbuf), sizeof(tbuf), 0) == 5);
+        CHECK(std::strcmp(tbuf, "A\nBC\n") == 0);
+
+        /* Click BUTTON via PS/2 mouse -> BN_CLICKED WM_COMMAND on parent. */
         const int32_t bx = 60 + bdr_w + 10 + 15;
         const int32_t by = 50 + cap_h + 10 + 10;
         push_mouse_abs(bx, by, HEARTOS_MOUSE_BUTTON_LEFT);
@@ -785,6 +824,114 @@ namespace
         std::printf("PASS: Phase 20 GDI32, compositor (%u blits, max run %u), clipboard, 0 page leaks\n",
                     g_blit_calls, g_max_blit_run);
     }
+
+    void test_taskbar_minimize_restore_and_background_release()
+    {
+        reset_all();
+        g_sim_mx = 160; g_sim_my = 120;
+        g_keys.clear(); g_mouse.clear();
+        g_pid = 1;
+        g_ticks = 100;
+        g_fb.assign(FB_W * FB_H, 0x00111111u);
+        g_background_capture_calls = 0;
+        g_background_restore_calls = 0;
+        g_background_release_calls = 0;
+
+        WndClass64 wc{};
+        wc.lpfnWndProc = 0x140001000ULL;
+        wc.lpszClassName = va_of("TaskbarTest");
+        CHECK(dispatch_user32(U32_REGISTER_CLASS, va_of(&wc), 0, 0, 0) != 0);
+
+        /* Window overlapping the bottom 24px (y=400..595) must still receive
+           clicks when NO window is minimized. */
+        const uint32_t hwnd = create_test_window(
+            "TaskbarTest", "WinPad",
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            40, 400, 300, 195, 0, 0);
+        CHECK(hwnd != 0);
+        CHECK(present_desktop());
+        CHECK(g_background_capture_calls == 1);
+        CHECK(g_background_release_calls == 0);
+
+        Msg64 m{};
+        while (dispatch_user32(U32_PEEK_MESSAGE, va_of(&m), 0, 0, PM_REMOVE) != 0) {}
+        push_mouse_abs(120, FB_H - 10, HEARTOS_MOUSE_BUTTON_LEFT);
+        push_mouse_abs(120, FB_H - 10, 0);
+        poll_input(0);
+        bool saw_bottom_click = false;
+        while (dispatch_user32(U32_PEEK_MESSAGE, va_of(&m), 0, 0, PM_REMOVE) != 0)
+            if (m.hwnd == hwnd && m.message == WM_LBUTTONDOWN) saw_bottom_click = true;
+        CHECK(saw_bottom_click);
+
+        /* Minimize via titlebar minimize button (x in [w-44, w-24)). */
+        const int32_t min_x = 40 + 300 - 34;
+        const int32_t min_y = 400 + 8;
+        push_mouse_abs(min_x, min_y, HEARTOS_MOUSE_BUTTON_LEFT);
+        push_mouse_abs(min_x, min_y, 0);
+        poll_input(0);
+        CHECK(present_desktop());
+
+        /* Taskbar button text at bar_y+8..bar_y+14 must render white glyph
+           pixels across multiple distinct rows (not one repeated row). */
+        const uint32_t bar_y = FB_H - 24;
+        bool saw_text_pixel = false;
+        bool rows_differ = false;
+        std::vector<uint32_t> first_row(140, 0);
+        for (uint32_t r = 0; r < 7; ++r)
+        {
+            const uint32_t y = bar_y + 8 + r;
+            for (uint32_t x = 0; x < 140; ++x)
+            {
+                const uint32_t px = g_fb[static_cast<size_t>(y) * FB_W + (4 + x)];
+                if (px == 0x00FFFFFFu) saw_text_pixel = true;
+                if (r == 0) first_row[x] = px;
+                else if (px != first_row[x]) rows_differ = true;
+            }
+        }
+        CHECK(saw_text_pixel);
+        CHECK(rows_differ);
+
+        /* Clicking empty taskbar area past the button must not restore it. */
+        while (dispatch_user32(U32_PEEK_MESSAGE, va_of(&m), 0, 0, PM_REMOVE) != 0) {}
+        push_mouse_abs(500, bar_y + 12, HEARTOS_MOUSE_BUTTON_LEFT);
+        push_mouse_abs(500, bar_y + 12, 0);
+        poll_input(0);
+        bool restored_by_empty_area = false;
+        while (dispatch_user32(U32_PEEK_MESSAGE, va_of(&m), 0, 0, PM_REMOVE) != 0)
+            if (m.hwnd == hwnd && m.message == WM_PAINT) restored_by_empty_area = true;
+        CHECK(!restored_by_empty_area);
+
+        /* Clicking the taskbar button restores the window and posts WM_PAINT. */
+        push_mouse_abs(40, bar_y + 12, HEARTOS_MOUSE_BUTTON_LEFT);
+        push_mouse_abs(40, bar_y + 12, 0);
+        poll_input(0);
+        bool restored_paint = false;
+        while (dispatch_user32(U32_PEEK_MESSAGE, va_of(&m), 0, 0, PM_REMOVE) != 0)
+            if (m.hwnd == hwnd && m.message == WM_PAINT) restored_paint = true;
+        CHECK(restored_paint);
+
+        /* cleanup_process() on last visible GUI window must release the
+           saved background and clear the capture flag for the next session. */
+        cleanup_process(1);
+        CHECK(g_background_release_calls >= 1);
+        CHECK(g_alloc_count == g_free_count);
+        CHECK(g_pages.empty());
+
+        const uint32_t captures_before = g_background_capture_calls;
+        g_pid = 2;
+        CHECK(dispatch_user32(U32_REGISTER_CLASS, va_of(&wc), 0, 0, 0) != 0);
+        const uint32_t hwnd2 = create_test_window(
+            "TaskbarTest", "Second",
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            50, 50, 200, 150, 0, 0);
+        CHECK(hwnd2 != 0);
+        CHECK(present_desktop());
+        CHECK(g_background_capture_calls == captures_before + 1);
+        cleanup_process(2);
+        CHECK(g_alloc_count == g_free_count);
+        CHECK(g_pages.empty());
+        std::printf("PASS: taskbar bottom click, text rows, minimize/restore, background release\n");
+    }
 }
 
 int main()
@@ -794,6 +941,7 @@ int main()
     test_windows_messages_controls_and_isolation();
     test_desktop_pointer_handoff_and_stale_input_flush();
     test_gdi_compositor_and_clipboard();
+    test_taskbar_minimize_restore_and_background_release();
     if (g_failures != 0)
     {
         std::fprintf(stderr, "FAILED: %d assertion(s)\n", g_failures);

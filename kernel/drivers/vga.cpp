@@ -1,4 +1,7 @@
 #include "vga.hpp"
+#include "../memory/phys_access.hpp"
+#include "../memory/physical.hpp"
+#include <stddef.h>
 #include <stdint.h>
 #include "../../include/heartos_syscall.h"
 
@@ -44,6 +47,22 @@ namespace
     bool gui_pointer_enabled = false;
     bool gui_pointer_drawn = false;
     uint32_t gui_pointer_underlay[GUI_POINTER_HEIGHT][GUI_POINTER_WIDTH];
+    /* Saved GOP image beneath the Win64 compositor, backed by lazily
+       allocated 4 KiB physical pages (max 1280x800 = 1000 pages) so kernel
+       .bss stays well below 0x400000 and console apps pay zero RAM. */
+    constexpr uint32_t GUI_BACKGROUND_MAX_WIDTH = 1280;
+    constexpr uint32_t GUI_BACKGROUND_MAX_HEIGHT = 800;
+    constexpr size_t GUI_BACKGROUND_MAX_PAGES =
+        (static_cast<size_t>(GUI_BACKGROUND_MAX_WIDTH) *
+         GUI_BACKGROUND_MAX_HEIGHT * sizeof(uint32_t) +
+         Memory::Physical::PAGE_SIZE - 1u) /
+        Memory::Physical::PAGE_SIZE;
+    constexpr uint64_t GUI_BACKGROUND_MIN_FREE_RESERVE = 64;
+    uint64_t gui_background_pages[GUI_BACKGROUND_MAX_PAGES];
+    size_t gui_background_page_count = 0;
+    uint32_t gui_background_width = 0;
+    uint32_t gui_background_height = 0;
+    bool gui_background_valid = false;
 
     static uint32_t pack_rgb(uint8_t red, uint8_t green, uint8_t blue)
     {
@@ -850,6 +869,126 @@ namespace VGA
                 (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
         }
         draw_gui_pointer();
+        return true;
+    }
+
+    void gui_release_background()
+    {
+        while (gui_background_page_count != 0)
+        {
+            --gui_background_page_count;
+            if (gui_background_pages[gui_background_page_count] != 0)
+                Memory::Physical::free_page(
+                    gui_background_pages[gui_background_page_count]);
+            gui_background_pages[gui_background_page_count] = 0;
+        }
+        gui_background_width = 0;
+        gui_background_height = 0;
+        gui_background_valid = false;
+    }
+
+    bool gui_capture_background()
+    {
+        if (!framebuffer || !fb_pitch || !fb_width || !fb_height)
+            return false;
+        const uint32_t x0 = gui_viewport_enabled ? gui_viewport_x : 0;
+        const uint32_t y0 = gui_viewport_enabled ? gui_viewport_y : 0;
+        const uint32_t width = gui_viewport_enabled ? gui_viewport_width : fb_width;
+        const uint32_t height = gui_viewport_enabled ? gui_viewport_height : fb_height;
+        if (!width || !height || width > GUI_BACKGROUND_MAX_WIDTH ||
+            height > GUI_BACKGROUND_MAX_HEIGHT || x0 > fb_width ||
+            y0 > fb_height || width > fb_width - x0 || height > fb_height - y0)
+            return false;
+        gui_release_background();
+        const size_t total_pixels = static_cast<size_t>(width) * height;
+        const size_t needed_pages =
+            (total_pixels * sizeof(uint32_t) +
+             Memory::Physical::PAGE_SIZE - 1u) /
+            Memory::Physical::PAGE_SIZE;
+        if (needed_pages == 0 || needed_pages > GUI_BACKGROUND_MAX_PAGES ||
+            Memory::Physical::available_pages() <=
+                needed_pages + GUI_BACKGROUND_MIN_FREE_RESERVE)
+            return false;
+        for (size_t i = 0; i < needed_pages; ++i)
+        {
+            const uint64_t pa = Memory::Physical::allocate_page();
+            if (!pa)
+            {
+                gui_release_background();
+                return false;
+            }
+            gui_background_pages[gui_background_page_count++] = pa;
+        }
+        restore_gui_pointer();
+        constexpr size_t PIXELS_PER_PAGE =
+            Memory::Physical::PAGE_SIZE / sizeof(uint32_t);
+        size_t pixel_index = 0;
+        for (uint32_t y = 0; y < height; ++y)
+        {
+            const volatile uint32_t* src =
+                framebuffer + static_cast<uint64_t>(y0 + y) * fb_pitch + x0;
+            uint32_t x = 0;
+            while (x < width)
+            {
+                const size_t page_idx = pixel_index / PIXELS_PER_PAGE;
+                const size_t page_off = pixel_index % PIXELS_PER_PAGE;
+                const size_t take_max = PIXELS_PER_PAGE - page_off;
+                const size_t rem = width - x;
+                const size_t take = rem < take_max ? rem : take_max;
+                uint32_t* dst = reinterpret_cast<uint32_t*>(
+                    Memory::phys_to_ptr(gui_background_pages[page_idx])) +
+                    page_off;
+                for (size_t i = 0; i < take; ++i)
+                    dst[i] = src[x + i];
+                x += static_cast<uint32_t>(take);
+                pixel_index += take;
+            }
+        }
+        gui_background_width = width;
+        gui_background_height = height;
+        gui_background_valid = true;
+        return true;
+    }
+
+    bool gui_restore_background()
+    {
+        if (!framebuffer || !gui_background_valid ||
+            !gui_background_width || !gui_background_height ||
+            gui_background_page_count == 0)
+            return false;
+        const uint32_t x0 = gui_viewport_enabled ? gui_viewport_x : 0;
+        const uint32_t y0 = gui_viewport_enabled ? gui_viewport_y : 0;
+        if (x0 > fb_width || y0 > fb_height ||
+            gui_background_width > fb_width - x0 ||
+            gui_background_height > fb_height - y0)
+            return false;
+        restore_gui_pointer();
+        constexpr size_t PIXELS_PER_PAGE =
+            Memory::Physical::PAGE_SIZE / sizeof(uint32_t);
+        size_t pixel_index = 0;
+        for (uint32_t y = 0; y < gui_background_height; ++y)
+        {
+            volatile uint32_t* dst =
+                framebuffer + static_cast<uint64_t>(y0 + y) * fb_pitch + x0;
+            uint32_t x = 0;
+            while (x < gui_background_width)
+            {
+                const size_t page_idx = pixel_index / PIXELS_PER_PAGE;
+                if (page_idx >= gui_background_page_count)
+                    return false;
+                const size_t page_off = pixel_index % PIXELS_PER_PAGE;
+                const size_t take_max = PIXELS_PER_PAGE - page_off;
+                const size_t rem = gui_background_width - x;
+                const size_t take = rem < take_max ? rem : take_max;
+                const uint32_t* src = reinterpret_cast<const uint32_t*>(
+                    Memory::phys_to_ptr(gui_background_pages[page_idx])) +
+                    page_off;
+                for (size_t i = 0; i < take; ++i)
+                    dst[x + i] = src[i];
+                x += static_cast<uint32_t>(take);
+                pixel_index += take;
+            }
+        }
         return true;
     }
 

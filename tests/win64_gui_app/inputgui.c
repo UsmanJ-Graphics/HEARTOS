@@ -17,6 +17,7 @@ static unsigned g_rup = 0;
 static unsigned g_wheel = 0;
 static int g_last_x = 0;
 static int g_last_y = 0;
+static int g_saw_exact_pos = 0;
 
 static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
@@ -29,6 +30,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         ++g_mmove;
         g_last_x = (short)LOWORD(lp);
         g_last_y = (short)HIWORD(lp);
+        if (g_last_x == 123 && g_last_y == 77)
+            g_saw_exact_pos = 1;
         return 0;
     case WM_LBUTTONDOWN: ++g_ldown; return 0;
     case WM_LBUTTONUP: ++g_lup; return 0;
@@ -69,7 +72,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             P20_CHECK(g_keydown >= 1 && g_keyup >= 1 && g_char >= 1);
             P20_CHECK(g_mmove >= 1 && g_ldown >= 1 && g_lup >= 1);
             P20_CHECK(g_rdown >= 1 && g_rup >= 1 && g_wheel >= 1);
-            P20_CHECK(g_last_x == 123 && g_last_y == 77);
+            P20_CHECK(g_saw_exact_pos != 0);
             P20_CHECK(GetCapture() == NULL || GetCapture() == hwnd);
             ReleaseCapture();
             P20_CHECK(GetCapture() == NULL);

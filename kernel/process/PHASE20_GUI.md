@@ -160,3 +160,31 @@ A host regression holds the simulated tick count fixed, checks that an empty `Ge
 Observed host results on this archive: `test-phase20-gui`, `test-winapi-compat`, `test-pe-loader`, `test-pe64`, `test-filesystem`, and `test-fat32-copy` passed. Freestanding compilation of `win64_gui.cpp`, `process.cpp`, and `mouse.cpp` passed. `test-reproducible-fixtures` could not run because MinGW-w64 is absent. UEFI build could not start because the archive lacks `boot/HeartBoot/uefi/x86_64/Makefile`; QEMU is not installed. Therefore `hrun` and HDesktop guest input tests (WINPAD, INPUTGUI, WINTST, MULTIWIN), including real click, edit, drag, close and repeated launch, remain **PENDING**.
 
 The native HDesktop `.EXE` launch still calls synchronous `RUN_PROGRAM` and waits for the child to exit. This means HDesktop's own event loop is suspended while the child runs. The current process/PE loader lifecycle does not expose a safe detached-child/reap interface to the desktop; asynchronous desktop task management and a unified desktop/application compositor remain explicitly out of scope for this input-wait fix.
+
+
+## Phase 20.6 multiline edit layout correction (2026-12-22)
+
+The prior built-in EDIT renderer vertically centred its entire text buffer and always drew the caret on line one. For `ES_MULTILINE`, this put WinPad's initial text in the middle of the large edit area. The renderer now uses a top content inset, preserves line stepping for LF, and computes the caret from the final line. The built-in edit keyboard path stores Enter as LF for multiline controls. A focused host regression verifies glyphs on the first and second lines at their expected top-relative positions and verifies Enter insertion.
+
+Host verification: `make BUILD=/tmp/heartos-p206-build test-phase20-gui` PASS. The generated-stub, WinAPI compatibility, PE loader, PE64, FAT32 path/filesystem tests also PASS. `test-fat32-copy` currently FAILS three existing copy/overwrite/missing-source assertions and was not changed by this GUI fix. QEMU/UEFI guest testing was not available and remains PENDING.
+
+Fixture lifecycle note: WINTST, MSGTEST, INPUTGUI, GDITEST, TEXTGUI, CTRLTEST, DLGTEST and MULTIWIN are self-checking fixtures that intentionally destroy their windows after a short timer interval. CLIPTEST is a windowless clipboard API test and intentionally displays no window. P20TEST and WINPAD are the interactive persistent GUI fixtures. INPUTGUI exit code 12 is its assertion-failure code; it expects actual keyboard, mouse movement, left/right button, wheel and exact-coordinate events during its short test interval. Host tests do not establish those physical/QEMU input observations.
+
+
+## Compositor repaint and minimize follow-up (2026-12-22)
+
+The compositor now snapshots the framebuffer background when the first Win64 GUI window is presented, restores it before recomposition, and clears the snapshot session when the last GUI window disappears. This addresses stale pixels left at old window positions. The snapshot is deliberately bounded to a 1280x800 viewport; unsupported larger viewports fall back without snapshot restoration.
+
+Minimized top-level windows are represented in a bottom taskbar strip. Clicking an entry clears the minimized flag, raises the window, posts `WM_PAINT`, and recomposes. Input/timer polling triggers a presentation after an event batch, allowing drag movement and minimize state to appear promptly.
+
+Host validation: Phase 20 GUI, WinAPI compatibility, PE loader, and PE64 targets passed; freestanding `win64_gui.cpp`, `vga.cpp`, and `process.cpp` compilation passed. UEFI build and QEMU guest acceptance remain pending in the supplied archive. `WINTST.EXE` intentionally auto-closes after its bounded timer-based lifecycle assertions; it is not intended as a persistent interactive application.
+
+## Overnight verification & fixes (2026-12-27)
+
+- Replaced the 4 MiB static `.bss` `gui_background` array in `kernel/drivers/vga.cpp` with lazily allocated 4 KiB physical pages (max 1,000 pages, 64-page free reserve, OOM rollback, `VGA::gui_release_background()`). `vga.o` `.bss` fell from `4,227,904` bytes (`0x408340`) to `139,904` bytes (`0x22280`), keeping kernel footprint below `0x400000`.
+- Fixed `win64_gui.cpp` taskbar button text rendering (`ty = 0` per row with button background clear), taskbar strip fill loop, unconditional bottom-24px click swallowing when no window is minimized, and missing background release / flag reset in `cleanup_process()` and `reset_all()`. Added `HostHooks::release_background` and wired it in `kernel/process/process.cpp`.
+- Corrected the `INPUTGUI.EXE` lifecycle note above: `tests/win64_gui_app/inputgui.c` self-posts all 9 synthetic messages via `PostMessageA`; it does not require physical input. Changed `P20_CHECK(g_last_x == 123 && g_last_y == 77)` to `g_saw_exact_pos` so live PS/2 mouse motion during the timer window cannot cause a false exit code 12.
+- Added `test_taskbar_minimize_restore_and_background_release()` to `tests/phase20_gui_host_test.cpp`.
+- Baseline MSYS2 UCRT64 `make -k BUILD=build-overnight-host test`: **56/56 targets passed** (116 `PASS`, 0 `FAIL`). Both `test-fat32-copy` and `test-filesystem` pass when run cleanly via `make test`.
+- Post-fix `test-phase20-gui`, `test-winapi-compat`, `test-pe-loader`, `test-pe64`, `test-pe-iat-permissions`, `test-reproducible-fixtures` (`INPUTGUI.EXE` 16,993 bytes, timestamp=0, checksum=0), `test-elf64-disk`, `test-filesystem`, `test-fat32-copy`, and freestanding `vga.o`/`win64_gui.o`/`process.o` compiles all PASS.
+- `boot/HeartBoot/uefi/x86_64/Makefile` is present in this repo, but Windows lacks `qemu-system-x86_64`, `OVMF_CODE_4M.fd`, GNU-EFI, and an ELF64 linker. VirtualBox VM `"ubunto"` is powered off with no password available in this session. `make uefi` and QEMU+OVMF guest acceptance remain **PENDING**.

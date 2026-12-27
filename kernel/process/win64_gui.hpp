@@ -23,6 +23,9 @@ namespace Gui
         uint64_t (*get_ticks)();
         bool (*get_display_size)(uint32_t* w, uint32_t* h);
         bool (*blit_row)(uint32_t x, uint32_t y, uint32_t count, const uint32_t* rgb);
+        bool (*capture_background)();
+        bool (*restore_background)();
+        void (*release_background)();
         bool (*set_pointer)(uint32_t x, uint32_t y, uint32_t buttons);
         void (*restore_console)();
         bool (*read_key)(uint16_t* key);

@@ -141,7 +141,7 @@ $(BUILD)/isr.o: kernel/interrupts/isr.asm | $(BUILD)
 $(BUILD)/logger.o: kernel/core/logger.cpp kernel/core/logger.hpp kernel/drivers/vga.hpp kernel/drivers/serial.hpp include/heartos_boot.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/vga.o: kernel/drivers/vga.cpp kernel/drivers/vga.hpp include/heartos_boot.h include/heartos_syscall.h | $(BUILD)
+$(BUILD)/vga.o: kernel/drivers/vga.cpp kernel/drivers/vga.hpp kernel/memory/physical.hpp kernel/memory/phys_access.hpp include/heartos_boot.h include/heartos_syscall.h | $(BUILD)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(BUILD)/ahci.o: kernel/drivers/ahci.cpp kernel/drivers/ahci.hpp kernel/drivers/pci.hpp kernel/memory/physical.hpp kernel/memory/phys_access.hpp kernel/memory/virtual.hpp | $(BUILD)

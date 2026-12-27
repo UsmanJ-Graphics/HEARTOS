@@ -1556,6 +1556,9 @@ namespace Process
             hooks.get_ticks = Interrupts::timer_ticks;
             hooks.get_display_size = VGA::get_display_size;
             hooks.blit_row = VGA::gui_blit_row;
+            hooks.capture_background = VGA::gui_capture_background;
+            hooks.restore_background = VGA::gui_restore_background;
+            hooks.release_background = VGA::gui_release_background;
             hooks.set_pointer = VGA::gui_set_pointer;
             hooks.restore_console = VGA::restore_console;
             hooks.read_key = Keyboard::read_key;

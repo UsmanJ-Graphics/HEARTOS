@@ -77,6 +77,8 @@ namespace
     /* Compact global state in .bss (< 3 KiB total!). */
     HostHooks g_hooks{};
     bool g_desktop_active = false;
+    bool g_gui_background_captured = false;
+    bool g_compositor_dirty = false;
     uint32_t g_foreground_pid_idx = MAX_GUI_PROCESSES;
     int32_t g_mouse_x = 160;
     int32_t g_mouse_y = 120;
@@ -881,16 +883,45 @@ namespace
             surface_draw_line(slot, parent_sid, x0, y0, x0, y1 - 1, border);
             surface_draw_line(slot, parent_sid, x0, y1 - 1, x1 - 1, y1 - 1, CTRL_HIGHLIGHT);
             surface_draw_line(slot, parent_sid, x1 - 1, y0, x1 - 1, y1 - 1, CTRL_HIGHLIGHT);
-            const int32_t ty = y0 + (ctrl.h - static_cast<int32_t>(FONT_CELL_H)) / 2;
-            surface_draw_text_clip(slot, parent_sid, x0 + 4, ty, ctrl.text, tlen,
-                                   fg, false, 0, x0 + 2, y0 + 2, x1 - 2, y1 - 2);
-            if (focused)
+            /* A multiline EDIT is a text viewport, not a vertically centred
+             * label.  Keep its first line at the top content inset and place
+             * the caret on the final line (the old single-line calculation
+             * centred every line block and left the caret on line one). */
+            constexpr uint32_t ES_MULTILINE_STYLE = 0x0004u;
+            const bool multiline = (ctrl.style & ES_MULTILINE_STYLE) != 0;
+            const int32_t text_x = x0 + 4;
+            int32_t text_y = multiline
+                ? y0 + 4
+                : y0 + (ctrl.h - static_cast<int32_t>(FONT_CELL_H)) / 2;
+            int32_t caret_x = text_x;
+            int32_t caret_y = text_y;
+            if (multiline)
             {
-                const int32_t caret_x = x0 + 4 + static_cast<int32_t>(tlen * FONT_CELL_W);
-                if (caret_x < x1 - 2)
-                    surface_draw_line(slot, parent_sid, caret_x, ty, caret_x,
-                                      ty + static_cast<int32_t>(FONT_CELL_H) - 1, CTRL_TEXT);
+                size_t line_chars = 0;
+                for (size_t i = 0; i < tlen; ++i)
+                {
+                    if (ctrl.text[i] == '\n')
+                    {
+                        caret_y += static_cast<int32_t>(FONT_CELL_H);
+                        line_chars = 0;
+                    }
+                    else if (ctrl.text[i] != '\r')
+                    {
+                        ++line_chars;
+                    }
+                }
+                caret_x += static_cast<int32_t>(line_chars * FONT_CELL_W);
             }
+            else
+            {
+                caret_x += static_cast<int32_t>(tlen * FONT_CELL_W);
+            }
+            surface_draw_text_clip(slot, parent_sid, text_x, text_y, ctrl.text, tlen,
+                                   fg, false, 0, x0 + 2, y0 + 2, x1 - 2, y1 - 2);
+            if (focused && caret_x < x1 - 2 && caret_y < y1 - 2)
+                surface_draw_line(slot, parent_sid, caret_x, caret_y, caret_x,
+                                  caret_y + static_cast<int32_t>(FONT_CELL_H) - 1,
+                                  CTRL_TEXT);
         }
         else if (ctrl.ctrl_kind == CTRL_STATIC)
         {
@@ -1182,6 +1213,64 @@ namespace
             return;
         }
 
+        if (left_down)
+        {
+            /* Minimized windows remain reachable through a compact taskbar
+               strip at the bottom of the compositor viewport.  Only swallow
+               bottom-strip clicks when a taskbar is actually visible. */
+            uint32_t dw = 1280, dh = 800;
+            if (g_hooks.get_display_size) g_hooks.get_display_size(&dw, &dh);
+            if (g_mouse_y >= static_cast<int32_t>(dh) - 24)
+            {
+                uint32_t minimized_count = 0;
+                for (size_t pidx = 0; pidx < MAX_GUI_PROCESSES; ++pidx)
+                {
+                    if (!g_slots[pidx].used) continue;
+                    WindowsPage* mpage = wins_of(&g_slots[pidx]);
+                    if (!mpage) continue;
+                    for (size_t wi = 0; wi < MAX_GUI_WINDOWS; ++wi)
+                    {
+                        const CompactWindow& mw = mpage->w[wi];
+                        if (mw.used && !(mw.style & WS_CHILD) &&
+                            (mw.flags & WF_VISIBLE) && (mw.flags & WF_MINIMIZED))
+                            ++minimized_count;
+                    }
+                }
+                if (minimized_count > 0)
+                {
+                    const int32_t task_x = g_mouse_x;
+                    if (task_x >= 4)
+                    {
+                        const uint32_t item = static_cast<uint32_t>((task_x - 4) / 148);
+                        uint32_t seen = 0;
+                        for (size_t pidx = 0; pidx < MAX_GUI_PROCESSES; ++pidx)
+                        {
+                            if (!g_slots[pidx].used) continue;
+                            WindowsPage* mpage = wins_of(&g_slots[pidx]);
+                            if (!mpage) continue;
+                            for (size_t wi = 0; wi < MAX_GUI_WINDOWS; ++wi)
+                            {
+                                CompactWindow& mw = mpage->w[wi];
+                                if (!mw.used || (mw.style & WS_CHILD) ||
+                                    !(mw.flags & WF_VISIBLE) || !(mw.flags & WF_MINIMIZED))
+                                    continue;
+                                if (seen++ == item)
+                                {
+                                    mw.flags &= static_cast<uint8_t>(~WF_MINIMIZED);
+                                    const uint32_t mh = encode_handle(
+                                        HWND_BASE_TAG, static_cast<uint32_t>(wi), mw.gen);
+                                    raise_window(&g_slots[pidx], static_cast<uint32_t>(pidx), &mw, mh);
+                                    post_msg_internal(&g_slots[pidx], mh, WM_PAINT, 0, 0);
+                                    present_desktop();
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                    return;
+                }
+            }
+        }
         if (!hit_w || hit_pi >= MAX_GUI_PROCESSES) return;
         SubPageSlot* slot = &g_slots[hit_pi];
         const int32_t top_chrome = (hit_w->style & WS_CAPTION) ? TITLEBAR_HEIGHT : 0;
@@ -1213,6 +1302,7 @@ namespace
                 if ((hit_w->style & WS_MINIMIZEBOX) && lx >= hit_w->w - 44 && lx < hit_w->w - 24)
                 {
                     hit_w->flags |= WF_MINIMIZED;
+                    g_compositor_dirty = true;
                     return;
                 }
                 g_dragging = true;
@@ -1334,6 +1424,9 @@ namespace Gui
             if (g_slots[i].used) cleanup_process(g_slots[i].pid);
         }
         g_desktop_active = false;
+        g_gui_background_captured = false;
+        g_compositor_dirty = false;
+        if (g_hooks.release_background) g_hooks.release_background();
         g_foreground_pid_idx = MAX_GUI_PROCESSES;
         g_dragging = false;
         g_mouse_x = 160;
@@ -1380,6 +1473,9 @@ namespace Gui
         if (g_desktop_active && !any_visible_windows())
         {
             g_desktop_active = false;
+            g_gui_background_captured = false;
+            g_compositor_dirty = false;
+            if (g_hooks.release_background) g_hooks.release_background();
             if (g_hooks.restore_console) g_hooks.restore_console();
         }
     }
@@ -1456,7 +1552,23 @@ namespace Gui
                     {
                         size_t len = str_len_bounded(tw->text, sizeof(tw->text) - 1);
                         bool changed = false;
-                        if (ch == '\b' && len > 0) { tw->text[len - 1] = '\0'; changed = true; }
+                        if (ch == '\b' && len > 0)
+                        {
+                            /* Remove a complete CRLF pair as one visual line break. */
+                            if (tw->text[len - 1] == '\n' && len >= 2 &&
+                                tw->text[len - 2] == '\r')
+                                tw->text[len - 2] = '\0';
+                            else
+                                tw->text[len - 1] = '\0';
+                            changed = true;
+                        }
+                        else if (ch == '\r' && (tw->style & 0x0004u) &&
+                                 len + 1 < sizeof(tw->text))
+                        {
+                            tw->text[len] = '\n';
+                            tw->text[len + 1] = '\0';
+                            changed = true;
+                        }
                         else if (ch >= 0x20 && ch <= 0x7E && len + 1 < sizeof(tw->text))
                         { tw->text[len] = ch; tw->text[len + 1] = '\0'; changed = true; }
                         if (changed)
@@ -1499,6 +1611,7 @@ namespace Gui
                         dw->x = static_cast<int16_t>(g_mouse_x - g_drag_off_x);
                         dw->y = static_cast<int16_t>(clamp_i32(g_mouse_y - g_drag_off_y, 0,
                                                                static_cast<int32_t>(disp_h) - 24));
+                        g_compositor_dirty = true;
                         post_msg_internal(ds, g_drag_hwnd, WM_MOVE, 0,
                                           (static_cast<int64_t>(dw->y) << 16) |
                                               static_cast<uint16_t>(dw->x));
@@ -1508,7 +1621,11 @@ namespace Gui
                 const bool lu = !(btns & 1u) && (prev & 1u);
                 const bool rd = (btns & 2u) && !(prev & 2u);
                 const bool ru = !(btns & 2u) && (prev & 2u);
-                if (ld || lu || rd || ru) handle_mouse_button(ld, lu, rd, ru);
+                if (ld || lu || rd || ru)
+                {
+                    g_compositor_dirty = true;
+                    handle_mouse_button(ld, lu, rd, ru);
+                }
                 else if (g_mouse_capture_pid_idx < MAX_GUI_PROCESSES ||
                          g_foreground_pid_idx < MAX_GUI_PROCESSES)
                 {
@@ -1563,6 +1680,8 @@ namespace Gui
              * explanation above.  Returning lets ring 3 re-enter with IF set. */
             break;
         }
+        if (g_compositor_dirty && g_desktop_active)
+            present_desktop();
         return events;
     }
 
@@ -1587,11 +1706,22 @@ namespace Gui
             if (g_desktop_active)
             {
                 g_desktop_active = false;
+                g_gui_background_captured = false;
+                g_compositor_dirty = false;
+                if (g_hooks.release_background) g_hooks.release_background();
                 if (g_hooks.restore_console) g_hooks.restore_console();
             }
             return true;
         }
         g_desktop_active = true;
+        g_compositor_dirty = false;
+        if (!g_gui_background_captured)
+        {
+            g_gui_background_captured = g_hooks.capture_background &&
+                                        g_hooks.capture_background();
+        }
+        if (g_gui_background_captured && g_hooks.restore_background)
+            (void)g_hooks.restore_background();
 
         /* Refresh child controls into their parent backing surfaces first. */
         for (size_t pi = 0; pi < MAX_GUI_PROCESSES; ++pi)
@@ -1715,6 +1845,79 @@ namespace Gui
                 }
             }
             w.flags &= static_cast<uint8_t>(~WF_DIRTY);
+        }
+        /* Draw taskbar entries for minimized windows so minimizing is
+           reversible without requiring an application-specific ShowWindow. */
+        uint32_t minimized_count = 0;
+        for (size_t pi = 0; pi < MAX_GUI_PROCESSES; ++pi)
+        {
+            if (!g_slots[pi].used) continue;
+            WindowsPage* wp = wins_of(&g_slots[pi]);
+            if (!wp) continue;
+            for (size_t wi = 0; wi < MAX_GUI_WINDOWS; ++wi)
+            {
+                const CompactWindow& w = wp->w[wi];
+                if (w.used && !(w.style & WS_CHILD) &&
+                    (w.flags & WF_VISIBLE) && (w.flags & WF_MINIMIZED))
+                    ++minimized_count;
+            }
+        }
+        if (minimized_count)
+        {
+            const uint32_t bar_y = disp_h > 24 ? disp_h - 24 : 0;
+            const uint32_t fill_n = disp_w < chunk_max ? disp_w : chunk_max;
+            for (uint32_t x = 0; x < fill_n; ++x)
+                g_row_buf[x] = 0x001A1018u;
+            for (uint32_t y = bar_y; y < disp_h; ++y)
+            {
+                uint32_t sent = 0;
+                while (sent < disp_w)
+                {
+                    const uint32_t take = (disp_w - sent < chunk_max)
+                        ? disp_w - sent : chunk_max;
+                    g_hooks.blit_row(sent, y, take, g_row_buf);
+                    sent += take;
+                }
+            }
+            uint32_t item = 0;
+            for (size_t pi = 0; pi < MAX_GUI_PROCESSES; ++pi)
+            {
+                if (!g_slots[pi].used) continue;
+                WindowsPage* wp = wins_of(&g_slots[pi]);
+                if (!wp) continue;
+                for (size_t wi = 0; wi < MAX_GUI_WINDOWS; ++wi)
+                {
+                    const CompactWindow& w = wp->w[wi];
+                    if (!w.used || (w.style & WS_CHILD) ||
+                        !(w.flags & WF_VISIBLE) || !(w.flags & WF_MINIMIZED))
+                        continue;
+                    const uint32_t x0 = 4 + item * 148;
+                    const uint32_t x1 = x0 + 140 < disp_w ? x0 + 140 : disp_w;
+                    if (x0 < disp_w)
+                    {
+                        const uint32_t btn_w = x1 - x0;
+                        for (uint32_t y = bar_y + 3; y < disp_h - 3; ++y)
+                        {
+                            const uint32_t color = (y == bar_y + 3 || y == disp_h - 4)
+                                ? 0x00C02048u : 0x00302028u;
+                            for (uint32_t x = 0; x < btn_w; ++x)
+                                g_row_buf[x] = color;
+                            g_hooks.blit_row(x0, y, btn_w, g_row_buf);
+                        }
+                        for (int32_t y = 0; y < 7; ++y)
+                        {
+                            for (uint32_t x = 0; x < btn_w; ++x)
+                                g_row_buf[x] = 0x00302028u;
+                            draw_text_in_row(g_row_buf, static_cast<int32_t>(btn_w),
+                                             y, 6, 0, w.text, 0x00FFFFFFu, 0,
+                                             static_cast<int32_t>(btn_w) - 4);
+                            g_hooks.blit_row(x0, bar_y + 8 + static_cast<uint32_t>(y),
+                                             btn_w, g_row_buf);
+                        }
+                    }
+                    ++item;
+                }
+            }
         }
         if (g_hooks.set_pointer)
             g_hooks.set_pointer(static_cast<uint32_t>(g_mouse_x),
