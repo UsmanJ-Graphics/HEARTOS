@@ -1,98 +1,70 @@
+<p align="center"><img src="assets/banner.svg" alt="HeartOS" width="100%"></p>
+
 # HeartOS
 
-HeartOS is a from-scratch x86-64 operating-system project.
+**A from-scratch x86-64 operating system — dual BIOS/UEFI boot, a GUI desktop, an AI safety layer, and bounded Windows-program compatibility.**
 
-## Current boot architecture
+![C++](https://img.shields.io/badge/C%2B%2B-informational?style=flat-square) ![x86-64 Assembly](https://img.shields.io/badge/x86-64_Assembly-informational?style=flat-square) ![UEFI](https://img.shields.io/badge/UEFI-informational?style=flat-square) ![BIOS](https://img.shields.io/badge/BIOS-informational?style=flat-square) ![QEMU](https://img.shields.io/badge/QEMU-informational?style=flat-square)
 
-BIOS -> Stage 1 (512-byte boot sector) -> Stage 2 -> A20 -> Protected Mode -> PAE -> 4-level paging -> Long Mode -> 64-bit kernel
+## Overview
 
-The x86_64 UEFI path runs alongside BIOS: UEFI firmware loads
-`EFI/BOOT/BOOTX64.EFI`, which loads the kernel ELF from the active build
-directory and enters the shared
-kernel entry point with the `HeartOSBootInfo` handoff. The UEFI kernel embeds
-and starts a small ring-3 user shell; the BIOS image keeps the kernel shell.
+HeartOS is a substantial from-scratch operating-system project, not a tutorial kernel. It boots through both a classic BIOS path and a UEFI path into a shared 64-bit kernel, manages its own memory, schedules processes, talks to real storage hardware, separates ring-3 user space from the kernel, and renders a composited desktop GUI on a GOP framebuffer. On top of that sit two signature systems: **HeartAI**, a policy/safety layer that gates what programs may do, and a **bounded Windows compatibility layer** that loads and runs small PE32+ console programs.
 
-The first milestone deliberately keeps the system small and testable:
+## Features
 
-- Stage 1 is exactly 512 bytes.
-- Stage 1 loads 32 sectors of Stage 2 to physical `0x8000`.
-- Stage 2 loads up to 32 sectors of the kernel to physical `0x10000`.
-- Stage 2 builds an identity map for the first 2 MiB using a 2 MiB page.
-- The kernel starts in 64-bit Long Mode at `0x10000`.
-- VGA text memory is at `0xB8000`.
-- The initial stack is at `0x1F0000`.
+- **Dual boot paths** — BIOS: 512-byte Stage 1 → Stage 2 → A20 → Protected Mode → PAE → 4-level paging → Long Mode → 64-bit kernel. UEFI: firmware loads `EFI/BOOT/BOOTX64.EFI`, which loads the kernel ELF and hands off framebuffer, memory map, ACPI RSDP and stack via a `HeartOSBootInfo` structure.
+- **Memory management** — bitmap physical frame allocator, page-frame manager, VMM with 4 KiB map/unmap/translate and NX gating, first-fit kernel heap, isolated user address spaces with per-page permissions and W^X.
+- **Processes & syscalls** — process/thread structures, context switching, scheduler, synchronization, a defined syscall ABI, and ring-3 user/kernel separation.
+- **Drivers & storage** — PS/2 keyboard/mouse, PIT timer, serial logging, PCI, AHCI storage with DMA, GPT validation, VFS and a read-only FAT32 mount, file descriptors.
+- **User space** — HeartShell and utilities, a restricted static ELF64 launcher with `argc`/`argv`, and the **HDesktop GUI**: GOP framebuffer compositor with Files and HeartMonitor windows, drag/focus/minimize/close, dock, Terminal and Settings.
+- **HeartAI safety layer** — ValveManager policy evaluator (SAFE / CONFIRM / BLOCK) gating syscalls and program launches, a Heart state machine (NORMAL / ALERT / PROTECT / RECOVERY), an Instinct Engine monitoring syscall probes, low memory and run-queue pressure, and fixed-point neural inference with an offline training pipeline.
+- **Windows compatibility (bounded)** — PE32+ loader with relocations, TLS, threads, SEH/unwind and a dynamic DLL loader, bridging a KERNEL32/MSVCRT subset plus USER32/GDI32 exports. The target-program import matrix reached **145/145**, and an unmodified `BAAP.EXE` ran interactively in QEMU with rendered output and a clean exit.
+- **Testing** — host regression tests (`make test`), QEMU + OVMF UEFI boots, clean-disk boot with zero boot errors/warnings, reproducible fixtures, and fault injection for invalid user pointers.
 
-## Disk layout
+## Architecture
 
-Sector numbers below are BIOS/CHS-style 1-based sector numbers; LBA is zero-based.
+![HeartOS architecture](assets/architecture.svg)
 
-- Sector 1: Stage 1
-- Sectors 2-33: Stage 2
-- Sectors 34-65: kernel image area
+## Tech stack
 
-The Makefile pads Stage 2 and the kernel to fixed sector ranges.
+- C++
+- x86-64 Assembly
+- UEFI
+- BIOS
+- QEMU
 
-## Build environment
+## Build & run
 
-Run the BIOS build inside Ubuntu with NASM, GCC/G++, binutils and QEMU:
-
-```bash
-make bios
-make run
-```
-
-For UEFI, install GNU-EFI and OVMF as described in
-[`docs/UEFI_ARCHITECTURE.md`](docs/UEFI_ARCHITECTURE.md), then use:
+Build on Ubuntu with NASM, GCC/G++, binutils and QEMU. For UEFI you also need GNU-EFI and OVMF (see `docs/UEFI_ARCHITECTURE.md`).
 
 ```bash
-make uefi         # build BOOTX64.EFI, kernel ELF, and the platform ESP
-make run-uefi     # boot the ESP directory with OVMF in QEMU
-make usb-image    # create a GPT + FAT32 image under the platform build dir
+make bios        # BIOS image
+make run         # boot it in QEMU
+
+make uefi        # UEFI image
+make run-uefi    # boot under OVMF
+
+make test        # host regression tests
+make usb-image   # GPT + FAT32 USB image (never writes a physical disk)
 ```
 
-If you are using the VirtualBox shared folder, keep the project in
-`/media/sf_HEART_OS` and run the commands from Ubuntu. The Makefile includes
-the compiler target triple in its default build directory (for example,
-`build-x86_64-linux-gnu/` or `build-x86_64-w64-mingw32/`) so Linux and Windows
-toolchains cannot mix object files in the shared folder. Set `BUILD=build` (or
-another directory) to override this choice.
+## Project structure
 
-## Important
+```text
+boot/      BIOS Stage 1/2 and UEFI loader
+kernel/    core kernel: memory, scheduler, syscalls
+include/   shared headers
+gui/       HDesktop compositor and windows
+user/      HeartShell, utilities, ELF launcher
+ai/ heart/ brain/ valve/   HeartAI safety systems
+docs/      architecture, build & test, UEFI notes
+tests/     host regression tests
+```
 
-This is a working architecture scaffold, not a finished general-purpose operating system. The boot chain is implemented first; kernel subsystems are added one milestone at a time.
+## Status
 
-## Win64 application compatibility
+Actively developed research/learning OS. Honest limits: single CPU, memory below 4 GiB, no demand paging/swapping/copy-on-write/ASLR, no networking, no SMP, no user authentication yet (no entropy source/secure credential store), and Windows compatibility is a bounded subset — it does not run large applications such as Office or browsers. See `ROADMAP.md` and `PROGRESS.md` for the full phase history.
 
-HeartOS can currently load and run small PE32+ x86-64 console programs. Its
-import bridge supports a bounded set of KERNEL32/KERNELBASE and Windows API-set
-calls, plus these MSVCRT/UCRT memory, string, and allocation exports:
-`memcpy`, `memmove`, `memset`, `memcmp`, `strlen`, `strcmp`, `strcpy`, `malloc`,
-and `free`. `malloc`/`free` use HeartOS's page-backed user memory syscalls; they
-are minimal compatibility shims, not a general-purpose Windows heap. The
-`GetModuleHandleA/W(NULL)` subset returns the current executable's actual image
-base; looking up named DLLs is not implemented. The
-`GetModuleFileNameA/W(NULL)` subset returns the running executable's VFS path
-in `C:\` form for ASCII paths; callers must provide a buffer large enough for
-the full path. `GetFileAttributesW` accepts bounded ASCII-only UTF-16 paths
-and reports the same file/directory attributes as `GetFileAttributesA`.
-`GetCommandLineA/W` return immutable ASCII/UTF-16 command-line strings with the
-current executable path (quoted when it contains spaces) followed by the
-arguments passed to `hrun`.
-Argument text is currently limited to 256 printable ASCII bytes, and the whole
-command line to 320 characters; full Windows quoting/Unicode rules are not
-implemented. The `MEMTEST.EXE` fixture asserts exact A/W content for quoted
-paths, multiple arguments, and the supported limit; host C++ tests cover
-rejection of overlong input.
-`SetFilePointerEx` validates its 64-bit displacement and optional result
-pointer through the kernel, though current VFS positions remain limited to
-32 bits.
-The runtime does not yet provide CRT startup, stdio, locale, exceptions, C++ ABI,
-graphics, networking, or arbitrary DLL support. This is an incremental
-compatibility layer and does not run large desktop applications such as Office,
-browsers, Steam, or games yet.
+---
 
-## Real-hardware Stage 1 fix
-
-The current version includes a hardened BIOS Stage 1 for the Dell Latitude 5480:
-EDD detection, LBA/CHS fallback, retries, BIOS status reporting, and safe boot-drive
-preservation. See `docs/BOOT_STAGE1.md`.
+Built by [Usman Javed](https://github.com/UsmanJ-Graphics) · Graphics programmer & systems developer
