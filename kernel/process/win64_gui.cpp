@@ -847,7 +847,8 @@ namespace
         return n;
     }
 
-    static void render_control(const SubPageSlot* slot, int32_t parent_sid,
+    static void render_control(SubPageSlot* slot, int32_t parent_sid,
+                               uint64_t parent_hbr_bg,
                                const CompactWindow& ctrl, bool focused)
     {
         const bool enabled = (ctrl.flags & WF_ENABLED) != 0;
@@ -881,8 +882,8 @@ namespace
             const uint32_t border = focused ? CHROME_ACTIVE_TITLE : CTRL_SHADOW;
             surface_draw_line(slot, parent_sid, x0, y0, x1 - 1, y0, border);
             surface_draw_line(slot, parent_sid, x0, y0, x0, y1 - 1, border);
-            surface_draw_line(slot, parent_sid, x0, y1 - 1, x1 - 1, y1 - 1, CTRL_HIGHLIGHT);
-            surface_draw_line(slot, parent_sid, x1 - 1, y0, x1 - 1, y1 - 1, CTRL_HIGHLIGHT);
+            surface_draw_line(slot, parent_sid, x0, y1 - 1, x1 - 1, y1 - 1, border);
+            surface_draw_line(slot, parent_sid, x1 - 1, y0, x1 - 1, y1 - 1, border);
             /* A multiline EDIT is a text viewport, not a vertically centred
              * label.  Keep its first line at the top content inset and place
              * the caret on the final line (the old single-line calculation
@@ -925,6 +926,11 @@ namespace
         }
         else if (ctrl.ctrl_kind == CTRL_STATIC)
         {
+            /* Clear the label bounds with the parent window background before
+               repainting so updated text (e.g. WinPad's live character counter
+               or P20TEST timer status) never leaves stale glyphs. */
+            const uint32_t bg = resolve_brush_rgb(slot, parent_hbr_bg);
+            surface_fill_rect(slot, parent_sid, x0, y0, ctrl.w, ctrl.h, bg);
             surface_draw_text_clip(slot, parent_sid, x0, y0 + 2, ctrl.text, tlen,
                                    fg, false, 0, x0, y0, x1, y1);
         }
@@ -942,7 +948,7 @@ namespace
             if (!c.used || c.parent_hwnd != parent_hwnd || !(c.flags & WF_VISIBLE))
                 continue;
             const uint32_t ch = encode_handle(HWND_BASE_TAG, static_cast<uint32_t>(i), c.gen);
-            render_control(slot, parent.surface_id, c, slot->focus_hwnd == ch);
+            render_control(slot, parent.surface_id, parent.hbr_bg, c, slot->focus_hwnd == ch);
         }
     }
 

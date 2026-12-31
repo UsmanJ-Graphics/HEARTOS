@@ -501,6 +501,23 @@ namespace
         CHECK(dispatch_user32(U32_GET_WINDOW_TEXT, multi_edt, va_of(tbuf), sizeof(tbuf), 0) == 5);
         CHECK(std::strcmp(tbuf, "A\nBC\n") == 0);
 
+        /* STATIC control must clear its background on repaint so changing
+           text (e.g. WinPad character count) does not leave stale glyphs. */
+        const uint32_t dyn_lbl = create_test_window(
+            "STATIC", "WWWWWW", WS_CHILD | WS_VISIBLE,
+            10, 120, 120, 18, hwnd, 105);
+        CHECK(dyn_lbl != 0);
+        CHECK(present_desktop());
+        dispatch_user32(U32_SET_WINDOW_TEXT, dyn_lbl, va_of("."), 0, 0);
+        CHECK(present_desktop());
+        const int32_t lbl_x = 60 + bdr_w + 10 + 18; /* inside 4th 'W', past '.' */
+        const int32_t lbl_y = 50 + cap_h + 120 + 2;
+        bool stale_static_ink = false;
+        for (int32_t yy = lbl_y; yy < lbl_y + 7; ++yy)
+            for (int32_t xx = lbl_x; xx < lbl_x + 30; ++xx)
+                if (g_fb[static_cast<size_t>(yy) * FB_W + xx] == 0) stale_static_ink = true;
+        CHECK(!stale_static_ink);
+
         /* Click BUTTON via PS/2 mouse -> BN_CLICKED WM_COMMAND on parent. */
         const int32_t bx = 60 + bdr_w + 10 + 15;
         const int32_t by = 50 + cap_h + 10 + 10;
